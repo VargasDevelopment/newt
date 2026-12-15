@@ -8,6 +8,9 @@ use crate::reading_stats::*;
 use crate::sleep_stats::*;
 use crate::wire::{fnv1a, get32, put32};
 
+#[path = "reading_stats_title.rs"]
+mod title;
+
 pub const LEDGER_NAMESPACE: &str = "newt_stats";
 pub const STREAK_NAMESPACE: &str = "newt_stats_sk";
 pub const CROSS_INK_NAMESPACE: &str = "newt_stats_ci";

@@ -199,24 +199,24 @@ impl<'scope, 'sdk, 'route, 'bank, NativePort: Native + PageEntries>
         owner: &mut ExternalOwner, ui: &mut ReaderUiState, statistics: &mut ReadingStatsRuntime,
         accepted_open: &mut bool, digest: &Digest,
         request: &BookRequest<'_>, callbacks: &ProducerCallbacks<'_>,
-    ) -> (bool, bool, Option<u32>)
+    ) -> Option<(bool, bool, Option<u32>)>
     where P: CardPort<Port<'io> = NativePort> {
         let eligible = owner.state.opened() && reader.opened() && reader.has_page()
             && ui.panel == newt_reader_ui::ReaderPanel::Page && source.digest() == *digest;
-        if !eligible { return (false, false, None); }
-        if !pending(visit, reader, source, digest, eligible) { return (false, false, None); }
+        if !eligible { return Some((false, false, None)); }
+        if !pending(visit, reader, source, digest, eligible) { return None; }
         let poll = Poll { callbacks, began: (request.now)(), pauses: core::cell::Cell::new(0),
             admission: core::cell::Cell::new(ProducerEntry::Ready) };
         match poll.admission_entry() {
             ProducerEntry::Ready => {},
-            ProducerEntry::Blocked => return (false, false, None),
+            ProducerEntry::Blocked => return Some((false, false, None)),
             ProducerEntry::Denied => {
                 visit.deny_current_admission();
                 #[cfg(all(feature = "rust-app", feature = "dev-usb"))]
                 if let Some(trace) = callbacks.trace {
                     trace(ProducerEvent::Admission { result: Admission::Denied, units: 0 });
                 }
-                return (false, false, None);
+                return Some((false, false, None));
             }
         }
         let mut parsed = false;
@@ -242,10 +242,10 @@ impl<'scope, 'sdk, 'route, 'bank, NativePort: Native + PageEntries>
             visit.stop_admission(p, eligible, || self.pages.0.access().set_producer_allowance(0, 0));
             // Frozen ReadingCacheIdle renews quiet after Spent/Stopped too.
             let quiet_from = admitted.quiet_after_admission(stopped, request.now);
-            return (parsed, false, quiet_from);
+            return Some((parsed, false, quiet_from));
         }
         if !eligible || self.pages.0.access().producer_allowance() < u64::from(PAGE_CANDIDATE) {
-            return (parsed, false, None);
+            return Some((parsed, false, None));
         }
         visit.spent();
         let target = visit.target(position(reader, source, digest));
@@ -470,6 +470,6 @@ impl<'scope, 'sdk, 'route, 'bank, NativePort: Native + PageEntries>
                 position(reader, source, digest), target, eligible, outcome, interrupted, request.now,
             );
         }
-        (parsed, repaint, quiet_from)
+        Some((parsed, repaint, quiet_from))
     }
 }

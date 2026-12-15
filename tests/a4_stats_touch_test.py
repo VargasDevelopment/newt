@@ -21,7 +21,7 @@ STATS = ((276, 658),)
 BOOK = ((112, 660), (390, 250), (280, 400))
 
 
-def seed(firmware, world, orientation):
+def seed(firmware, world, orientation, *, interrupt_label=False):
     preview.first_boots(firmware, world, [preview.QUICK_START[orientation]])
     books = world / "card/Newt/Books"
     books.mkdir(parents=True, exist_ok=True)
@@ -30,9 +30,13 @@ def seed(firmware, world, orientation):
     forward, back = (preview.UP, preview.RIGHT) if orientation == "landscape-cw" else (preview.DOWN, preview.BACK)
     for month in (1, 4):
         preview.fresh(world)
+        if interrupt_label:
+            preview.write_conf(world, {"store.drop": "card-sync:/newt-sd/Newt/Stats/st" if month == 1 else ""})
         (world / "pcf8563.bin").write_bytes(pcf8563(2026, month, 11, 10, 30))
         rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, *[preview.WAIT_MINUTE] * 2,
                                          forward, preview.WAIT_MINUTE, back])
+        if interrupt_label and month == 1:
+            assert not list((world / "card/Newt/Stats").glob("st*.nrs")), "Label sync fault missed its target"
     assert (world / "card/Newt/Stats/sm202601.nrs").exists(), "missing January archive"
 
 
@@ -463,6 +467,9 @@ def check(firmware, book, orientation="portrait"):
 def book_context(firmware):
     with host_common.native_fixture_root() as world:
         seed(firmware, world, "portrait")
+        # Exercise legacy cards where only a derived title survived.
+        for record in (world / "card/Newt/Stats").glob("st*.nrs"):
+            record.unlink()
         before = nvs_snapshot(world)
         trace = world / "card-trace.txt"
         retro, by_book, load, idle = (412, 180), (356, 706), (280, 582), (4, 430)
@@ -541,6 +548,18 @@ def book_context(firmware):
             "Missing EPUB changed the recorded days")
 
 
+def short_read_title(firmware):
+    # Count a page and settle before the first periodic checkpoint.
+    with host_common.native_fixture_root() as world:
+        preview.first_boots(firmware, world, [preview.QUICK_START["portrait"]])
+        root = world / "card/Newt"
+        (root / "Books").mkdir(exist_ok=True)
+        shutil.copyfile(preview.SAMPLE, root / "Books/Book.epub")
+        preview.write_conf(world, {"script.next-press-ms": "8000"})
+        rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, preview.DOWN, preview.BACK])
+        assert list((root / "Stats").glob("st*.nrs")), "Short read lost its history title"
+
+
 def historical_titles(firmware):
     # Give the CC0 lease a dated finish. Keep the day records untouched.
     from preview_reader_saved_place_test import fnv
@@ -569,6 +588,10 @@ def historical_titles(firmware):
                 out.append(frames[-1])
             return out
 
+        # Use the live, uncached OPF label as the independent reference.
+        record, = (root / "Stats").glob("st*.nrs")
+        retained = record.read_bytes()
+        record.unlink()
         live = reports()
         # A replacement may retain the same route, size and FAT timestamp.
         hint, = (root / "Cache/Imported").glob("*.SHN")
@@ -583,6 +606,11 @@ def historical_titles(firmware):
         assert reports() == live, "A stale source hint excluded the correct EPUB"
         (root / "Books/Book.epub").unlink()
         absent = reports()
+        record.write_bytes(retained)
+        assert reports() == live, "Durable title and author missing after removal and cache purge"
+        record.write_bytes(retained[:1500])
+        assert reports() == absent, "Torn title did not fall back to unavailable"
+        record.unlink()
         for path in sources:
             (world / path.name).rename(path)
             result = reports()
@@ -638,6 +666,9 @@ def transferred_title(firmware):
         rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, preview.WAIT_MINUTE,
                                           preview.DOWN, preview.WAIT_MINUTE, preview.BACK])
         taps = [*STATS, (412, 180), (356, 706), (280, 582), (4, 430)]
+        # A legacy transfer has no side record to bypass the large EPUB search.
+        for record in (root / "Stats").glob("st*.nrs"):
+            record.unlink()
         reference, _ = taps_only(firmware, world, taps)
         (root / "Cache").rename(world / "source-cache")
         moved = book.rename(book.with_name("Renamed.epub"))
@@ -648,7 +679,29 @@ def transferred_title(firmware):
         assert removed[-1] != reference[-1], "No live title in transfer reference"
 
 
+def clear_history(firmware):
+    with host_common.native_fixture_root() as world:
+        seed(firmware, world, "portrait", interrupt_label=True)
+        root = world / "card/Newt"
+        # Removing Stats is the card's history reset. Include misrouted
+        # files in the search so an accidental move to State fails here.
+        assert any(root.rglob("st*.nrs")), "Missing history title before clear"
+        shutil.rmtree(root / "Stats")
+        assert not list(root.rglob("st*.nrs*")), "Clearing history left private titles behind"
+        assert list((root / "State").glob("nb*.nrs")), "Clearing history removed progress"
+
+
 def controls():
+    misplaced = rust_preview.control([], a4=True, optimize=False, dependencies=[
+        ("native-storage/src/reading_state.rs", "self.stats = stats_namespace(name);",
+         'self.stats = stats_namespace(name) && !name.starts_with("st");')])
+    try:
+        clear_history(misplaced)
+    except AssertionError as error:
+        assert "Clearing history left private titles behind" in str(error), error
+    else:
+        raise AssertionError("misrouted history title control survived")
+    print("PASS A4 Statistics negative control: title outside Stats", flush=True)
     # The preview board cannot swap cards mid-visit. Change the generation
     # seen on the second view without changing a single ledger byte.
     swap = ("home_startup/statistics.rs", "let mut stats = StatsStore::new(store);",
@@ -656,6 +709,9 @@ def controls():
             "    let mut stats = StatsStore::new(store);")
     remount(rust_preview.control([swap], a4=True, optimize=False))
     for name, edit, journey, message in (
+        ("skip durable titles", ("reader_book_titles.rs", "if titles.missing(i) {",
+                                "if queue.pending() && titles.missing(i) {"),
+         "titles", "Durable title and author missing"),
         ("skip cached titles", ("reader_book_titles.rs", "    titles.cached_titles();",
                                 "    if queue.pending() { titles.cached_titles(); }"),
          "titles", "Expected live, cached and unknown labels"),
@@ -869,7 +925,9 @@ if __name__ == "__main__":
     print("PASS A4 Retrospectives navigation, paging and zero writes", flush=True)
     book_context(firmware)
     print("PASS A4 By book request, cancel, short loan and zero writes", flush=True)
+    short_read_title(firmware)
     historical_titles(firmware)
+    clear_history(firmware)
     transferred_title(firmware)
     print("PASS Monthly and By book metadata recovery and transfer", flush=True)
     insights_habits_compare(firmware)

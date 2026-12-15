@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Reader operations within a short image loan.
 use super::*;
+use newt_core::tracker::TitleCapture;
 
 #[inline(never)]
 pub(crate) fn drive<'io, 'm, 'p, 'scope, 'sdk, 'route, P: CardPort, F, N: nvs::Native>(
@@ -129,6 +130,11 @@ where
                             mark,
                         },
                     );
+                    if ui.notice == ReaderUiNotice::None && owner.tracker.title != TitleCapture::Checked
+                        && checkpoint.retain_title(io, card, resources, revision, &opened_digest, request)
+                    {
+                        owner.tracker.title = TitleCapture::Checked;
+                    }
                     break Some(ReaderUiIntent::Repaint);
                 }
                 BookStep::Sleep(plane) => {
@@ -222,6 +228,7 @@ where
                         PendingRecovery::complete_checkpoint(&mut resources.recovery, checkpoint.checkpoint,
                             candidate, resources.settings, &opened_digest);
                         if checkpoint_verified(checkpoint.checkpoint) {
+                            if idle { owner.tracker.note_title_checkpoint(); }
                             accepted_open_owed = false;
                             if checkpoint.checkpoint.notice().is_none() {
                                 resources.recovery = None;
@@ -264,14 +271,24 @@ where
                                 continue;
                             }
                         }
-                        let (parsed, repaint, quiet_from) = if let Some(visit) = producer_visit.as_mut() {
+                        let production = if let Some(visit) = producer_visit.as_mut() {
                             let Some(result) = revision.with_producer_source(|source| source.map(|source|
                                 visit.with(|visit| resources.producer_idle(io, card, checkpoint, pause, visit,
                                     &mut reader, source, &mut owner, &mut ui, &mut statistics,
                                     &mut accepted_open_owed, &opened_digest, request, producer))))
                                 .flatten() else { return Err(BookFailure::Revision); };
                             result
-                        } else { (false, false, None) };
+                        } else { None };
+                        // A blocked or interrupted producer still owns this quiet turn.
+                        // A failed capture waits for another verified checkpoint.
+                        if production.is_none() && owner.tracker.title == TitleCapture::Pending {
+                            owner.tracker.title = if checkpoint.retain_title(
+                                io, card, resources, revision, &opened_digest, request)
+                            { TitleCapture::Checked } else { TitleCapture::Settled };
+                            idle_quiet_from = Some(now());
+                            continue;
+                        }
+                        let (parsed, repaint, quiet_from) = production.unwrap_or((false, false, None));
                         if quiet_from.is_some() { idle_quiet_from = quiet_from; }
                         if parsed {
                             let restored = resources.owner().restore_retained_native(

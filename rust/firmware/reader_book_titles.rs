@@ -7,7 +7,7 @@ use newt_core::{
     admission, book_index, book_semantic_index::{POLICY_VERSION, PRE_PICTURE_POLICY_VERSION},
     cache_names::{namespace::{Form, Kind, PageName}, short_name::parse_hex_digest},
     home_projection_cache, reading_history::{BookLabel, TITLE_SEARCH_BYTES, TitlePriority, TitleSearch},
-    reading_stats::StatsDigest, xml_session::SourcePolicy,
+    reading_stats::StatsDigest, reading_stats_store::{StatsBackend, StatsLoad, StatsStore}, xml_session::SourcePolicy,
 };
 use newt_input_policy::native::UiQueue;
 use newt_library_current::{Name, library_base_name, scan::{Visitor, visit_books}};
@@ -48,7 +48,7 @@ struct Titles<'a, 'q> {
 
 #[inline(never)]
 pub(crate) fn resolve_titles(io: &UiIo, queue: &UiQueue<'_>, scratch: &mut [u8],
-    wanted: [StatsDigest; 3], labels: &mut [BookLabel; 3],
+    stats: &mut StatsStore<'_, impl StatsBackend>, wanted: [StatsDigest; 3], labels: &mut [BookLabel; 3],
 ) {
     let Some((scratch, sizes)) = scratch.split_last_chunk_mut::<TITLE_SEARCH_BYTES>() else { return };
     let mut titles = Titles {
@@ -65,6 +65,13 @@ pub(crate) fn resolve_titles(io: &UiIo, queue: &UiQueue<'_>, scratch: &mut [u8],
     }
     // A removed book may have a checked title. Check before paying for
     // large transfers or rehashing books with unrelated source hints.
+    for i in 0..3 {
+        if titles.missing(i) {
+            titles.metadata[i] = stats.load_title(&wanted[i], &mut |title, author| {
+                titles.labels[i].set(title, author);
+            }) == StatsLoad::Loaded;
+        }
+    }
     titles.cached_titles();
     if !titles.complete() {
         titles.pass = Pass::Remaining(priority);
