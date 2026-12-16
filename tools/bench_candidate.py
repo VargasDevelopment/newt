@@ -9,7 +9,7 @@ import re
 import struct
 
 import x3_slots
-from daily_firmware import A4_VARIANT, FIRMWARE_BUILD
+from daily_firmware import A4_WIFI_UPDATE, FIRMWARE_BUILD
 from device_profiles import A4, X3
 from x3_slots import HEAD, SECTOR
 
@@ -118,7 +118,7 @@ def partition_layout(table, profile=X3):
 
 class Candidate:
     def __init__(self, directory, manifest_sha256, profile=X3):
-        variant = VARIANT if profile.legacy_release_alias else A4_VARIANT
+        variant = VARIANT if profile.legacy_release_alias else A4_WIFI_UPDATE.variant
         directory = Path(directory)
         require(re.fullmatch('[0-9a-f]{64}', manifest_sha256) is not None, 'Invalid manifest SHA-256')
         raw = (directory / 'manifest.json').read_bytes()
@@ -144,7 +144,10 @@ class Candidate:
         gate = json_bytes(contents['gate-receipt.json'])
         require(gate['revision'] == revision and type(gate['exit']) is int and gate['exit'] == 0 and
                 gate['log_sha256'] == sha(contents['gate.log']), 'Missing/failing candidate gate receipt')
-        report = json_bytes(contents[f'code-health-{variant}.json'])
+        # The A4 builder records measured flash use in the image identity itself.
+        report = identity if profile == A4 else json_bytes(contents[f'code-health-{variant}.json'])
+        if profile == A4:
+            require(report['flash_bytes'] == len(self.image), 'A4 flash measurement differs from the image')
         require(report['flash_bytes'] == manifest['flash'][variant], 'Resource report differs: ' + variant)
         self.build = identity.get('build_id', revision[:12] + '-regional-experiment')
         require(self.build in (revision[:12], revision[:12] + '-regional-experiment'),

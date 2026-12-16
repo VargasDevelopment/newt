@@ -871,8 +871,35 @@ curl() {
                     base + '.bin': (image, ''), base + '.manifest': (manifest, pointer if manifest == 200 else 'x' * 640),
                     'readnewt.com/install/firmware/newt.manifest': (200, install),
                     'readnewt.com/updates/1/xteink-x3/stable.manifest': (200, live),
-                }, VERSION='1.2.3', NAMED_X3=str(named).lower())
+                }, VERSION='1.2.3', NAMED_X3=str(named).lower(), NAMED_A4='false', GITHUB_EVENT_NAME='release')
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
+
+    def test_stable_checks_a4_only_for_a_release_with_its_manifest(self):
+        verify = self.job['steps'][-1]
+        self.assertIn("contains(github.event.release.assets.*.name, 'newt-eego-a4.manifest')", verify['env']['NAMED_A4'])
+        base = 'github.com/VargasDevelopment/newt/releases/download/v1.2.3/newt-'
+        version = 'version=1.2.3\n'
+        pointer = 'target=eego-a4\n' + version
+        for event, manifest, image, install, live, passes in (
+                ('release', 200, 200, version, pointer, True),
+                ('release', 200, 200, 'version=1.2.30\n', pointer, False),
+                ('release', 200, 200, version, pointer + 'extra\n', False),
+                ('release', 200, 404, version, pointer, False),
+                ('release', 404, 200, version, pointer, False),
+                ('workflow_dispatch', 200, 200, version, 'stale', False),
+                ('workflow_dispatch', 404, 404, '', '', True)):
+            with self.subTest(event=event, manifest=manifest, image=image, install=install, live=live):
+                result = self.run_site(verify['run'], {
+                    base + 'xteink-x3.bin': (200, ''), base + 'xteink-x3.manifest': (200, version),
+                    'readnewt.com/install/firmware/newt.manifest': (200, version),
+                    'readnewt.com/updates/1/xteink-x3/stable.manifest': (200, version),
+                    base + 'eego-a4.manifest': (manifest, pointer), base + 'eego-a4.bin': (image, ''),
+                    'readnewt.com/install/firmware/eego-a4/newt.manifest': (200, install),
+                    'readnewt.com/updates/1/eego-a4/stable.manifest': (200, live),
+                }, VERSION='1.2.3', NAMED_X3='true', NAMED_A4=str(event == 'release').lower(), GITHUB_EVENT_NAME=event)
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+                if manifest == 200 and image == 404:
+                    self.assertIn('::error::Cannot verify A4 binary', result.stdout)
 
     def test_nightly_checks_exact_live_manifests_allowing_only_a4_not_found(self):
         verify = workflow('public-ci.yml')['jobs']['nightly']['steps'][-1]['run']

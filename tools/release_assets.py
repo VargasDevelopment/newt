@@ -1,10 +1,12 @@
 """The qualified firmware and asset names of one GitHub release."""
 from dataclasses import dataclass, replace
 from pathlib import Path
+import re
 
 from bench_candidate import json_bytes, require, sha
 from daily_firmware import A4_WIFI_UPDATE, default_build
-from device_profiles import PROFILES, X3, Profile
+from device_profiles import A4, PROFILES, X3, Profile
+from release_tools import NIGHTLY
 from update_manifest import SEMVER2, UpdateManifest, parse_manifest, write_manifest
 from update_publish import newt_manifest
 
@@ -61,33 +63,51 @@ class TargetRelease:
         identity = self.identity
         expected = {'target': self.profile.id, 'version': identity.version, 'build': identity.build,
                     'bin_sha256': identity.sha256, 'manifest_sha256': sha(self.qualified_manifest)}
-        return (receipt_refusals('bench install', self.bench, previous_version, identity.version,
-                                 {**expected, 'boot': 'VALID', 'home': True})
-                + receipt_refusals('simulator journey', self.simulator, previous_version, identity.version,
-                                   {**expected, 'home_matches': True, 'saved_page_matches': True}))
+        bench = {**expected, 'boot': 'VALID', 'home': True}
+        journey = {**expected, 'home_matches': True, 'saved_page_matches': True}
+        a4 = self.profile == A4
+        if a4:
+            bench['boot_proof'] = 'factory-slot-readback'
+        label = 'upgrade journey' if a4 else 'simulator journey'
+        refusals, install = receipt_refusals('bench install', self.bench, previous_version, bench)
+        failures, upgrade = receipt_refusals(label, self.simulator, previous_version, journey)
+        if refusals or failures:
+            return refusals + failures
+        if a4:
+            if any(record.get('status', 'PASS') != 'PASS' for record in (install, upgrade)):
+                refusals.append('Both eego-a4 receipts must pass')
+            if upgrade.get('kind') not in ('physical-ota', 'simulator'):
+                refusals.append('The eego-a4 journey requires kind physical-ota or simulator')
+            if previous_version is None:
+                start = install['from_version']
+                if not re.fullmatch(NIGHTLY, start) or upgrade['from_version'] != start:
+                    refusals.append('Both eego-a4 receipts must start from the same soaked nightly')
+        elif upgrade.get('kind', 'simulator') != 'simulator':
+            refusals.append('The X3 journey requires a simulator')
+        return refusals
 
 
 def target_asset_names(target):
     return f'newt-{target}.bin', f'newt-{target}.manifest'
 
 
-def receipt_refusals(kind, path, previous, version, expected):
+def receipt_refusals(kind, path, previous, expected):
     label = f"{expected['target']} {kind} receipt"
     if path is None:
-        return [f'No {label}']
+        return [f'No {label}'], None
     try:
         record = json_bytes(path.read_bytes())
         require(isinstance(record, dict), 'expected a JSON object')
     except (OSError, ValueError) as error:
-        return [f'The {label} cannot be read: {error}']
+        return [f'The {label} cannot be read: {error}'], None
     found = [f'The {label} has {key}={record.get(key)!r}, expected {value!r}'
              for key, value in expected.items()
              if type(record.get(key)) is not type(value) or record.get(key) != value]
     baseline = record.get('from_version')
-    if (not isinstance(baseline, str) or not SEMVER2.fullmatch(baseline) or baseline == version
+    if (not isinstance(baseline, str) or not SEMVER2.fullmatch(baseline) or baseline == expected['version']
             or (previous is not None and baseline != previous)):
         found.append(f'The {label} must start from {previous or "its qualified starting version"}')
-    return found
+    return found, record
 
 
 def latest_versions(releases):
@@ -148,5 +168,5 @@ def add_input_arguments(parser):
             ('--image', 'firmware binary (defaults to the target build output)'),
             ('--receipt', 'clean build identity receipt (defaults to the target build output)'),
             ('--bench-receipt', 'bench install receipt'),
-            ('--simulator-receipt', 'simulator upgrade journey receipt')):
+            ('--simulator-receipt', 'upgrade journey receipt (X3 simulator, A4 physical-ota or simulator)')):
         parser.add_argument(option, action='append', default=[], metavar='[TARGET=]PATH', help=help_text)

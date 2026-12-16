@@ -6,7 +6,8 @@ import time
 
 from bench_candidate import SECTOR, require, write_span
 from bench_lease import usb_identity
-from device_profiles import X3
+from device_profiles import A4, X3
+import x3_slots
 
 CONFIRM_SECONDS = 30
 # An upper bound, not a measured boot time. Installs answered in 6.74-11.79 s,
@@ -15,6 +16,14 @@ CONFIRM_SECONDS = 30
 # port stays open until the handshake ends. The step log's timing lines show
 # the real number.
 HELLO_BUDGET = 60
+
+
+def factory_selection(ota):
+    """A pending first boot would make boot_record report the fallback, not the running slot."""
+    records = x3_slots.selections(ota)
+    current = records[x3_slots.boot_record(ota)]
+    require(current.seq == max(r.seq for r in records if r.usable), 'A4 has a newer pending selection')
+    return current
 
 
 class Device:
@@ -62,17 +71,26 @@ class Device:
             otadata = self.profile.otadata
             require(offset in (otadata, otadata + SECTOR) and len(image) == SECTOR,
                     'Writes go only to Newt\'s slot or one OTA selection sector')
-        self.flash(offset, image)
+        if self.profile == A4:
+            require(layout.newt != layout.boot or offset not in A4.slots,
+                    'Never overwrite the selected A4 slot')
+            ota = self.read(A4.otadata, x3_slots.OTADATA_SIZE)
+            require((factory_selection(ota).seq - 1) % 2 == layout.boot, 'A4 boot selection changed')
+            if offset in (A4.otadata, A4.otadata + SECTOR):
+                require((offset, image) == x3_slots.selection_record(ota, 1 - layout.boot, profile=A4),
+                        'Expected one fresh selection in the inactive A4 sector')
+        self._flash(offset, image)
 
     def write_spare(self, boot, offset, image):
         """install-other and restore-other: only the slot that does not boot,
         beside the running Newt in `boot` (x3_slots.running_newt), and nothing else."""
+        require(self.profile == X3, 'Spare firmware writes are X3 only')
         require(boot in (0, 1) and offset == self.profile.slots[1 - boot], 'Writes go only to the slot that does not boot')
         write_span(offset, len(image), self.profile)
-        self.flash(offset, image)
+        self._flash(offset, image)
 
-    def flash(self, offset, image):
-        require(self.profile == X3, 'Bench writes require a qualified X3 profile')
+    def _flash(self, offset, image):
+        require(self.profile in (X3, A4), 'Unqualified bench profile')
         import esptool
         require(len(image) % SECTOR == 0, 'Payload must cover complete erase sectors')
         # Official esptool otherwise retries both blocks and whole writes.

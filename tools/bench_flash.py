@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Identity-locked X3 install, restore and slot selection, with backup and on-chip MD5 checks.
+"""Identity-locked X3 and A4 install, restore and slot selection, with backup and on-chip MD5 checks.
 
 tools/x3_slots.py decides from the device which slot may be written: beside
 another firmware, Newt's slot; without one, the slot that does not boot.
@@ -17,12 +17,14 @@ from pathlib import Path
 import sys
 import time
 
-from bench_candidate import FLASH, Candidate, json_bytes, other_image, partition_layout, require, sha, write_span
-from bench_device import Device
-from device_profiles import PROFILES, X3, target_argument
+from bench_candidate import Candidate, json_bytes, other_image, partition_layout, require, sha, write_span
+from bench_device import Device, factory_selection
+from daily_firmware import A4_WIFI_UPDATE
+from update_publish import newt_manifest
+from device_profiles import A4, PROFILES, X3, target_argument
 from bench_lease import lease_unit, load_identity, save
 import x3_slots
-from x3_slots import HEAD, OTADATA, OTADATA_SIZE, SLOTS, SLOT_SIZE
+from x3_slots import HEAD, OTADATA_SIZE
 OTHER_RECORD = 'other.json'  # install-other's record of what it wrote, for restore-other
 
 SESSION_SECONDS = 4 * 60 * 60
@@ -58,9 +60,12 @@ def host_boot_id():
 
 def read_layout(device, repair=False):
     """Fresh device reads of the selection records and both slot heads."""
-    ota = device.read(OTADATA, OTADATA_SIZE)
-    heads = [device.read(offset, HEAD) for offset in SLOTS]
-    return ota, x3_slots.decide(ota, heads, repair)
+    profile = device.profile
+    ota = device.read(profile.otadata, OTADATA_SIZE)
+    heads = [device.read(offset, HEAD) for offset in profile.slots]
+    if profile == A4:
+        factory_selection(ota)
+    return ota, x3_slots.decide(ota, heads, repair, profile)
 
 
 def candidate_slot(device, layout, image):
@@ -68,12 +73,13 @@ def candidate_slot(device, layout, image):
     one whose on-chip MD5 is the candidate's, the slot that boots first."""
     expected = hashlib.md5(image).hexdigest()
     for slot in (layout.boot, layout.newt):
-        if layout.images[slot].kind == 'newt' and device.md5(SLOTS[slot], len(image)) == expected:
+        if layout.images[slot].kind == 'newt' and device.md5(layout.profile.slots[slot], len(image)) == expected:
             return slot
     raise ValueError('Neither Newt slot holds this candidate; install it instead')
 
 
 def backup_session(device, session, identity, offset, length, table, step, now=time.time):
+    profile = device.profile
     backup_path, receipt_path = session / 'backup.bin', session / 'session.json'
     boot = host_boot_id()
     if receipt_path.exists() and backup_path.exists():
@@ -82,12 +88,12 @@ def backup_session(device, session, identity, offset, length, table, step, now=t
                 0 <= now() - receipt['created'] <= SESSION_SECONDS,
                 'Session identity/age differs; start a new session directory')
         backup = backup_path.read_bytes()
-        require(len(backup) == FLASH and sha(backup) == receipt['backup_sha256'], 'Session backup corrupt')
+        require(len(backup) == profile.flash_bytes and sha(backup) == receipt['backup_sha256'], 'Session backup corrupt')
         # Without another firmware each install moves the writable slot to the other one.
         require(receipt['newt'] == offset,
                 'The writable slot differs from the session; start a new session directory')
         span = receipt['span']
-        require(write_span(offset, span) == span and length <= span,
+        require(write_span(offset, span, profile) == span and length <= span,
                 'Image exceeds session erase span; start a new session directory')
         require(table is None or backup[0x8000:0x9000] == table, 'Session partition layout differs')
         return backup, span
@@ -95,16 +101,16 @@ def backup_session(device, session, identity, offset, length, table, step, now=t
     for path in (backup_path, receipt_path):
         if path.exists():
             path.rename(session / (path.name + '.orphan-' + str(time.time_ns())))
-    backup = step('full-backup', lambda: device.read(0, FLASH))
-    require(len(backup) == FLASH, 'Full backup is incomplete')
+    backup = step('full-backup', lambda: device.read(0, profile.flash_bytes))
+    require(len(backup) == profile.flash_bytes, 'Full backup is incomplete')
     with backup_path.open('xb') as stream:
         stream.write(backup)
         stream.flush()
         os.fsync(stream.fileno())
     step('confirm-backup-md5', lambda: verify_md5(device, 0, backup))
     require(table is None or backup[0x8000:0x9000] == table, 'Device partition table differs from candidate')
-    partition_layout(backup[0x8000:0x9000])
-    span = write_span(offset, length)
+    partition_layout(backup[0x8000:0x9000], profile)
+    span = write_span(offset, length, profile)
     save(receipt_path, {'mac': identity['mac'], 'host_boot': boot, 'created': now(),
                         'backup_sha256': sha(backup), 'newt': offset, 'span': span})
     return backup, span
@@ -125,8 +131,9 @@ def install(device, session, identity, candidate, step, unit, action='install', 
     step('usb-mac-security-flash', device.connect)
     ota, layout = step('slot-identity', lambda: read_layout(device, repair))
     print('Slots: ' + json.dumps(layout.report(ota), sort_keys=True), flush=True)
+    profile = layout.profile
     image = candidate.image
-    require(x3_slots.classify(image[:HEAD]).kind == 'newt', 'Candidate is not a Newt image')
+    require(x3_slots.classify(image[:HEAD], profile).kind == 'newt', 'Candidate is not a Newt image')
     boot_only = action in ('boot-newt', 'boot-other')
     target = layout.other if action == 'boot-other' else layout.newt
     require(target is not None, 'No slot holds another firmware; boot-other has nothing to select')
@@ -136,17 +143,18 @@ def install(device, session, identity, candidate, step, unit, action='install', 
         require(layout.images[layout.newt].kind == 'newt', 'Newt slot does not hold a Newt image; install instead')
         step('newt-slot-md5', lambda: verify_md5(device, layout.newt_offset, image))
     elif not boot_only:
+        require(profile != A4 or layout.newt != layout.boot, 'Never overwrite the selected A4 slot')
         x3_slots.require_newt_write(layout, layout.newt_offset, len(image))
     backup, span = backup_session(device, session, identity, layout.newt_offset, len(image), candidate.table, step)
     start, end = layout.newt_offset, layout.newt_offset + span
     payload = image + b'\xff' * (span - len(image))
-    write_span(start, len(payload))
+    write_span(start, len(payload), profile)
     fallback, selection = (None, x3_slots.selection_write(layout, ota, target)) if boot_only else \
         x3_slots.install_selection(layout, ota)
     expected = ota
     for record in (fallback, selection):
         if record:
-            expected = x3_slots.applied(expected, record)
+            expected = x3_slots.applied(expected, record, profile)
     require(x3_slots.boot_slot(expected) == target, 'Selection does not boot requested app')
     returns_to = None
     if not boot_only:
@@ -156,14 +164,14 @@ def install(device, session, identity, candidate, step, unit, action='install', 
         # outside the written span).
         returns_to = x3_slots.fallback_slot(expected)
         require(returns_to != layout.newt, 'A failed first boot would return to the written slot')
-        kept = SLOTS[returns_to]
+        kept = profile.slots[returns_to]
         step('fallback-image', lambda: require(
-            x3_slots.image_intact(backup[kept:kept + SLOT_SIZE], SLOT_SIZE),
+            x3_slots.image_intact(backup[kept:kept + profile.slot_bytes], profile.slot_bytes, profile),
             f'app{returns_to} ({layout.images[returns_to].kind}), the image a failed first boot returns to, '
             'fails the image check; nothing written'))
     if action == 'boot-other':
-        other = backup[layout.other_offset:layout.other_offset + SLOT_SIZE]
-        require(x3_slots.classify(other[:HEAD]) == layout.images[layout.other],
+        other = backup[layout.other_offset:layout.other_offset + profile.slot_bytes]
+        require(x3_slots.classify(other[:HEAD], profile) == layout.images[layout.other],
                 'The other firmware\'s descriptor differs from session backup')
         step('other-slot-md5', lambda: verify_md5(device, layout.other_offset, other))
     # A prior install may have changed the writable slot since this session's
@@ -174,7 +182,7 @@ def install(device, session, identity, candidate, step, unit, action='install', 
         # Everything but the written span and the selection records equals the
         # session backup: bootloader, table, NVS, the other app slot (the
         # other firmware or the running Newt) and the rest.
-        for low, high in ((0, OTADATA), (OTADATA + OTADATA_SIZE, start), (end, FLASH)):
+        for low, high in ((0, profile.otadata), (profile.otadata + OTADATA_SIZE, start), (end, profile.flash_bytes)):
             if low < high:
                 verify_md5(device, low, backup[low:high])
         if boot_only:
@@ -193,7 +201,7 @@ def install(device, session, identity, candidate, step, unit, action='install', 
     # while the next boot could still start this slot's old record.
     if fallback:
         step('select-other-fallback', lambda: write(*fallback))
-        step('fallback-md5', lambda: verify_md5(device, OTADATA, x3_slots.applied(ota, fallback)))
+        step('fallback-md5', lambda: verify_md5(device, profile.otadata, x3_slots.applied(ota, fallback, profile)))
     # The app is proven before anything selects it.
     if not boot_only:
         step(f'app{layout.newt}-write', lambda: write(start, payload))
@@ -206,7 +214,7 @@ def install(device, session, identity, candidate, step, unit, action='install', 
         unit.outside_verified()
     elif boot_only:
         print(f'app{target} already selected; nothing written', flush=True)
-    step('selection-md5', lambda: verify_md5(device, OTADATA, expected))
+    step('selection-md5', lambda: verify_md5(device, profile.otadata, expected))
     # The port stays open through the reset and the handshake: reopening it
     # resets the X3 again, and a second boot before Newt confirms the new
     # selection makes the rollback bootloader abort it (docs/UPDATES.md, "Slots").
@@ -217,12 +225,34 @@ def install(device, session, identity, candidate, step, unit, action='install', 
               'written': [hex(offset) for offset in written]}
     if returns_to is not None:
         result['first_boot_fallback'] = f'app{returns_to} ({layout.images[returns_to].kind})'
-    if action != 'boot-other':
+    if profile == A4 and action != 'boot-other':
+        result.update(factory_boot(device, step, target, expected, image))
+        if not boot_only:
+            result['from_version'] = layout.images[layout.boot].newt_version
+    elif action != 'boot-other':
         result['boot'] = step('boot-hello-status-diag', lambda: device.hello(candidate.build))
     else:
         step('confirm-window', device.confirm_window)
         result['boot'] = {'hello': 'not available: another firmware; boot identity unconfirmed'}
     return result
+
+
+def factory_boot(device, step, target, expected, image):
+    """The shipping A4 has no bridge. Observe Home before re-entering download mode."""
+    step('factory-confirm-window', device.confirm_window)
+    device.close()
+    require(input('Type HOME if the A4 reached Home on this boot: ') == 'HOME', 'Home was not confirmed')
+    step('factory-reconnect', device.connect)
+    ota = step('factory-selection', lambda: device.read(A4.otadata, OTADATA_SIZE))
+    current = factory_selection(ota)
+    selected = factory_selection(expected)
+    require(current.state == x3_slots.STATE_VALID and current.seq == selected.seq
+            and x3_slots.boot_slot(ota) == target, 'Expected the selected A4 slot to be VALID')
+    actual = step('factory-image', lambda: device.read(A4.slots[target], len(image)))
+    require(actual == image, 'Selected A4 slot differs from the candidate')
+    step('factory-reset', device.reset)
+    return {'boot': 'VALID', 'boot_proof': 'factory-slot-readback', 'home': True,
+            'running_slot': f'app{target}', 'bin_sha256': sha(actual)}
 
 
 def installed_other(source, identity):
@@ -231,10 +261,10 @@ def installed_other(source, identity):
     receipt = json_bytes((source / 'session.json').read_bytes())
     require(receipt['mac'] == identity['mac'], 'The install session belongs to another unit')
     backup = (source / 'backup.bin').read_bytes()
-    require(len(backup) == FLASH and sha(backup) == receipt['backup_sha256'], 'Install session backup corrupt')
+    require(len(backup) == X3.flash_bytes and sha(backup) == receipt['backup_sha256'], 'Install session backup corrupt')
     record = json_bytes((source / OTHER_RECORD).read_bytes())
     require(record['backup_sha256'] == receipt['backup_sha256'], 'install-other record is from another backup')
-    start = SLOTS[record['slot']]
+    start = X3.slots[record['slot']]
     payload = backup[start:start + write_span(start, record['span'])]
     require(x3_slots.classify(payload[:HEAD]).kind in ('newt', 'empty'),
             'The backed-up slot holds neither Newt nor nothing; not restored')
@@ -250,11 +280,11 @@ def install_other(device, session, identity, image, step, unit, restore=None):
     or the Newt that boots; boot-other and boot-newt select."""
     require(not (session / 'session.pending').exists(), 'Stale session.pending; inspect before backup')
     step('usb-mac-security-flash', device.connect)
-    ota = step('selection', lambda: device.read(OTADATA, OTADATA_SIZE))
-    heads = [step(f'app{i}-head', lambda offset=offset: device.read(offset, HEAD)) for i, offset in enumerate(SLOTS)]
+    ota = step('selection', lambda: device.read(X3.otadata, OTADATA_SIZE))
+    heads = [step(f'app{i}-head', lambda offset=offset: device.read(offset, HEAD)) for i, offset in enumerate(X3.slots)]
     images = [x3_slots.classify(head) for head in heads]
     target, boot = x3_slots.running_newt(ota, images)
-    start = SLOTS[target]
+    start = X3.slots[target]
     print(f'Slots: app{boot} boots Newt; app{target} holds {images[target].kind}', flush=True)
     if restore is None:
         require(images[target].kind in ('newt', 'empty'),
@@ -269,9 +299,9 @@ def install_other(device, session, identity, image, step, unit, restore=None):
                                               f'app{target} no longer holds the image install-other wrote'))
     backup, span = backup_session(device, session, identity, start, len(payload) if restore else len(image), None, step)
     # A descriptor alone cannot prove that this Newt survives an interrupted spare write.
-    kept = SLOTS[boot]
+    kept = X3.slots[boot]
     step('surviving-image', lambda: require(
-        x3_slots.image_intact(backup[kept:kept + SLOT_SIZE], SLOT_SIZE),
+        x3_slots.image_intact(backup[kept:kept + X3.slot_bytes], X3.slot_bytes),
         f'app{boot}, the surviving Newt, fails the image check; nothing written'))
     if restore is None:
         payload = image + b'\xff' * (span - len(image))
@@ -282,7 +312,7 @@ def install_other(device, session, identity, image, step, unit, restore=None):
     def outside():
         # Everything but the written span equals the session backup,
         # selection records and the running Newt included.
-        for low, high in ((0, start), (end, FLASH)):
+        for low, high in ((0, start), (end, X3.flash_bytes)):
             verify_md5(device, low, backup[low:high])
 
     step('before-outside-md5', outside)
@@ -344,14 +374,18 @@ def main():
     if args.repair_invalid and args.action not in ('install', 'restore'):
         parser.error('--repair-invalid applies only to install and restore')
     profile = PROFILES[args.target]
-    if profile != X3 and args.action != 'slots':
-        parser.error('This bench profile supports slot inspection only')
+    if profile != X3 and args.action in ('install-other', 'restore-other'):
+        parser.error('Spare firmware writes are X3 only')
     os.umask(0o077)
     started = time.monotonic()
     identity = load_identity(args.identity_rule)
     candidate = image = restore = None
     if args.manifest_sha256 is not None:
-        candidate = Candidate(args.candidate, args.manifest_sha256)  # Hold checked bytes in memory through the write.
+        candidate = Candidate(args.candidate, args.manifest_sha256, profile)  # Hold checked bytes in memory through the write.
+        if profile == A4:
+            if args.action != 'boot-other':
+                require(sys.stdin.isatty(), 'A4 Home confirmation needs an interactive terminal')
+            manifest = newt_manifest(candidate.image, candidate.identity, profile, a4_build=A4_WIFI_UPDATE)
         print('PASS owner udev identity, manifest, clean image, gate, resources, app checksum/digest and layout', flush=True)
     elif args.image_sha256 is not None:
         image = other_image(args.candidate, args.image_sha256)
@@ -368,6 +402,9 @@ def main():
                'identity': identity, 'identity_rule': str(args.identity_rule) if args.identity_rule else 'default bench rule'}
     if candidate:
         receipt |= {'manifest_sha256': args.manifest_sha256, 'build': candidate.build}
+        if profile == A4:
+            receipt.update(target=profile.id, version=candidate.identity['firmware_version'],
+                           candidate_manifest_sha256=receipt['manifest_sha256'], manifest_sha256=sha(manifest))
     elif image:
         receipt['image_sha256'] = args.image_sha256
     elif restore:
@@ -377,10 +414,13 @@ def main():
         with lease_unit(identity['mac']) as unit:
             unit.set_context(run, args.session)
             try:
-                device = Device(identity) if profile == X3 else Device(identity, profile)
+                device = Device(identity, profile)
                 if candidate:
                     receipt['result'] = install(device, args.session, identity, candidate, step, unit,
                                                 args.action, args.repair_invalid)
+                    if profile == A4 and args.action in ('install', 'restore'):
+                        for key in ('boot', 'boot_proof', 'home', 'bin_sha256', 'from_version'):
+                            receipt[key] = receipt['result'][key]
                 elif image or restore:
                     receipt['result'] = install_other(device, args.session, identity, image, step, unit, restore)
                 else:

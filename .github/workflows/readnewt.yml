@@ -3,7 +3,7 @@ name: readnewt.com
 # readnewt.com serves the install page with its own copy of the latest
 # release's newt.bin, newt.manifest and NOTICES.txt, which its build fetches and
 # checks. Each stable release starts that build. Public CI refreshes nightlies
-# directly. This job checks the installer and any X3 stable pointer and passes only
+# directly. This job checks the installer and each named stable pointer and passes only
 # when the live site offers the release, so a rebuild that fails after a new
 # release fails here. Until then the site keeps offering the previous release.
 # A manual run rebuilds the site from the latest release; when the site already
@@ -64,6 +64,7 @@ jobs:
       - name: Wait until the live site offers the release
         shell: bash
         env:
+          NAMED_A4: ${{ contains(github.event.release.assets.*.name, 'newt-eego-a4.manifest') }}
           NAMED_X3: ${{ contains(github.event.release.assets.*.name, 'newt-xteink-x3.manifest') || contains(github.event.release.assets.*.name, 'newt-xteink-x3.bin') }}
         run: |
           set -euo pipefail
@@ -85,6 +86,20 @@ jobs:
               exit 1
             }
           fi
+          a4_base="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/newt-eego-a4"
+          if [[ "$NAMED_A4" == true || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            a4_manifest=$(asset --max-filesize 512 --output a4.manifest "$a4_base.manifest")
+            if [[ "$a4_manifest" == 200 ]]; then
+              [[ $(asset --head --output /dev/null "$a4_base.bin") == 200 ]] || {
+                echo "::error::Cannot verify A4 binary for $VERSION"
+                exit 1
+              }
+              NAMED_A4=true
+            elif [[ "$NAMED_A4" == true || "$a4_manifest" != 404 ]]; then
+              echo "::error::Cannot verify A4 manifest for $VERSION ($a4_manifest)"
+              exit 1
+            fi
+          fi
           matches() {
             curl --fail --silent --show-error --max-time 15 --max-filesize 512 --output live.manifest \
               "https://readnewt.com/$1" && grep -qxF "version=$VERSION" live.manifest
@@ -93,8 +108,13 @@ jobs:
             [[ "$manifest" == 200 ]] || return 0
             matches updates/1/xteink-x3/stable.manifest && cmp -s release.manifest live.manifest
           }
+          a4_matches() {
+            [[ "$NAMED_A4" == true ]] || return 0
+            matches install/firmware/eego-a4/newt.manifest &&
+              matches updates/1/eego-a4/stable.manifest && cmp -s a4.manifest live.manifest
+          }
           for _ in {1..40}; do
-            if matches install/firmware/newt.manifest && stable_matches; then
+            if matches install/firmware/newt.manifest && stable_matches && a4_matches; then
               exit 0
             fi
             sleep 15
