@@ -353,6 +353,29 @@ void nb_restart(void) { preview_finish(75, "restart"); }
 int32_t nb_hw_read_battery(struct nb_hw_battery *out) {
     if (!out) return NB_HW_NULL;
     *out = (struct nb_hw_battery){0};
+#ifdef NEWT_PREVIEW_A4
+    if (preview_conf("a4.battery.sequence")) {
+        static size_t seq_step;
+        const char *seq = preview_conf("a4.battery.sequence");
+        long percentage = -1;
+        size_t index = 0;
+        const char *p = seq;
+        while (*p) {
+            char *end = NULL;
+            long value = strtol(p, &end, 10);
+            if (end == p) break;
+            percentage = value;
+            if (index == seq_step) break;
+            ++index;
+            if (*end != ',') break;
+            p = end + 1;
+        }
+        ++seq_step;
+        *out = (struct nb_hw_battery){(uint16_t)(percentage >= 0 ? percentage : 0), 0,
+            percentage >= 0, 0, 1, preview_conf_is("add-books.charging", "on")};
+        return NB_HW_OK;
+    }
+#endif
     if (preview_conf("add-books.battery")) {
         long percentage = preview_conf_long("add-books.battery", -1);
         FILE *gauge = fopen(preview_path("add-books-gauge.txt"), "r");

@@ -4,6 +4,8 @@
 
 #[cfg(feature = "activity-reporting")]
 pub mod activity_reporting;
+#[cfg(feature = "a4")]
+pub mod a4_battery;
 pub mod app_card;
 pub mod add_books;
 pub mod app_store;

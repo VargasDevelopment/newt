@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#define CONFIG_IDF_TARGET_ESP32S3 1
+#define FREEINK_DRIVER_UC8279C 1
+#define FREEINK_CAP_TOUCH 1
+#define FREEINK_BATTERY_I2C_GAUGE 0

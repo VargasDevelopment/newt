@@ -130,6 +130,8 @@ pub struct Application<'sdk> {
     pub home_cover: HomeCover,
     pub hardware: HardwareReader<'sdk>,
     pub last_battery_read: u32,
+    #[cfg(all(feature = "a4", feature = "wifi-update"))]
+    battery_info_fresh: bool,
     pub first_screen: FirstScreen,
     pub press: PressState,
     /// A timed-out reader action went Home: presses made before Home is on the
@@ -185,7 +187,10 @@ impl<'sdk> Application<'sdk> {
             displayed: DisplayReceipt::default(), ui_refresh: UiRefresh::default(),
             home_refresh: crate::reading_storage::initialize(home_refresh, HomeRefresh::default),
             home_cover: HomeCover::default(), hardware,
-            last_battery_read: 0, first_screen: FirstScreen::Owed, press: PressState::Idle, home_unseen: false,
+            last_battery_read: 0,
+            #[cfg(all(feature = "a4", feature = "wifi-update"))]
+            battery_info_fresh: false,
+            first_screen: FirstScreen::Owed, press: PressState::Idle, home_unseen: false,
             firmware_switch: crate::firmware_switch::State::new(),
             #[cfg(feature = "dev-usb")]
             bridge: crate::reading_storage::initialize(bridge, || Bridge::new(boot)),
@@ -231,8 +236,31 @@ impl<'sdk> Application<'sdk> {
     /// Producer pauses can refresh the same facts while Home's state is lent.
     pub fn read_info_with_clock(&mut self, clock: &newt_c3_board::MonotonicClock, trace: Trace<'_>) -> Result<(), HardwareError> {
         let _action = trace.scope(ActionStage::DeviceInfo);
+        #[cfg(all(feature = "a4", feature = "wifi-update"))]
+        if core::mem::take(&mut self.battery_info_fresh) {
+            self.info.free_heap = self.hardware.free_heap_bytes()?;
+            return Ok(());
+        }
         self.last_battery_read = crate::app_runtime::info::read_device_info(&mut self.info, &mut self.hardware, clock)?;
         Ok(())
+    }
+
+    /// Check Add Books charge admission and publish that exact reading into
+    /// `self.info` so the immediately following paint never contradicts it.
+    #[cfg(all(feature = "a4", feature = "wifi-update"))]
+    pub fn add_books_power_ready(&mut self, clock: &newt_c3_board::MonotonicClock) -> bool {
+        self.battery_info_fresh = true;
+        match self.hardware.battery_status() {
+            Ok(status) => {
+                crate::app_runtime::info::apply_battery_status(&mut self.info, status);
+                self.last_battery_read = clock.millis();
+                self.info.battery_known && self.info.battery_percent >= crate::add_books::START_CHARGE
+            }
+            Err(_) => {
+                crate::app_runtime::info::clear_battery_status(&mut self.info);
+                false
+            }
+        }
     }
 
     /// One press answers once. Refresh credit remains owed until settle_press,

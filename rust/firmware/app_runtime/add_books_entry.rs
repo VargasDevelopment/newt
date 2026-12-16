@@ -22,13 +22,21 @@ impl<'sdk> Application<'sdk> {
             }
             (None | Some(AddBooksPage::Paused | AddBooksPage::Charge), Action::Activate) => {
                 let healthy = home.with_storage_io(|_, _| crate::add_books::check_card()).unwrap_or(false);
+                #[cfg(feature = "a4")]
+                let ready = healthy && self.add_books_power_ready(&home.bus.board.monotonic_clock());
+                #[cfg(not(feature = "a4"))]
+                let ready = healthy && crate::add_books::power_ready(&mut self.hardware);
                 self.library.add_books_page = Some(if !healthy { AddBooksPage::Paused }
-                    else if crate::add_books::power_ready(&mut self.hardware) { AddBooksPage::Ready }
+                    else if ready { AddBooksPage::Ready }
                     else { AddBooksPage::Charge });
             }
             (Some(AddBooksPage::Ready | AddBooksPage::SaveUnconfirmed), Action::Activate)
                 if physical || cfg!(feature = "dev-add-books-sta") => {
-                if !crate::add_books::power_ready(&mut self.hardware) {
+                #[cfg(feature = "a4")]
+                let ready = self.add_books_power_ready(&home.bus.board.monotonic_clock());
+                #[cfg(not(feature = "a4"))]
+                let ready = crate::add_books::power_ready(&mut self.hardware);
+                if !ready {
                     self.library.add_books_page = Some(AddBooksPage::Charge);
                     return Ok(Some(Dispatch { changed: true, work: Work::None }));
                 }

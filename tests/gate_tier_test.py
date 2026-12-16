@@ -114,6 +114,28 @@ class ControlSelectionTests(unittest.TestCase):
                 if path == 'rust/landing.py':
                     self.assertIn('rust:foundation', owners)
 
+    def test_a4_battery_control_owners(self):
+        root = gate_plan.ROOT
+        script = 'a4_battery_test.py'
+        production_paths = (
+            'rust/core/src/a4_battery.rs',
+            'rust/salamander/board/a4_battery.rs',
+            'rust/salamander/board/native/hardware.cpp',
+            'rust/salamander/board/native/hardware.h',
+            'rust/firmware/app_runtime/add_books_entry.rs',
+        )
+        fixture_paths = tuple(
+            p.relative_to(root).as_posix()
+            for p in sorted((root / 'tests/a4_battery').rglob('*'))
+            if p.is_file()
+        )
+        self.assertTrue(fixture_paths)
+        for path in (*production_paths, f'tests/{script}', *fixture_paths):
+            with self.subTest(path=path):
+                owners = gate_tier.changed_tests(root, [path])
+                self.assertIsNotNone(owners, f'unowned input: {path}')
+                self.assertIn(script, owners)
+
     def test_a4_touch_shards_keep_each_selected_phase_once(self):
         root = gate_plan.ROOT
         scripts = self.A4_REPAINT + self.A4_TOUCH_ONLY

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Card, display and page requests stay on the update UI task.
 use core::{cell::RefCell, ffi::CStr, fmt::Write};
+#[cfg(not(feature = "a4"))]
 use newt_c3_board::{Board, hardware::HardwareReader};
+#[cfg(feature = "a4")]
+use newt_c3_board::Board;
 use newt_core::{
     add_books::{self, Admission, CardError, CommitStep, Outcome, Sha256, Visit},
     frame::{Frame, INPUT_CAPS}, library_name::FILENAME_BYTES, update_mode_request::UpdateModeRequest,
@@ -52,7 +55,7 @@ const VISIT_LIMIT: &[u8] = br#"{"why":"This visit reached its limit. Start Add b
 
 // A 15-minute visit at an estimated 120 mA uses 30 mAh (under 5% of
 // the X3's 650 mAh). The lower cut also covers visits that run longer.
-const START_CHARGE: u16 = 15;
+pub(crate) const START_CHARGE: u16 = 15;
 const STOP_CHARGE: u16 = 10;
 const BATTERY_POLL_MS: u32 = 5_000;
 const RECEIVE_GAP_MS: u32 = 12_000;
@@ -60,11 +63,13 @@ const LOW_BATTERY: &[u8] = br#"{"why":"Battery is low. Press Done on your Newt, 
 const BATTERY_UNKNOWN: &[u8] = br#"{"why":"Newt couldn't read its battery level. Try sending again.","retry":true}"#;
 const NOT_CONFIRMED: &[u8] = br#"{"result":"unsure","retry":true}"#;
 
+#[cfg(not(feature = "a4"))]
 fn charge(hardware: &mut HardwareReader<'_>) -> Option<u16> {
     let battery = hardware.battery_status().ok()?;
     (battery.percentage_known && battery.percentage <= 100).then_some(battery.percentage)
 }
 
+#[cfg(not(feature = "a4"))]
 pub(crate) fn power_ready(hardware: &mut HardwareReader<'_>) -> bool {
     charge(hardware).is_some_and(|percentage| percentage >= START_CHARGE)
 }
@@ -281,6 +286,8 @@ impl Session {
         }
         if let Some(issue) = panel.upload_blocked() {
             self.record(request, index, Receipt::Battery(issue));
+            #[cfg(feature = "a4")]
+            panel.refresh_join_battery(self.added());
             return false;
         }
         let (position, total) = position(request);
@@ -330,7 +337,12 @@ impl Session {
     }
 
     fn preflight(&mut self, request: &Request, panel: &mut Panel<'_, '_, '_, '_>) {
-        if let Some(issue) = panel.upload_blocked() { return Receipt::Battery(issue).reply(request); }
+        if let Some(issue) = panel.upload_blocked() {
+            Receipt::Battery(issue).reply(request);
+            #[cfg(feature = "a4")]
+            panel.refresh_join_battery(self.added());
+            return;
+        }
         if self.count >= MAX_BOOKS || self.checking_ms >= CHECK_VISIT_MS || self.attempted_bytes >= MAX_UPLOAD_BYTES {
             return request.json(VISIT_LIMIT);
         }
@@ -414,6 +426,8 @@ struct Panel<'a, 'sdk, 'events, 'task> {
     confirming: bool,
     last_battery_poll: u32,
     low_battery: bool,
+    #[cfg(feature = "a4")]
+    shown_join_battery: (bool, u16),
 }
 
 impl Panel<'_, '_, '_, '_> {
@@ -426,7 +440,11 @@ impl Panel<'_, '_, '_, '_> {
     fn upload_blocked(&mut self) -> Option<ChargeIssue> {
         if self.low_battery { return Some(ChargeIssue::Low); }
         self.last_battery_poll = self.now();
-        match charge(&mut self.ui.bus.board.hardware_reader()) {
+        #[cfg(feature = "a4")]
+        let level = self.ui.read_battery_percent();
+        #[cfg(not(feature = "a4"))]
+        let level = charge(&mut self.ui.bus.board.hardware_reader());
+        match level {
             None => Some(ChargeIssue::Unreadable),
             Some(level) if level <= STOP_CHARGE => {
                 self.low_battery = true;
@@ -490,6 +508,21 @@ impl Panel<'_, '_, '_, '_> {
         // the password on the stack.
         let _ = self.ui.paint_page(self.frame, true, self.events.control, TouchContinuity::Retire, false,
             &Screen::Join { join: &self.join, added });
+        #[cfg(feature = "a4")]
+        {
+            self.shown_join_battery = self.ui.battery_display();
+        }
+    }
+
+    #[cfg(feature = "a4")]
+    fn refresh_join_battery(&mut self, added: usize) {
+        let current = self.ui.battery_display();
+        if current != self.shown_join_battery {
+            // Same Join page with updated status bar; preserve touch continuity.
+            let _ = self.ui.paint_page(self.frame, true, self.events.control, TouchContinuity::Preserve, false,
+                &Screen::Join { join: &self.join, added });
+            self.shown_join_battery = current;
+        }
     }
 
     fn show_receiving(&mut self, attempt: &Attempt, position: usize, total: usize, added: usize) {
@@ -616,6 +649,9 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
     }
     ui.begin_clock();
     let healthy = mounted && check_card();
+    #[cfg(feature = "a4")]
+    let powered = healthy && ui.read_battery_percent().is_some_and(|percentage| percentage >= START_CHARGE);
+    #[cfg(not(feature = "a4"))]
     let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader());
     #[cfg(feature = "dev-add-books-sta")]
     let mut ip_buf = [0u8; 24];
@@ -656,7 +692,9 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
         let last_activity = ui.bus.board.millis();
         let mut panel = Panel { ui, frame, events, join, last_activity, exit: false, confirming: false,
             home_requested: Default::default(),
-            last_battery_poll: last_activity, low_battery: false };
+            last_battery_poll: last_activity, low_battery: false,
+            #[cfg(feature = "a4")]
+            shown_join_battery: (false, 0) };
         panel.show_join(0);
         loop {
             if panel.reader_leaves(false) { break; }
