@@ -34,7 +34,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
-from device_profiles import PROFILES, REGISTRY as DEVICE_REGISTRY, X3
+from device_profiles import A4, PROFILES, REGISTRY as DEVICE_REGISTRY, X3
 from gate_tier import negative_controls
 import x3_slots
 from x3_slots import SECTOR, Refused
@@ -80,7 +80,8 @@ CONTROLS = {
     'a setup link carries a setting the device cannot take':
         ('src/setup.ts', 'setupSettings.filter((each) => supported(each, device))', 'setupSettings'),
     'the public page offers an unreleased device':
-        ('src/device-presentation.ts', 'released: false,', 'released: true,'),
+        ('src/device-presentation.ts', 'const offered = registry.filter((profile) => shown[profile.id].released);',
+         'const offered = registry;'),
     "the build bundles a release made for another device":
         ('src/bundle.ts', 'if (!firmware) throw', 'if (false && !firmware) throw'),
     'the page names the X3 whatever its device':
@@ -189,11 +190,19 @@ def node(tool, *arguments, cwd=INSTALLER, quiet=False, env=None):
     return subprocess.run([str(BIN / tool), *arguments], cwd=cwd, stdout=output, stderr=output, env=env).returncode
 
 
-def _unreleased_markers():
-    # test/view.test.ts enforces that X3 is the sole released device (offeredDevices()).
+RELEASED_IDS = frozenset((X3.id, A4.id))
+
+
+def _unreleased_ids(released_ids=RELEASED_IDS):
+    return tuple(profile['id'] for profile in DEVICE_REGISTRY['devices'] if profile['id'] not in released_ids)
+
+
+def _unreleased_markers(unreleased_ids=None):
+    if unreleased_ids is None:
+        unreleased_ids = _unreleased_ids(frozenset((X3.id,)))
     markers = []
     for profile in DEVICE_REGISTRY['devices']:
-        if profile['id'] == X3.id:
+        if profile['id'] not in unreleased_ids:
             continue
         mark_ascii = bytes(profile['mark']).rstrip(b'\0').decode('ascii')
         mark_bytes = ','.join(str(byte) for byte in profile['mark'])
@@ -201,9 +210,18 @@ def _unreleased_markers():
         # its firmware's project, wherever a module outside the stripped files holds them.
         vendor = profile['id'].split('-')[0]
         markers.extend((profile['id'], needle) for needle in (profile['id'], profile['name'], vendor, mark_ascii, mark_bytes))
-    if not markers:
-        raise ValueError('Expected at least one unreleased device in tools/devices.json')
+    if unreleased_ids and not markers:
+        raise ValueError(f'Expected unreleased devices {unreleased_ids!r} in tools/devices.json')
     return markers
+
+
+def _mark_a4_unreleased(installer_dir):
+    presentation = installer_dir / 'src/device-presentation.ts'
+    text = presentation.read_text()
+    anchor = "'eego-a4': {\n    released: true,"
+    if text.count(anchor) != 1:
+        raise RuntimeError('Expected one released eego-a4 entry in installer/src/device-presentation.ts')
+    presentation.write_text(text.replace(anchor, "'eego-a4': {\n    released: false,"))
 
 
 def _write_synthetic_release(folder, profile=X3, version='0.1.0-alpha.11', build='0ee595fb7ae0'):
@@ -234,12 +252,13 @@ def _write_synthetic_release(folder, profile=X3, version='0.1.0-alpha.11', build
     (folder / 'NOTICES.txt').write_text('notices\n', encoding='ascii')
 
 
-def _build_and_scan_leaks(installer_dir, *, extra_env=None, mode=None, sourcemap=False, releases=False):
+def _build_and_scan_leaks(installer_dir, *, extra_env=None, mode=None, sourcemap=False, releases=False,
+                          unreleased_ids=None, required_files=None):
     """Build the installer into a temp outDir and return (leaks, combined_js_text).
 
     `releases`: bundle through NEWT_RELEASES, a folder holding every registered
     device's release, so only the offered devices' choice keeps the others out."""
-    markers = _unreleased_markers()
+    markers = _unreleased_markers(unreleased_ids)
     with tempfile.TemporaryDirectory() as scratch:
         tmp = Path(scratch)
         out_dir = tmp / 'dist'
@@ -269,7 +288,8 @@ def _build_and_scan_leaks(installer_dir, *, extra_env=None, mode=None, sourcemap
         if sourcemap and not list((out_dir / 'assets').glob('*.js.map')):
             raise RuntimeError('vite build --sourcemap emitted no assets/*.js.map')
         if mode is None:
-            for required in ('index.html', f'firmware/{X3.id}/newt.bin', 'firmware/newt.bin'):
+            expected = required_files or ('index.html', f'firmware/{X3.id}/newt.bin', 'firmware/newt.bin')
+            for required in expected:
                 if not (out_dir / required).is_file():
                     raise RuntimeError(f'vite build omitted {required}')
         leaks = []
@@ -298,21 +318,56 @@ def _public_leaks(installer_dir):
     return leaks + [f'(NEWT_RELEASES) {leak}' for leak in multi_leaks], public_js
 
 
+def _check_single_release_rejected(installer_dir):
+    with tempfile.TemporaryDirectory() as scratch:
+        tmp = Path(scratch)
+        rel_dir = tmp / 'release'
+        rel_dir.mkdir()
+        _write_synthetic_release(rel_dir)
+        env = {k: v for k, v in os.environ.items() if k not in ('NEWT_RELEASE', 'NEWT_RELEASES', 'NEWT_INCLUDE_UNRELEASED')}
+        env['NEWT_RELEASE'] = str(rel_dir)
+        result = subprocess.run(
+            [str(BIN / 'vite'), 'build', '--outDir', str(tmp / 'dist'), '--logLevel', 'error'],
+            cwd=installer_dir, capture_output=True, text=True, env=env,
+        )
+        combined = result.stdout + result.stderr
+        if result.returncode == 0 or 'set NEWT_RELEASES to a folder of <device id>/ release folders' not in combined:
+            sys.exit(f'FAIL expected NEWT_RELEASE rejection with multi-device diagnostic, got rc={result.returncode}: {combined}')
+
+
 def check_public_bundle():
-    leaks, public_js = _public_leaks(INSTALLER)
-    if X3.id not in public_js or X3.name not in public_js:
-        sys.exit('FAIL public installer bundle is missing the released X3 profile')
+    unreleased = _unreleased_ids(RELEASED_IDS)
+    required = ('index.html', f'firmware/{X3.id}/newt.bin', 'firmware/newt.bin', f'firmware/{A4.id}/newt.bin')
+    leaks, public_js = _build_and_scan_leaks(INSTALLER, releases=True, unreleased_ids=unreleased, required_files=required)
+    for profile in (X3, A4):
+        if profile.id not in public_js or profile.name not in public_js:
+            sys.exit(f'FAIL public installer bundle is missing the released {profile.id} profile')
     if leaks:
         sys.exit('FAIL public installer bundle leaked unreleased device metadata:\n  ' + '\n  '.join(leaks))
-    gallery_leaks, gallery_js = _build_and_scan_leaks(INSTALLER, mode='gallery', sourcemap=True)
-    if X3.id not in gallery_js or X3.name not in gallery_js:
-        sys.exit('FAIL gallery installer bundle is missing the released X3 profile')
+    _check_single_release_rejected(INSTALLER)
+    gallery_leaks, gallery_js = _build_and_scan_leaks(INSTALLER, mode='gallery', sourcemap=True, unreleased_ids=unreleased)
+    for profile in (X3, A4):
+        if profile.id not in gallery_js or profile.name not in gallery_js:
+            sys.exit(f'FAIL gallery installer bundle is missing the released {profile.id} profile')
     if gallery_leaks:
         sys.exit('FAIL gallery installer bundle leaked unreleased device metadata:\n  ' + '\n  '.join(gallery_leaks))
-    optin_leaks, _ = _build_and_scan_leaks(INSTALLER, extra_env={'NEWT_INCLUDE_UNRELEASED': '1'})
-    if not optin_leaks:
-        sys.exit('FAIL NEWT_INCLUDE_UNRELEASED=1 opt-in build did not retain unreleased device profiles')
-    print('PASS public installer bundle excludes unreleased device profiles', flush=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        copy = _copy_installer(scratch)
+        _mark_a4_unreleased(copy)
+        leaks, copy_js = _public_leaks(copy)
+        if X3.id not in copy_js or X3.name not in copy_js:
+            sys.exit('FAIL single-device public bundle is missing the released X3 profile')
+        if leaks:
+            sys.exit('FAIL public installer bundle leaked unreleased device metadata:\n  ' + '\n  '.join(leaks))
+        gallery_leaks, copy_gallery_js = _build_and_scan_leaks(copy, mode='gallery', sourcemap=True)
+        if X3.id not in copy_gallery_js or X3.name not in copy_gallery_js:
+            sys.exit('FAIL single-device gallery bundle is missing the released X3 profile')
+        if gallery_leaks:
+            sys.exit('FAIL gallery installer bundle leaked unreleased device metadata:\n  ' + '\n  '.join(gallery_leaks))
+        optin_leaks, _ = _build_and_scan_leaks(copy, extra_env={'NEWT_INCLUDE_UNRELEASED': '1'})
+        if not optin_leaks:
+            sys.exit('FAIL NEWT_INCLUDE_UNRELEASED=1 opt-in build did not retain unreleased device profiles')
+    print('PASS public installer bundle ships released devices and excludes unreleased profiles', flush=True)
 
 
 def _copy_installer(scratch):
@@ -342,6 +397,7 @@ def run_controls(controls, bundle_controls):
     for name, (source, good, bad) in bundle_controls:
         with tempfile.TemporaryDirectory() as scratch:
             copy = _copy_installer(scratch)
+            _mark_a4_unreleased(copy)
             broken = copy / source
             text = broken.read_text()
             if text.count(good) != 1:

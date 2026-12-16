@@ -76,14 +76,10 @@ class PublicWorkflow(unittest.TestCase):
                          ['classify', 'check', 'a4-build', 'docs', 'gate', 'release-tag', 'nightly'])
         tokens = ('Tag the release if this run checked it', "Stamp main's tip with the nightly version",
                   'Push the nightly tag and publish its pre-release', "Start the site's build")
-        advisory = ('a4-build',)
         for name, job in self.workflow['jobs'].items():
             self.assertEqual(job['runs-on'], 'ubuntu-24.04', name)
             self.assertEqual('permissions' in job, name in ('release-tag', 'nightly'), name)
-            if name in advisory:
-                self.assertEqual(job.get('continue-on-error'), 'true', name)
-            else:
-                self.assertNotIn('continue-on-error', job, name)  # A required job that may fail would pass the gate.
+            self.assertNotIn('continue-on-error', job, name)  # A required job that may fail would pass the gate.
             for step in job['steps']:
                 self.assertNotIn('continue-on-error', step)
                 text = json.dumps(step)
@@ -266,7 +262,7 @@ class PublicWorkflow(unittest.TestCase):
         jobs = self.workflow['jobs']
         self.assertEqual(release_tag.GATES['public-ci.yml'], 'gate')
         gate, tag = jobs['gate'], jobs['release-tag']
-        self.assertEqual(gate['needs'], ['classify', 'check', 'docs'])
+        self.assertEqual(gate['needs'], ['classify', 'check', 'a4-build', 'docs'])
         [step] = gate['steps']
         self.assertEqual(step['env'], {'NEEDS': '${{ toJSON(needs) }}'})
         base = {'repository': 'VargasDevelopment/newt', 'ref': 'refs/heads/main', 'actor': 'VargasDevelopment',
@@ -276,58 +272,67 @@ class PublicWorkflow(unittest.TestCase):
             return subprocess.run(['bash', '-c', step['run']], env={**os.environ, 'NEEDS': json.dumps(needs)},
                                   capture_output=True).returncode == 0
 
-        def needs(lane, check, docs, classify='success'):
+        def needs(lane, check, a4_build, docs, classify='success'):
             return {'classify': {'result': classify, 'outputs': {'lane': lane} if lane else {}},
-                    'check': {'result': check, 'outputs': {}}, 'docs': {'result': docs, 'outputs': {}}}
+                    'check': {'result': check, 'outputs': {}},
+                    'a4-build': {'result': a4_build, 'outputs': {}},
+                    'docs': {'result': docs, 'outputs': {}}}
         for result in ('success', 'failure', 'cancelled', 'skipped'):
             with self.subTest(check=result):
-                # One lane's job is always skipped, so success() is false in every real run;
+                # One lane's jobs are always skipped, so success() is false in every real run;
                 # cancelled() holds when the run itself was cancelled.
                 state = {**base, 'success': False, 'cancelled': result == 'cancelled'}
                 # Cancelled runs stop at gate (concluding cancelled, not failure); every
                 # non-cancelled outcome (success, failure, unexpected skip) runs gate so it can fail.
                 self.assertEqual(trust_expression(gate['if'])(state), result != 'cancelled')
-                passed = passes(needs('full', result, 'skipped'))
+                passed = passes(needs('full', result, result, 'skipped'))
                 self.assertEqual(passed, result == 'success')
-                self.assertEqual(passes(needs('docs', 'skipped', result)), result == 'success')
+                self.assertEqual(passes(needs('full', 'success', result, 'skipped')), result == 'success')
+                self.assertEqual(passes(needs('full', result, 'success', 'skipped')), result == 'success')
+                self.assertEqual(passes(needs('docs', 'skipped', 'skipped', result)), result == 'success')
                 # The tag job runs only after the gate job itself succeeded. success() is false in
-                # every real run, since one lane's job is always skipped, so it cannot decide.
+                # every real run, since one lane's jobs are always skipped, so it cannot decide.
                 gate_result = 'success' if passed else ('cancelled' if result == 'cancelled' else 'failure')
                 self.assertEqual(trust_expression(tag['if'])(
                     {**base, 'success': False, 'cancelled': result == 'cancelled',
                      'needs.gate.result': gate_result}), passed)
-        # Non-cancelled classify/check/docs failures or unexpected skips still run and fail gate.
+        # Non-cancelled classify/check/a4-build/docs failures or unexpected skips still run and fail gate.
         non_cancelled = {**base, 'success': False, 'cancelled': False}
         self.assertTrue(trust_expression(gate['if'])(non_cancelled))
-        for lane, check, docs, classify in (
-            ('full', 'failure', 'skipped', 'success'),
-            ('full', 'skipped', 'skipped', 'success'),
-            ('docs', 'skipped', 'failure', 'success'),
-            ('docs', 'skipped', 'skipped', 'success'),
-            ('full', 'skipped', 'skipped', 'failure'),
-            (None, 'skipped', 'skipped', 'failure'),
-            (None, 'skipped', 'skipped', 'skipped'),
+        for lane, check, a4_build, docs, classify in (
+            ('full', 'failure', 'success', 'skipped', 'success'),
+            ('full', 'success', 'failure', 'skipped', 'success'),
+            ('full', 'skipped', 'success', 'skipped', 'success'),
+            ('full', 'success', 'skipped', 'skipped', 'success'),
+            ('full', 'skipped', 'skipped', 'skipped', 'success'),
+            ('docs', 'skipped', 'skipped', 'failure', 'success'),
+            ('docs', 'skipped', 'skipped', 'skipped', 'success'),
+            ('docs', 'skipped', 'success', 'success', 'success'),
+            ('docs', 'skipped', 'failure', 'success', 'success'),
+            ('full', 'skipped', 'skipped', 'skipped', 'failure'),
+            (None, 'skipped', 'skipped', 'skipped', 'failure'),
+            (None, 'skipped', 'skipped', 'skipped', 'skipped'),
         ):
-            with self.subTest(lane=lane, check=check, docs=docs, classify=classify):
-                self.assertFalse(passes(needs(lane, check, docs, classify)))
+            with self.subTest(lane=lane, check=check, a4_build=a4_build, docs=docs, classify=classify):
+                self.assertFalse(passes(needs(lane, check, a4_build, docs, classify)))
         # Controls: always() would run gate on a cancelled run (reporting a false failure),
         # while dropping the status function would apply implicit success() and skip gate on failures.
         self.assertIn('!cancelled()', gate['if'])
         self.assertTrue(trust_expression(gate['if'].replace('!cancelled()', 'always()'))(
             {**base, 'success': False, 'cancelled': True}))
         self.assertFalse(trust_expression(gate['if'].replace('!cancelled() && ', ''))(non_cancelled))
-        # Only the lane's own job stands for the gate: the other one, run or failed, never passes it.
-        self.assertFalse(passes(needs('docs', 'success', 'skipped')))
-        self.assertFalse(passes(needs('full', 'skipped', 'success')))
-        self.assertFalse(passes(needs('docs', 'success', 'success')))
+        # Only the lane's own jobs stand for the gate: the other lane's jobs never pass it.
+        self.assertFalse(passes(needs('docs', 'success', 'success', 'skipped')))
+        self.assertFalse(passes(needs('full', 'skipped', 'skipped', 'success')))
+        self.assertFalse(passes(needs('docs', 'success', 'success', 'success')))
         # No lane, an unknown lane or a failed classification passes nothing.
         for lane, classify in ((None, 'success'), ('other', 'success'), ('full', 'failure'), (None, 'failure')):
-            self.assertFalse(passes(needs(lane, 'success', 'skipped', classify)), (lane, classify))
+            self.assertFalse(passes(needs(lane, 'success', 'success', 'skipped', classify)), (lane, classify))
         # A gate with nothing to judge does not pass either.
         self.assertFalse(passes({}))
 
     def test_each_lane_runs_only_its_own_jobs(self):
-        """check and advisory a4-build run only in the full lane, docs only in the docs lane."""
+        """check and a4-build run only in the full lane, docs only in the docs lane."""
         jobs = self.workflow['jobs']
         self.assertEqual(jobs['check']['needs'], 'classify')
         self.assertEqual(jobs['a4-build']['needs'], 'classify')
@@ -468,9 +473,9 @@ class PublicWorkflow(unittest.TestCase):
         stamp = names.index("Stamp main's tip with the nightly version")
         for name in names[:stamp - 1]:
             self.assertEqual(steps[name], self.step(name), name)
-        advisory = {step['name']: step for step in jobs['a4-build']['steps']}
+        a4_build = {step['name']: step for step in jobs['a4-build']['steps']}
         self.assertEqual(names[stamp - 1], 'Reject unavailable A4 runtime or changed source before acquisition')
-        self.assertEqual(steps[names[stamp - 1]], advisory[names[stamp - 1]])
+        self.assertEqual(steps[names[stamp - 1]], a4_build[names[stamp - 1]])
         shared = set(self.check['env']) - {'EXPECTED_COMMIT', 'PART'}
         self.assertEqual(set(job['env']), shared | {'EXPECTED_COMMIT', 'NIGHTLY_TARGETS'})
         self.assertEqual(job['env']['NIGHTLY_TARGETS'], 'xteink-x3,eego-a4')
@@ -485,7 +490,7 @@ class PublicWorkflow(unittest.TestCase):
                                          "Start the site's build",
                                          'Verify the live test pointers against the published manifests'])
         raw, prepare, sizes = job['steps'][stamp + 1:stamp + 4]
-        self.assertEqual(raw, {**advisory[raw['name']], 'if': "steps.stamp.outputs.version != ''"})
+        self.assertEqual(raw, {**a4_build[raw['name']], 'if': "steps.stamp.outputs.version != ''"})
         self.assertEqual(prepare['run'], 'python3 -B tools/ci_a4_toolchain.py --prepare --expected-commit "$EXPECTED_COMMIT"')
         self.assertEqual(sizes['env'], {'A4_COMPILER_STORE': '${{ github.workspace }}/' + ci_a4_toolchain.STORE_DIR})
         # Only a manual run forces a nightly with no image change.
@@ -628,17 +633,17 @@ python3() {
             self.assertIn('direct read of BUILD_TEXT outside BUILD_METADATA', opaque_metadata_violations(
                 app_dev + '\nfn bypass() -> &\'static [u8] { &BUILD_TEXT.id }\n'))
 
-    def test_advisory_a4_build_job_is_non_blocking_locked_and_excluded_from_gate(self):
-        """Firmware build (eego-a4) runs in parallel with X3 as strictly advisory until A4's first stable release."""
+    def test_a4_build_job_is_blocking_locked_and_required_by_gate(self):
+        """Firmware build (eego-a4) runs in parallel with X3 and is required by gate in the full lane."""
         jobs = self.workflow['jobs']
         job = jobs['a4-build']
         self.assertEqual(job['name'], 'Firmware build (eego-a4)')
         self.assertEqual(job['needs'], 'classify')
         self.assertEqual(job['if'], self.check['if'])
-        self.assertEqual(job['continue-on-error'], 'true')
+        self.assertNotIn('continue-on-error', job)
         self.assertNotIn('permissions', job)
-        self.assertNotIn('a4-build', jobs['gate']['needs'])
-        self.assertEqual(jobs['gate']['needs'], ['classify', 'check', 'docs'])
+        self.assertIn('a4-build', jobs['gate']['needs'])
+        self.assertEqual(jobs['gate']['needs'], ['classify', 'check', 'a4-build', 'docs'])
 
         # Decoupled from unrelated X3 host prerequisites (LLVM, OpenSSL, C3 Rust, release venv/locks).
         self.assertEqual(job['timeout-minutes'], '70')
@@ -678,13 +683,13 @@ python3() {
         for locked in (ci_a4_toolchain.LOCK_PATH, 'docs/toolchain-linux-lock.json'):
             self.assertIn(f"'{locked}'", raw_restore['with']['key'])
         self.assertLess(names.index('Save the fresh A4 PlatformIO and S3 toolchains'),
-                        names.index('Advisory EEGO A4 firmware builds (offline and Wi-Fi/Update)'))
+                        names.index('EEGO A4 firmware builds (offline and Wi-Fi/Update)'))
 
         prepare = steps['Locked PlatformIO and EEGO A4 ESP32-S3 toolchains']
         self.assertEqual(prepare['timeout-minutes'], '45')
         self.assertEqual(prepare['run'],
                          'python3 -B tools/ci_a4_toolchain.py --prepare --with-platformio --expected-commit "$EXPECTED_COMMIT"')
-        build = steps['Advisory EEGO A4 firmware builds (offline and Wi-Fi/Update)']
+        build = steps['EEGO A4 firmware builds (offline and Wi-Fi/Update)']
         self.assertEqual(build['env'], {'A4_COMPILER_STORE': '${{ github.workspace }}/' + ci_a4_toolchain.STORE_DIR})
         self.assertEqual(build['run'], 'python3 -B tools/ci_gate.py --expected-commit "$EXPECTED_COMMIT" --part eego-a4')
 
@@ -855,51 +860,103 @@ curl() {
         verify = self.job['steps'][-1]
         for name in ('newt-xteink-x3.bin', 'newt-xteink-x3.manifest'):
             self.assertIn(name, verify['env']['NAMED_X3'])
-        base = 'github.com/VargasDevelopment/newt/releases/download/v1.2.3/newt-xteink-x3'
-        version = 'version=1.2.3\n'
-        pointer = 'target=xteink-x3\n' + version
-        for image, manifest, named, install, live, passes in (
-                (404, 404, False, version, '', True), (404, 404, True, version, '', False),
-                (200, 200, True, version, pointer, True), (200, 200, False, version, pointer, True),
-                (200, 200, True, 'version=1.2.30\n', pointer, False),
-                (200, 200, True, version, 'target=eego-a4\n' + version, False),
-                (200, 200, True, version, 'version=1.2.2\n', False),
-                (200, 404, False, version, '', False), (404, 200, False, version, pointer, False),
-                (503, 503, False, version, '', False)):
-            with self.subTest(image=image, manifest=manifest, named=named, install=install, live=live):
+        base = 'github.com/VargasDevelopment/newt/releases/download/v1.2.3/newt'
+        x3_f1 = 'format=newt-update-1\nkind=newt\nversion=1.2.3\nbuild=0123456789ab\nsize=100\nsha256=' + 'a' * 64 + '\n'
+        x3_f1_bad = x3_f1.replace('a' * 64, 'c' * 64)
+        x3_f2 = 'format=newt-update-2\nkind=newt\ntarget=xteink-x3\nversion=1.2.3\nbuild=0123456789ab\nsize=100\nsha256=' + 'a' * 64 + '\n'
+        a4_f2 = 'format=newt-update-2\nkind=newt\ntarget=eego-a4\nversion=1.2.3\nbuild=0123456789ab\nsize=100\nsha256=' + 'b' * 64 + '\n'
+        for image, manifest, named, legacy_bin, legacy_install, x3_install, live, passes in (
+                (404, 404, False, 200, x3_f1, (404, ''), '', True),
+                (404, 404, False, 404, x3_f1, (404, ''), '', False),
+                (404, 404, False, 200, x3_f1_bad, (404, ''), '', False),
+                (404, 404, False, 200, a4_f2, (404, ''), '', False),
+                (404, 404, True, 200, x3_f1, (404, ''), '', False),
+                (200, 200, True, 200, x3_f1, (200, x3_f1), x3_f2, True),
+                (200, 200, True, 200, x3_f2, (200, x3_f2), x3_f2, True),
+                (200, 200, False, 200, x3_f1, (200, x3_f1), x3_f2, True),
+                (200, 200, True, 200, x3_f1, (404, ''), x3_f2, False),
+                (200, 200, True, 200, x3_f1, (200, a4_f2), x3_f2, False),
+                (200, 200, True, 200, a4_f2, (200, x3_f1), x3_f2, False),
+                (200, 200, True, 200, x3_f1.replace('1.2.3', '1.2.30'), (200, x3_f1), x3_f2, False),
+                (200, 200, True, 200, x3_f1, (200, x3_f1), a4_f2, False),
+                (200, 200, True, 200, x3_f1, (200, x3_f1), x3_f1, False),
+                (200, 404, False, 200, x3_f1, (200, x3_f1), '', False),
+                (404, 200, False, 200, x3_f1, (200, x3_f1), x3_f2, False),
+                (503, 503, False, 200, x3_f1, (200, x3_f1), '', False)):
+            with self.subTest(image=image, manifest=manifest, named=named, legacy_bin=legacy_bin,
+                              legacy_install=legacy_install[:24], x3_install=x3_install[0], live=live[:24]):
                 result = self.run_site(verify['run'], {
-                    base + '.bin': (image, ''), base + '.manifest': (manifest, pointer if manifest == 200 else 'x' * 640),
-                    'readnewt.com/install/firmware/newt.manifest': (200, install),
+                    base + '.bin': (legacy_bin, ''),
+                    base + '.manifest': (200, x3_f1),
+                    base + '-xteink-x3.bin': (image, ''),
+                    base + '-xteink-x3.manifest': (manifest, x3_f2 if manifest == 200 else 'x' * 640),
+                    base + '-eego-a4.bin': (404, ''),
+                    base + '-eego-a4.manifest': (404, ''),
+                    'readnewt.com/install/firmware/newt.manifest': (200, legacy_install),
+                    'readnewt.com/install/firmware/xteink-x3/newt.manifest': x3_install,
                     'readnewt.com/updates/1/xteink-x3/stable.manifest': (200, live),
                 }, VERSION='1.2.3', NAMED_X3=str(named).lower(), NAMED_A4='false', GITHUB_EVENT_NAME='release')
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
 
-    def test_stable_checks_a4_only_for_a_release_with_its_manifest(self):
+    def test_stable_checks_a4_pair_symmetrically_for_release_and_manual_runs(self):
         verify = self.job['steps'][-1]
-        self.assertIn("contains(github.event.release.assets.*.name, 'newt-eego-a4.manifest')", verify['env']['NAMED_A4'])
+        for name in ('newt-eego-a4.bin', 'newt-eego-a4.manifest'):
+            self.assertIn(name, verify['env']['NAMED_A4'])
         base = 'github.com/VargasDevelopment/newt/releases/download/v1.2.3/newt-'
-        version = 'version=1.2.3\n'
-        pointer = 'target=eego-a4\n' + version
-        for event, manifest, image, install, live, passes in (
-                ('release', 200, 200, version, pointer, True),
-                ('release', 200, 200, 'version=1.2.30\n', pointer, False),
-                ('release', 200, 200, version, pointer + 'extra\n', False),
-                ('release', 200, 404, version, pointer, False),
-                ('release', 404, 200, version, pointer, False),
-                ('workflow_dispatch', 200, 200, version, 'stale', False),
-                ('workflow_dispatch', 404, 404, '', '', True)):
-            with self.subTest(event=event, manifest=manifest, image=image, install=install, live=live):
+        x3_f1 = 'format=newt-update-1\nkind=newt\nversion=1.2.3\nbuild=0123456789ab\nsize=100\nsha256=' + 'a' * 64 + '\n'
+        x3_f2 = 'format=newt-update-2\nkind=newt\ntarget=xteink-x3\nversion=1.2.3\nbuild=0123456789ab\nsize=100\nsha256=' + 'a' * 64 + '\n'
+        a4_f2 = 'format=newt-update-2\nkind=newt\ntarget=eego-a4\nversion=1.2.3\nbuild=0123456789ab\nsize=200\nsha256=' + 'b' * 64 + '\n'
+        for event, named_a4, manifest, image, install, live, passes in (
+                ('release', True, 200, 200, a4_f2, a4_f2, True),
+                ('release', True, 200, 200, x3_f2, a4_f2, False),
+                ('release', True, 200, 200, x3_f1, a4_f2, False),
+                ('release', True, 200, 200, a4_f2.replace('1.2.3', '1.2.30'), a4_f2, False),
+                ('release', True, 200, 200, a4_f2, a4_f2 + 'extra\n', False),
+                ('release', True, 200, 404, a4_f2, a4_f2, False),
+                ('release', True, 404, 200, a4_f2, a4_f2, False),
+                ('release', False, 404, 200, a4_f2, a4_f2, False),
+                ('release', True, 404, 404, a4_f2, a4_f2, False),
+                ('workflow_dispatch', False, 200, 200, a4_f2, 'stale', False),
+                ('workflow_dispatch', False, 404, 200, a4_f2, a4_f2, False),
+                ('workflow_dispatch', False, 200, 404, a4_f2, a4_f2, False),
+                ('workflow_dispatch', False, 404, 404, '', '', True)):
+            with self.subTest(event=event, named_a4=named_a4, manifest=manifest, image=image, install=install[:24], live=live[:24]):
                 result = self.run_site(verify['run'], {
-                    base + 'xteink-x3.bin': (200, ''), base + 'xteink-x3.manifest': (200, version),
-                    'readnewt.com/install/firmware/newt.manifest': (200, version),
-                    'readnewt.com/updates/1/xteink-x3/stable.manifest': (200, version),
-                    base + 'eego-a4.manifest': (manifest, pointer), base + 'eego-a4.bin': (image, ''),
+                    base + 'xteink-x3.bin': (200, ''), base + 'xteink-x3.manifest': (200, x3_f2),
+                    'readnewt.com/install/firmware/newt.manifest': (200, x3_f1),
+                    'readnewt.com/install/firmware/xteink-x3/newt.manifest': (200, x3_f1),
+                    'readnewt.com/updates/1/xteink-x3/stable.manifest': (200, x3_f2),
+                    base + 'eego-a4.manifest': (manifest, a4_f2), base + 'eego-a4.bin': (image, ''),
                     'readnewt.com/install/firmware/eego-a4/newt.manifest': (200, install),
                     'readnewt.com/updates/1/eego-a4/stable.manifest': (200, live),
-                }, VERSION='1.2.3', NAMED_X3='true', NAMED_A4=str(event == 'release').lower(), GITHUB_EVENT_NAME=event)
+                }, VERSION='1.2.3', NAMED_X3='true', NAMED_A4=str(named_a4).lower(), GITHUB_EVENT_NAME=event)
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
-                if manifest == 200 and image == 404:
-                    self.assertIn('::error::Cannot verify A4 binary', result.stdout)
+                if (manifest, image) in ((200, 404), (404, 200)):
+                    self.assertIn('::error::Cannot verify eego-a4 assets', result.stderr)
+
+    def test_stable_verifies_a4_only_release_without_requiring_x3_to_bump(self):
+        verify = self.job['steps'][-1]
+        base = 'github.com/VargasDevelopment/newt/releases/download/v1.2.3/newt-'
+        x3_old = 'format=newt-update-1\nkind=newt\nversion=1.2.2\nbuild=0123456789ab\nsize=100\nsha256=' + 'a' * 64 + '\n'
+        a4_new = 'format=newt-update-2\nkind=newt\ntarget=eego-a4\nversion=1.2.3\nbuild=0123456789ab\nsize=200\nsha256=' + 'b' * 64 + '\n'
+        for event, a4_install, a4_live, passes in (
+                ('release', a4_new, a4_new, True),
+                ('workflow_dispatch', a4_new, a4_new, True),
+                ('release', x3_old.replace('1.2.2', '1.2.3'), a4_new, False),
+                ('release', x3_old, a4_new, False),
+                ('release', a4_new, a4_new.replace('1.2.3', '1.2.2'), False),
+                ('workflow_dispatch', x3_old, a4_new, False)):
+            with self.subTest(event=event, a4_install=a4_install[:24], a4_live=a4_live[:24]):
+                result = self.run_site(verify['run'], {
+                    base + 'xteink-x3.bin': (404, ''), base + 'xteink-x3.manifest': (404, ''),
+                    'readnewt.com/install/firmware/newt.manifest': (200, x3_old),
+                    'readnewt.com/install/firmware/xteink-x3/newt.manifest': (200, x3_old),
+                    'readnewt.com/updates/1/xteink-x3/stable.manifest': (200, x3_old),
+                    base + 'eego-a4.manifest': (200, a4_new), base + 'eego-a4.bin': (200, ''),
+                    'readnewt.com/install/firmware/eego-a4/newt.manifest': (200, a4_install),
+                    'readnewt.com/updates/1/eego-a4/stable.manifest': (200, a4_live),
+                }, VERSION='1.2.3', NAMED_X3='false', NAMED_A4=str(event == 'release').lower(), GITHUB_EVENT_NAME=event)
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
 
     def test_nightly_checks_exact_live_manifests_allowing_only_a4_not_found(self):
         verify = workflow('public-ci.yml')['jobs']['nightly']['steps'][-1]['run']

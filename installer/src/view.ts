@@ -739,11 +739,15 @@ function chooserPage(devices: readonly TargetProfile[], pick: (device: TargetPro
     choice.addEventListener('click', () => pick(device));
     return choice;
   };
+  const cardDevices = devices.filter((device) => presentations[device.id].cardPath !== null);
+  const cardNote = cardDevices.length > 0
+    ? ` ${cardDevices.map((device) => device.name).join(' and ')} can also install from an SD card.`
+    : '';
   return page(
     'Install Newt',
     h('p', { class: 'lead' }, 'Newt is a reading firmware. Which reader are you installing it on?'),
     h('div', { class: 'readers' }, ...devices.map(card)),
-    h('p', { class: 'quiet' }, 'You install from this computer, over the reader’s USB cable, in Chrome or Edge.'),
+    h('p', { class: 'quiet' }, `USB installation runs from this computer in Chrome or Edge.${cardNote}`),
   );
 }
 

@@ -271,13 +271,10 @@ jobs:
             ${{ github.workspace }}/../newt-ci-store/gate-phase-seconds.json
           key: host-objects-${{ strategy.job-index }}-${{ github.sha }}
 
-  # Advisory EEGO A4 (ESP32-S3) firmware builds (offline and Wi-Fi/Update),
+  # Blocking EEGO A4 (ESP32-S3) firmware builds (offline and Wi-Fi/Update),
   # parallel to X3 `Firmware build` with its own per-target time budget
   # (tools/gate-time-budgets.json) and locked S3 toolchain
-  # (docs/toolchain-a4-linux-lock.json). Strictly advisory (non-blocking) until
-  # A4's first stable public release: promoting it to merge-blocking is one
-  # explicit switch — remove `continue-on-error: true` and require `a4-build`
-  # in `gate`.
+  # (docs/toolchain-a4-linux-lock.json), required by `gate` in the full lane.
   a4-build:
     name: Firmware build (eego-a4)
     needs: classify
@@ -285,7 +282,6 @@ jobs:
       needs.classify.outputs.lane == 'full' &&
       (toJSON(github.event.repository.private) == 'false' ||
       (github.event_name == 'schedule' && github.repository_id != '1400798123'))
-    continue-on-error: true
     runs-on: ubuntu-24.04
     # The job's own per-target tier budget (tools/gate-time-budgets.json) stops it first.
     timeout-minutes: 70
@@ -409,7 +405,7 @@ jobs:
             .build/a4-toolchain
             .build/ci-a4-toolchain.json
           key: a4-toolchains-${{ hashFiles('docs/toolchain-a4-linux-lock.json', 'docs/toolchain-linux-lock.json', 'docs/toolchain-python-linux.lock', 'docs/toolchain-python.lock', 'tools/ci_a4_toolchain.py', 'tools/ci_toolchain.py') }}
-      - name: Advisory EEGO A4 firmware builds (offline and Wi-Fi/Update)
+      - name: EEGO A4 firmware builds (offline and Wi-Fi/Update)
         env:
           A4_COMPILER_STORE: ${{ github.workspace }}/.build/a4-toolchain
         run: python3 -B tools/ci_gate.py --expected-commit "$EXPECTED_COMMIT" --part eego-a4
@@ -492,10 +488,10 @@ jobs:
   # (tools/release_tag.py). It runs whenever public CI is not cancelled, so a
   # failed or unexpectedly skipped dependency makes it fail rather than skip,
   # while a cancelled run concludes cancelled instead of reporting a false
-  # failure. It passes only when the lane was chosen and that lane's job
-  # succeeded: check for full, docs for docs, with the other skipped.
+  # failure. It passes only when the lane was chosen and that lane's jobs
+  # succeeded: check and a4-build for full, docs for docs, with the other skipped.
   gate:
-    needs: [classify, check, docs]
+    needs: [classify, check, a4-build, docs]
     if: >-
       !cancelled() && (toJSON(github.event.repository.private) == 'false' ||
       (github.event_name == 'schedule' && github.repository_id != '1400798123'))
@@ -512,6 +508,7 @@ jobs:
           results = {name: job["result"] for name, job in needs.items()}
           lane = needs.get("classify", {}).get("outputs", {}).get("lane")
           expected = {"classify": "success", "check": "success" if lane == "full" else "skipped",
+                      "a4-build": "success" if lane == "full" else "skipped",
                       "docs": "success" if lane == "docs" else "skipped"}
           print(f"lane {lane}: {results}")
           sys.exit(lane not in ("docs", "full") or results != expected)'
@@ -721,7 +718,7 @@ jobs:
             .build/ci-a4-downloads
           key: a4-raw-${{ hashFiles('docs/toolchain-a4-linux-lock.json', 'docs/toolchain-linux-lock.json') }}
       # ci_hosted already verified PlatformIO. Restore only raw archives from
-      # the advisory job and prepare the S3 store without replacing that tree.
+      # the a4-build job and prepare the S3 store without replacing that tree.
       - name: Prepare the locked EEGO A4 ESP32-S3 toolchain
         if: steps.stamp.outputs.version != ''
         timeout-minutes: 45

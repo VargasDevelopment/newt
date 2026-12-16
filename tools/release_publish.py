@@ -40,7 +40,6 @@ import subprocess
 import sys
 
 from bench_candidate import json_bytes, require, sha
-from device_profiles import A4
 from release_assets import TargetRelease, add_input_arguments, latest_versions, release_inputs
 from release_notes import WHATS_NEW, render_notes
 from release_tools import DESTINATION, NIGHTLY, committed_release, git_output, resolve_commit
@@ -806,8 +805,6 @@ def plan(inputs, prerelease=False, git=None, github=None, root=ROOT, hop=False, 
     if prerelease != night or (hop and night):
         refusals.append("A nightly, and only a nightly, is a pre-release, published here: /releases/latest, which "
                         'devices read, skips pre-releases; Test builds read the newest release')
-    if not night and A4.id in inputs:
-        refusals.append('EEGO A4 is available only in nightly test builds')
     notices = git.show(commit, NOTICES)
     if notices is None:
         refusals.append(f'{commit} has no {NOTICES}')
@@ -830,7 +827,7 @@ def plan(inputs, prerelease=False, git=None, github=None, root=ROOT, hop=False, 
     require(header is not None, f'{commit} has no {WHATS_NEW}')
     notes = render_notes(targets, header, published, previous, night)
     if main:
-        notes = nightly.notes(source, main, git.subject(main), git.version(main), inputs) + '\n' + notes
+        notes = nightly.notes(source, main, git.subject(main), git.version(main)) + '\n' + notes
     # Until its firmware reads it, the source repository is private and its links 404.
     if source != SOURCE_REPOSITORY and re.search(r'VargasDevelopment/newt(?!-releases)', notes):
         refusals.append('The notes link into the private source repository')

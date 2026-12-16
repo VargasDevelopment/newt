@@ -1,9 +1,9 @@
 # Newt install page
 
-A static page that installs Newt, or another X3 firmware, into the X3's spare
-app slot over Web Serial, with no tools to install. On `readnewt.com` it sends
-install counts to `/install/event`. The page's footer describes the counts and
-links to an opt-out.
+A static page that installs Newt over Web Serial on the Xteink X3 and EEGO A4
+(and another X3 firmware into the X3's spare app slot), with no tools to
+install. On `readnewt.com` it sends install counts to `/install/event`. The
+page's footer describes the counts and links to an opt-out.
 
 The counts contain no identifiers and use no cookies or browser storage.
 They are off on every other host, such as localhost, and when
@@ -11,7 +11,7 @@ the URL contains `?nocount` or the browser enables Global Privacy Control or
 Do Not Track. `?internal` marks test traffic and `?debug` alone counts as
 public traffic. A counted install means the page wrote, checked and
 selected the firmware, sent the restart and reached Done. It doesn't confirm a
-boot. The X3 sends no counts.
+boot. The reader sends no counts.
 
 Everything stays in this folder: `node_modules/` here, the pnpm store under
 the worktree's `.build/pnpm-store` (`pnpm-workspace.yaml`). Versions are exact
@@ -179,8 +179,9 @@ install promises no spare: the page says Newt replaces EEGO's firmware,
 offers no other firmware, and links the guide's backup section
 (`docs/INSTALL-A4.md`).
 
-The A4's `released: false` keeps it off the public page. Production Vite
-builds exclude unreleased profiles and presentation metadata from the bundle
+Both `xteink-x3` and `eego-a4` are released (`released: true`) and offered on
+the public page. Production Vite builds exclude any device marked
+`released: false` — its profile and presentation metadata — from the bundle
 (`vite.config.ts`). Local builds with `NEWT_INCLUDE_UNRELEASED=1`, Vitest and
 `vite dev` include all registered devices.
 
@@ -243,8 +244,8 @@ pair whose size, SHA-256 or identity disagree, or one made for another device,
 and bundles no other device's release (`src/bundle.ts`).
 
 ```sh
-NEWT_RELEASE=/path/to/release/vVERSION pnpm build   # writes dist/
-NEWT_RELEASES=/path/to/releases pnpm build          # takes <device id>/ from a folder of device folders
+NEWT_RELEASES=/path/to/releases pnpm build          # takes <device id>/ from a folder of device folders (required with multiple released devices)
+NEWT_RELEASE=/path/to/release/vVERSION pnpm build   # single-device builds only (when one device is offered)
 ```
 
 `dist/` is the whole site: `index.html`, `assets/`, the page's `NOTICES.txt`
@@ -259,13 +260,15 @@ of this folder and each published release (docs/RELEASING.md, "Install page").
 
 ## Try the site locally
 
-The same site readnewt.com serves at `/install/`, from any release folder: one
-the release tools wrote (`.build/release/vVERSION`), or the latest published
-release's three files (`gh release download --repo VargasDevelopment/newt --dir DIR
---pattern newt.bin --pattern newt.manifest --pattern NOTICES.txt`).
+The same site readnewt.com serves at `/install/`, from a folder containing one
+release subfolder per offered device (`xteink-x3/` and `eego-a4/`), each
+holding `newt.bin`, `newt.manifest` and `NOTICES.txt`. Download the latest
+stable release for each device (`gh release download --repo
+VargasDevelopment/newt --dir DIR ...`, renaming `newt-eego-a4.bin` and
+`newt-eego-a4.manifest` to `newt.bin` and `newt.manifest` inside `eego-a4/`):
 
 ```sh
-NEWT_RELEASE=/path/to/release pnpm build
+NEWT_RELEASES=/path/to/releases pnpm build
 pnpm preview       # http://127.0.0.1:4173 (Web Serial needs a secure context; 127.0.0.1 counts)
 ```
 

@@ -33,7 +33,7 @@ import sys
 import time
 
 from bench_candidate import require
-from device_profiles import A4, X3
+from device_profiles import X3
 from release_assets import LEGACY_ASSETS, release_targets, target_asset_names
 from release_tools import (ANY_NIGHTLY, DESTINATION, NIGHTLY, NIGHTLY_STAMP, ROOT, VERSION_HEADER,
                            committed_release, declared_release, git_output, is_ancestor, resolve_commit)
@@ -194,13 +194,10 @@ def push_tag(root, tag, source):
     return True
 
 
-def notes(repository, main, subject, release, targets):
+def notes(repository, main, subject, release):
     """A nightly's notes above its identity: what it is and the main commit it builds."""
-    development = ('EEGO A4 is available for development testing only. It is not officially supported.\n\n'
-                   if A4.id in targets else '')
     return ('## Test build\n\n'
             'A nightly build of main for devices with Test builds on. It has had no bench or hardware check.\n\n'
-            f'{development}'
             f'- Built from: {subject} ({main})\n'
             f'- Changes since {release}: https://github.com/{repository}/compare/v{release}...{main}\n')
 

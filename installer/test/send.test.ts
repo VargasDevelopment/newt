@@ -50,7 +50,7 @@ async function mountPage(requestPort: () => Promise<unknown>, direct: boolean, h
   vi.stubGlobal('window', Object.assign(new EventTarget(), { isSecureContext: true }));
   vi.stubGlobal('navigator', { serial: Object.assign(new EventTarget(), { requestPort }) });
   vi.stubGlobal('document', { getElementById: () => root, createElement: (tag: string) => new Element(tag) });
-  const page = new URL(`http://127.0.0.1/install/#${hash}${direct ? '&send=1' : ''}`);
+  const page = new URL(`http://127.0.0.1/install/#device=xteink-x3&${hash}${direct ? '&send=1' : ''}`);
   vi.stubGlobal('location', page);
   vi.stubGlobal('history', { replaceState: (_state: unknown, _unused: string, url: string) => (page.href = new URL(url, page).href) });
   vi.stubGlobal('fetch', async (url: string) => direct

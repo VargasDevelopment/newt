@@ -7,8 +7,6 @@
 
 # Install Newt on your A4
 
-> The install page doesn't offer the A4 yet. This guide is for its launch.
-
 Newt is firmware for the EEGO A4. It replaces EEGO's firmware on your A4.
 Your books on the card stay as they are. So do your A4's storage layout,
 identity, calibration and power settings: the install writes only Newt and
@@ -65,10 +63,14 @@ upload it or share it.
 ## Updates
 
 - **Over Wi-Fi:** save your network in Settings, Wi-Fi. Then open Settings,
-  Update, and pick Check GitHub for updates. Newt downloads the update to the
+  Update, and pick Check for updates. Newt downloads the update to the
   card, then offers it to install.
 - **From the card:** download `newt-eego-a4.bin` and `newt-eego-a4.manifest`
-  from the latest release and rename them to `newt.bin` and `newt.manifest`.
+  from the latest stable release for the A4 on
+  [GitHub Releases](https://github.com/VargasDevelopment/newt/releases) (skip
+  releases marked **Pre-release**; if Latest is an X3-only release, pick the
+  newest stable release that lists `newt-eego-a4.bin`), and rename them to
+  `newt.bin` and `newt.manifest`.
   Copy both to the `Newt/Update` folder on the card. Create the folder if
   needed. Then open Settings, Update.
 

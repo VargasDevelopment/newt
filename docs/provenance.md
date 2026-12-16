@@ -301,7 +301,7 @@ The project-local toolchain is pinned. `docs/toolchain-lock.json` and
 URL, size and SHA-256, `docs/toolchain-python.lock` and
 `docs/toolchain-python-linux.lock` fix the Python helpers,
 `rust/toolchain.json` pins Rust 1.93.1, and `docs/toolchain-a4-linux-lock.json`
-pins the four official Linux x86_64 ESP32-S3 build archives for the advisory
+pins the four official Linux x86_64 ESP32-S3 build archives for the
 EEGO A4 build (`esp-rs/rust-build` 1.93.0.0 Xtensa Rust and `rust-src`,
 Espressif `xtensa-esp-elf` 14.2.0_20251107 GCC, and `esp32-core-3.3.7-libs.tar.xz`).
 Firmware compiles against the exact
