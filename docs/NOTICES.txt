@@ -1,11 +1,19 @@
 Newt firmware: third-party notices
 
-newt.bin is Newt firmware for the Xteink X3. Besides Newt's own code, it
-contains the third-party components listed below, each under its own license.
-Their notices and license texts follow, copied from the exact files Newt is
-built with, or, where those hold none, from the upstream source at the
-version Newt uses, as noted. Where a part of a component is not linked into
-newt.bin, it is not listed.
+This file covers both Newt firmware images:
+
+- Xteink X3 (ESP32-C3, RISC-V): newt-xteink-x3.bin, also published as
+  newt.bin, built by tools/firmware-build.py;
+- EEGO A4 (ESP32-S3, Xtensa): newt-eego-a4.bin, built by
+  tools/firmware-build-a4.py --wifi-update.
+
+Besides Newt's own code, each image contains the third-party components
+listed below, each under its own license. A component or part marked
+"Xteink X3 only" or "EEGO A4 only" is in that image alone; everything else is
+in both. Their notices and license texts follow, copied from the exact files
+Newt is built with, or, where those hold none, from the upstream source at the
+version Newt uses, as noted. Where a part of a component is linked into
+neither image, it is not listed.
 
 Contents
   1. FreeInk SDK (MIT), with the OpenX4 E-Paper Community SDK (MIT)
@@ -20,31 +28,38 @@ Contents
   8. Arduino-ESP32 core 3.3.7 (LGPL-2.1-or-later and Apache-2.0)
   9. ESP-IDF 5.5 (Apache-2.0), with FreeRTOS (MIT), lwIP (BSD), FatFs
      (ChaN's license), TLSF (BSD-3-Clause), Mbed TLS (Apache-2.0),
-     wpa_supplicant (BSD), http_parser (MIT) and Espressif's Wi-Fi, PHY,
-     Bluetooth and coexistence libraries (Apache-2.0)
+     wpa_supplicant (BSD), http_parser (MIT), Espressif's Wi-Fi, PHY,
+     Bluetooth and coexistence libraries (Apache-2.0) and, in the EEGO A4
+     image, Cadence's Xtensa HAL and Xtensa port files (MIT)
  10. Newlib C library (various free licenses)
  11. GCC runtime libraries (GCC Runtime Library Exception)
  12. Mozilla's CA certificate list, from certifi 2026.7.22 (MPL-2.0)
  13. Apache License 2.0
  14. GNU Lesser General Public License 2.1
  15. Mozilla Public License 2.0
- 16. Rust core, alloc and compiler support (MIT, Apache-2.0 with LLVM exception)
+ 16. Rust core, alloc and compiler support (MIT, Apache-2.0 with LLVM
+     exception): Rust 1.93.1 (Xteink X3) and esp-rs Rust 1.93.0.0 (EEGO A4)
 
 ==============================================================================
 1. FreeInk SDK
 ==============================================================================
 
 FreeInk SDK, commit 7f4a08f4dea9585d3ed441cc739c76d51e28a1c7.
-Newt links its BoardConfig, FreeInkDisplay, InputManager, BatteryMonitor,
-XteinkDetect and PowerManager libraries, plus Expat and libunibreak from
-FreeInkBook's vendored sources. Newt's Rust image also includes translations
-of code from FreeInkBook, FreeInkFont (FontArena.h) and FreeInkUI (keyboard
-layout and navigator); FreeInkFont's and FreeInkUI's C++ objects add no kept
-bytes. Salamander's A4 clients use FreeInk's GSLX680 firmware table, boot
-sequence and coordinate calibration, PCF8563 register layout, LM3630A
-register settings and unlit-unit UID table, and the CW2015 GPIO6 rail policy.
-The UC8279C driver uses FreeInk’s VCOM auto-measurement and stock waveform
-tables.
+Both images link its BoardConfig, FreeInkDisplay and PowerManager libraries,
+plus Expat and libunibreak from FreeInkBook's vendored sources. The Xteink X3
+image also links its InputManager, BatteryMonitor and XteinkDetect
+libraries. Newt's Rust image also includes translations of code from
+FreeInkBook, FreeInkFont (FontArena.h) and FreeInkUI (keyboard layout and
+navigator). FreeInkBook's, FreeInkFont's and FreeInkUI's own C++ objects add
+no code; in the EEGO A4 image, FreeInkBook's and FreeInkFont's keep only
+unwind table entries.
+
+EEGO A4 only: Salamander's A4 clients use FreeInk's GSLX680 touch controller
+firmware table (EEGO_A4_GSL_FIRMWARE, from InputManager's
+src/gsl/EegoA4GslFirmware.h), boot sequence and coordinate calibration, the
+PCF8563 register layout, LM3630A register settings and unlit-unit UID table,
+and the CW2015 GPIO6 rail policy. FreeInkDisplay's UC8279C driver uses
+FreeInk's VCOM auto-measurement and stock waveform tables.
 
 MIT License
 
@@ -143,7 +158,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 Newt's Rust image links a Rust translation (newt_core::inflate) of miniz's
 tinfl decompressor as vendored in FreeInkBook; the C object adds no kept bytes
-(mz_* and tinfl_* symbols resolve to ESP32-C3 ROM addresses).
+(mz_* and tinfl_* symbols resolve to ESP32-C3 and ESP32-S3 ROM addresses).
 
 Copyright 2013-2014 RAD Game Tools and Valve Software
 Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
@@ -905,10 +920,11 @@ SOFTWARE.
 ==============================================================================
 
 Arduino-ESP32 core 3.3.7 (pioarduino framework-arduinoespressif32), whose
-package states LGPL-2.1-or-later. Newt links its core and its FS, SD, SPI and
-Wire libraries. Espressif's files in it are under the Apache License 2.0
-(section 13). These linked files are under the GNU Lesser General Public
-License 2.1 or later (section 14):
+package states LGPL-2.1-or-later. Both images link its core and its FS, SD
+and SPI libraries; the Xteink X3 image also links its Wire library.
+Espressif's files in it are under the Apache License 2.0 (section 13). These
+linked files are under the GNU Lesser General Public License 2.1 or later
+(section 14):
 
   cores/esp32/Esp.cpp: Copyright (c) 2015 Ivan Grokhotkov. All rights reserved.
   cores/esp32/HEXBuilder.cpp: Copyright (c) 2015 Hristo Gochkov. All rights reserved.
@@ -919,29 +935,40 @@ License 2.1 or later (section 14):
   cores/esp32/stdlib_noniso.c: Copyright (c) 2014 Ivan Grokhotkov. All rights reserved.
   libraries/FS/src/FS.cpp: Copyright (c) 2015 Ivan Grokhotkov. All rights reserved.
   libraries/SPI/src/SPI.cpp: Copyright (c) 2015 Hristo Gochkov. All rights reserved.
-  libraries/Wire/src/Wire.cpp: Copyright (c) 2006 Nicholas Zambetti.  All right reserved.
+  libraries/Wire/src/Wire.cpp (Xteink X3 only): Copyright (c) 2006 Nicholas Zambetti.  All right reserved.
 
 Files without their own license header are under the package's
 LGPL-2.1-or-later.
 
 Written offer (LGPL 2.1, section 6(c))
 
-A release holds only newt.bin, newt.manifest and this file. So, for at
-least three years after each release, Newt offers anyone who has its
-newt.bin, for no more than the cost of sending it, the complete
-corresponding source:
+A release holds only firmware images, their manifests and this file: the
+Xteink X3's newt-xteink-x3.bin and newt-xteink-x3.manifest, the same image
+named newt.bin with a format-1 newt.manifest for older installers, and, in
+nightly releases only, the EEGO A4's newt-eego-a4.bin and
+newt-eego-a4.manifest. So, for at least three years after each release,
+Newt offers anyone who has one of its images, for no more than the cost of
+sending it, the complete corresponding source:
 
 - Newt's complete source (MIT) at the release's tag, v<version>, whose
-  commit is the build ID in newt.manifest, including the pinned build that
-  produced newt.bin (tools/firmware-build.py, platformio-rust-app.ini and the
-  toolchain packages pinned by SHA-256 in docs/toolchain-lock.json and
-  rust/toolchain.json);
-- the complete source of the Arduino-ESP32 core 3.3.7 that build links,
-  unmodified, from the pinned package esp32-core-3.3.7.
+  commit starts with the 12-character build ID in the image's manifest,
+  including the pinned Linux x86_64 build that produced each image:
+  - Xteink X3: tools/firmware-build.py and platformio-rust-app.ini, with
+    the toolchain packages pinned by SHA-256 in
+    docs/toolchain-linux-lock.json and Rust 1.93.1 pinned in
+    rust/toolchain.json;
+  - EEGO A4: tools/firmware-build-a4.py --wifi-update and
+    platformio-rust-app.ini (see docs/A4_BUILD.md), with the PlatformIO
+    packages pinned by SHA-256 in docs/toolchain-linux-lock.json and the
+    ESP32-S3 archives pinned by SHA-256 in docs/toolchain-a4-linux-lock.json
+    (esp-rs Rust 1.93.0.0 and its rust-src, Espressif's xtensa-esp-elf
+    14.2.0_20251107 and esp32-core-3.3.7-libs);
+- the complete source of the Arduino-ESP32 core 3.3.7 that each build
+  links, unmodified, from the pinned package esp32-core-3.3.7.
 
-With them you can change the Arduino-ESP32 core and rebuild newt.bin with
-your changed core. You may change newt.bin for your own use and reverse
-engineer it to debug such changes.
+With them you can change the Arduino-ESP32 core and rebuild either image
+with your changed core. You may change an image for your own use and
+reverse engineer it to debug such changes.
 
 To ask, open an issue at
 https://github.com/VargasDevelopment/newt/issues, naming the release
@@ -951,7 +978,8 @@ version and build ID.
 9. ESP-IDF
 ==============================================================================
 
-ESP-IDF 5.5, prebuilt for the ESP32-C3 by pioarduino
+ESP-IDF 5.5 (v5.5.2-729-g87912cd291), prebuilt for the ESP32-C3 (Xteink X3)
+and the ESP32-S3 (EEGO A4) in Espressif's esp32-core-3.3.7-libs package
 (framework-arduinoespressif32-libs 5.5.0+sha.87912cd291). Espressif's ESP-IDF
 code is under the Apache License 2.0 (section 13). Newt also links these
 ESP-IDF components under their own licenses:
@@ -1157,21 +1185,93 @@ IN THE SOFTWARE.
 
 --- Espressif Wi-Fi, PHY, Bluetooth and coexistence libraries ---
 
-Espressif's prebuilt Wi-Fi (libcore, libnet80211, libpp, libmesh,
-libespnow), PHY, Bluetooth and coexistence libraries are linked into
-newt.bin. Each is under the Apache License 2.0 (section 13), per the LICENSE
-file at the exact commit ESP-IDF 5.5 pins:
+Espressif's prebuilt Wi-Fi (libcore, libnet80211, libpp, libespnow, and
+libmesh in the Xteink X3 image only), PHY, Bluetooth and coexistence
+libraries are linked into both images. Each is under the Apache License
+2.0 (section 13), per the LICENSE file at the exact commit ESP-IDF 5.5
+pins:
   espressif/esp32-wifi-lib 66a31b2e1161e20fb3cede2255b7e84586f47f63
   espressif/esp-phy-lib 3d57415af6e4c92eff2c4c3463e20a51d7340aba
   espressif/esp32c3-bt-lib 16cda80aab0a008093592b7e304c77dcb3ac9ea4
+    (its esp32c3 and esp32s3 libraries)
   espressif/esp-coex-lib ee5cd79583c02f23e43e62931ffb55f5a4992d0f
+ESP-IDF's copyright list (docs/en/COPYRIGHT.rst at 87912cd291) also credits
+FreeBSD net80211, Copyright (C) 2004-2008 Sam Leffler, Errno Consulting,
+under the BSD License, for the Wi-Fi library.
+
+--- Cadence Xtensa HAL and Xtensa port files (EEGO A4 only) ---
+
+The EEGO A4 image links Cadence's Xtensa HAL library (libxt_hal.a, which
+ESP-IDF ships prebuilt; its interface header xtensa/hal.h in the pinned
+package carries Cadence's notice, Copyright (c) 1999-2015 Cadence Design
+Systems, Inc.), ESP-IDF's xtensa component (xtensa_vectors.S,
+xtensa_context.S, xtensa_intr.c, xtensa_intr_asm.S) and FreeRTOS's Xtensa
+port (port.c, also Copyright (C) 2021 Amazon.com, Inc. or its affiliates,
+and portasm.S), whose files carry Espressif's changes under the same terms.
+That code also expands macros and inline code from the Tensilica and
+Cadence headers in the pinned package's esp32s3 xtensa include directory
+(for example xtensa/coreasm.h, xtensa/xtruntime.h, xtensa/config/core.h and
+xtensa/config/tie-asm.h), all under the same MIT terms. The notice in ESP-IDF
+87912cd291's components/xtensa/xtensa_context.S, followed by every distinct
+Tensilica or Cadence copyright line in those headers:
+
+Copyright (c) 2015-2019 Cadence Design Systems, Inc.
+Copyright (c) 1998-2002 Tensilica Inc.
+Copyright (c) 1999-2008 Tensilica Inc.
+Copyright (c) 1999-2015 Cadence Design Systems, Inc.
+Copyright (c) 1999-2021 Cadence Design Systems Inc.
+Copyright (c) 1999-2021 Tensilica Inc.
+Copyright (c) 2000-2010 Tensilica Inc.
+Copyright (c) 2000-2014 Tensilica Inc.
+Copyright (c) 2001-2009 Tensilica Inc.
+Copyright (c) 2001-2014 Cadence Design Systems, Inc.
+Copyright (c) 2002-2012 Tensilica Inc.
+Copyright (c) 2002-2013 Tensilica Inc.
+Copyright (c) 2003-2004 Tensilica Inc.
+Copyright (c) 2004-2008 Tensilica Inc.
+Copyright (c) 2005-2011 Tensilica Inc.
+Copyright (c) 2005-2015 Cadence Design Systems, Inc.
+Copyright (c) 2006-2012 Tensilica Inc.
+Copyright (c) 2006-2015 Cadence Design Systems Inc.
+Copyright (c) 2006-2018 Tensilica Inc.
+Copyright (c) 2012 Tensilica Inc.
+Copyright (c) 2012 by Tensilica Inc. ALL RIGHTS RESERVED.
+Copyright (c) 2012-2013 Tensilica Inc.
+Copyright (c) 2016 Cadence Design Systems Inc.
+Copyright (c) 2016 Cadence Design Systems, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The xtensa component's context code also expands the SPILL_ALL_WINDOWS
+macro from xt_asm_utils.h, Copyright 2017 Intel Corporation, adapted by
+Espressif from the Zephyr RTOS, under the Apache License 2.0 (section 13).
 
 ==============================================================================
 10. Newlib
 ==============================================================================
 
-The C and math libraries (libc, libm) from the Espressif RISC-V toolchain
-14.2.0 (newlib). Its license file:
+The Newlib C library (libc.a), linked into both images, and its separate
+math library (libm.a), linked into the EEGO A4 image only, from Espressif's
+GCC 14.2.0 toolchains, crosstool-NG esp-14.2.0_20251107 (newlib): riscv32-esp-elf for
+the Xteink X3 and xtensa-esp-elf for the EEGO A4. Both carry the same
+license file:
 
 The newlib subdirectory is a collection of software from several sources.
 
@@ -2470,9 +2570,10 @@ SUCH DAMAGE.
 11. GCC runtime libraries
 ==============================================================================
 
-libgcc and libstdc++ from the Espressif RISC-V toolchain 14.2.0 are under
+libgcc and libstdc++ from the same Espressif GCC 14.2.0 toolchains
+(riscv32-esp-elf for the Xteink X3, xtensa-esp-elf for the EEGO A4) are under
 the GNU General Public License 3 with the GCC Runtime Library Exception,
-which allows distributing newt.bin under Newt's own terms:
+which allows distributing both images under Newt's own terms:
 
 GCC RUNTIME LIBRARY EXCEPTION
 
@@ -3692,14 +3793,24 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 16. Rust core, alloc and compiler support
 ==============================================================================
 
-The Rust image uses the Rust 1.93.1 core and alloc libraries. The host compiler
-and the host standard library are build tools, not firmware components.
-Core and alloc are available under MIT OR Apache-2.0. Unicode data used by
-core retains Copyright (c) 1991-2024 Unicode, Inc.; section 6 includes its
-Unicode License v3.
+Each image's Rust code uses the core and alloc libraries of its pinned Rust
+toolchain:
 
-Source and attribution: https://github.com/rust-lang/rust/tree/1.93.1/library
-The Rust distribution's COPYRIGHT-library.html records the notices.
+- Xteink X3: the Rust 1.93.1 core and alloc libraries
+  (riscv32imc-unknown-none-elf, from rust-lang.org).
+  Source and attribution: https://github.com/rust-lang/rust/tree/1.93.1/library
+- EEGO A4: the esp-rs Rust 1.93.0.0 core and alloc libraries. esp-rs Rust is
+  the esp-rs project's Xtensa fork of Rust 1.93 (rustc 1.93.0-nightly, commit
+  2b43689c53a55786249fe1d7263826eef2d74725). Newt builds core, alloc and
+  compiler_builtins for xtensa-esp32s3-none-elf from its rust-src-1.93.0.0
+  archive.
+  Source and attribution: https://github.com/esp-rs/rust/tree/esp-1.93.0.0/library
+
+The host compiler and the host standard library are build tools, not
+firmware components. Core and alloc are available under MIT OR Apache-2.0.
+Unicode data used by core retains Copyright (c) 1991-2024 Unicode, Inc.;
+section 6 includes its Unicode License v3. Each Rust distribution's
+COPYRIGHT-library.html records the notices.
 
 MIT License
 
@@ -3711,8 +3822,9 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-Compiler support routines come from compiler_builtins 0.1.160 in the same
-Rust toolchain, under MIT AND Apache-2.0 WITH LLVM-exception. Portions derived
+Compiler support routines come from compiler_builtins 0.1.160 in each
+image's Rust toolchain, under MIT AND Apache-2.0 WITH LLVM-exception AND
+(MIT OR Apache-2.0). Portions derived
 from LLVM compiler-rt before 2019-01-19 retain this attribution:
 Copyright (c) 2009-2016 by the contributors listed in CREDITS.TXT
 https://github.com/llvm/llvm-project/blob/main/compiler-rt/CREDITS.TXT

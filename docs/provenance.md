@@ -8,9 +8,11 @@ image. Source behavior is pinned; README summaries may lag it.
 ## Notices
 
 - [NOTICES.txt](NOTICES.txt) is Newt's third-party notice file: every
-  third-party component linked into `newt.bin`, with its license and notice
-  text, copied from the pinned sources. Every GitHub Release ships it beside
-  `newt.bin` ([RELEASING](RELEASING.md#publish-a-github-release)).
+  third-party component linked into either firmware image (the Xteink X3's
+  `newt-xteink-x3.bin`, also published as `newt.bin`, and the EEGO A4's
+  `newt-eego-a4.bin`), with its license and notice text, copied from the
+  pinned sources. Every GitHub Release ships it beside the images
+  ([RELEASING](RELEASING.md#publish-a-github-release)).
 - The install page bundles other code (esptool-js and its dependencies), so
   its build ships that code's notices from
   [installer/NOTICES.txt](../installer/NOTICES.txt), next to the firmware's
@@ -49,7 +51,7 @@ also show these images.
 against the current Rust build's linker map: the code is discarded at link
 time or never referenced.
 
-| Input | License | Repo | `newt.bin` | Install page |
+| Input | License | Repo | Firmware | Install page |
 | --- | --- | --- | --- | --- |
 | Newt's own code, tools, docs and tests (including `rust/tiny-app/src/pocket-pause.app`, built from `apps/pocket-pause.json`) | MIT | yes | yes | yes |
 | Newt brand artwork (listed under Name and logo above, including `rust/stage-home/assets/frosted-home/stage-backdrop.bin`, `kSleepBrand` in `rust/device-ui/src/assets.rs` and `BASE_MAP`/`BASE_TILES` in `rust/system-ui/src/data.rs`) | Not MIT (see Name and logo) | yes | yes | wordmark only |
@@ -76,7 +78,9 @@ time or never referenced.
 | FatFs R0.15 w/patch2 (`FF_DEFINED` 80286), from [ESP-IDF `87912cd291` `components/fatfs/src/`](https://github.com/espressif/esp-idf/tree/87912cd291d68f4319f13695718af6754879a83f/components/fatfs/src) (`ff.c`, `ff.h`, `ffconf.h`, `diskio.h`, `ffunicode.c`, `sbom.yml`) | ChaN's license (§9 of `NOTICES.txt`); Espressif `ffconf.h` / component metadata under Apache-2.0 (§13) | `rust/tests/fat_harness/vendor/fatfs/` (pinned by upstream SHA-256 in `PROVENANCE.json`; compiled RISC-V `.text.*`/`.rodata.*` sections and defined symbols match `libfatfs.a`, while `.debug*` and `.symtab` differ) | no (host sector harness only; `tests/fat_sector_harness_test.py` guards all firmware build inputs against references) | no |
 | Newlib (libc, libm) | various free licenses | no (toolchain) | yes (`libc.a`) | no |
 | GCC runtime (libgcc, libstdc++) | GPL-3.0 with the GCC Runtime Library Exception | no (toolchain) | yes | no |
-| Rust 1.93.1 `core`, `alloc` and `compiler_builtins` 0.1.160 | MIT OR Apache-2.0 (`compiler_builtins`: MIT AND Apache-2.0 WITH LLVM-exception) | no (locked toolchain, `rust/toolchain.json`) | yes (`core`, `alloc` in `libnewt_app_image.a`) | no |
+| Rust 1.93.1 `core`, `alloc` and `compiler_builtins` 0.1.160 | MIT OR Apache-2.0 (`compiler_builtins`: MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)) | no (locked toolchain, `rust/toolchain.json`) | X3 only (`core`, `alloc` in `libnewt_app_image.a`) | no |
+| esp-rs Rust 1.93.0.0 (`esp-1.93.0.0`, commit `2b43689c53a5`) `core`, `alloc` and `compiler_builtins` 0.1.160, built from its `rust-src` | MIT OR Apache-2.0 (`compiler_builtins`: MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)) | no (locked toolchain, `docs/toolchain-a4-linux-lock.json`) | A4 only (`core`, `alloc` in `libnewt_app_image.a`) | no |
+| Cadence Xtensa HAL (`libxt_hal.a`), ESP-IDF's `xtensa` component and FreeRTOS's Xtensa port, with the macros they expand from the Xtensa headers and `xt_asm_utils.h` | MIT (Cadence Design Systems, Tensilica; FreeRTOS `port.c` also Amazon); `xt_asm_utils.h`: Apache-2.0 (Intel, from Zephyr) | no (locked toolchain download) | A4 only | no |
 | Mozilla CA list, from certifi 2026.7.22 | MPL-2.0 | no (`tools/crt_bundle.py` pins its SHA-256) | yes | no |
 | esptool-js 0.7.1 | Apache-2.0 | no (`installer/pnpm-lock.yaml` pins it) | no | yes |
 | Flasher stubs inside esptool-js (from esp-flasher-stub v1.2.2) | Apache-2.0 or MIT | no | no | yes |
@@ -141,6 +145,31 @@ Rust in `newt.bin`, so `NOTICES.txt` omits stb_truetype; `NOTICES.txt` still
 lists Espressif's Bluetooth library in §9 conservatively (only
 `libbt.a(bt.c.obj)` is linked, with no Bluetooth blob). `libm.a` is passed to
 the linker and adds 0 allocated bytes.
+
+### EEGO A4 image
+
+The EEGO A4 image differs from the X3 table above, by the same method applied
+to the linker map of `tools/firmware-build-a4.py --wifi-update` at commit
+`a80f071cdd2a5eac8de0e5b4052e9edc339cc66a` (`a4-wifi-update`, `firmware.bin`
+SHA-256 `ad9c76de6d8ee30af7c1446e83c2195fc8a13e9bbabda17b85998f04a0df2449`):
+
+- Added: `libxt_hal.a` and `libxtensa.a` (Cadence's Xtensa HAL and ESP-IDF's
+  `xtensa` component; MIT, §9) and `libesp_psram.a` (Apache-2.0, §9, §13).
+  FreeRTOS's Xtensa port (`port.c`, `portasm.S`) is Cadence's MIT code (§9).
+  `libm.a` adds `ef_log`, `wf_log`, `sf_lround` and `sf_nan` (Newlib, §10).
+  The Salamander `a4_*` objects (§1) and more FreeInkDisplay drivers,
+  including `Uc8279cA4Driver` and `UcVcom` (FreeInk SDK, §1), are linked.
+- Removed: `libriscv.a`, `libmesh.a`, the Wire library, and FreeInk's
+  InputManager, BatteryMonitor and XteinkDetect objects. The Salamander
+  clients use the pinned InputManager's GSLX680 firmware table and sequence
+  instead (§1). FreeInk states that this GSLX680 touch firmware table was
+  extracted from EEGO's stock image and distributes it under its MIT license;
+  Newt claims no other license for it.
+- FreeInkBook's and FreeInkFont's C++ objects keep only `.eh_frame` unwind
+  entries and no code. `mz_*` and `tinfl_*` resolve to ESP32-S3 ROM addresses.
+- `libc.a`, `libgcc.a` and `libstdc++.a` come from Espressif's
+  `xtensa-esp-elf` 14.2.0_20251107, whose license files are byte-identical to
+  the RISC-V toolchain's. Rust `core` and `alloc` are esp-rs 1.93.0.0 (§16).
 
 ## Typography
 
