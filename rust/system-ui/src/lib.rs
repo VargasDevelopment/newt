@@ -207,7 +207,8 @@ impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
     ) {
         if layout::SHELL.touch_actions {
             draw_touch_button_in(
-                &mut self.canvas, &layout::SHELL, self.area.clip, rect, label, style, action, index, &mut self.targets,
+                &mut self.canvas, &layout::SHELL, self.area.clip,
+                TouchButton { rect, label, style, action, index }, &mut self.targets,
             );
         }
     }
@@ -261,16 +262,23 @@ pub fn draw_touch_button(canvas: &mut UiCanvas<'_>, rect: Card, label: &[u8], st
     canvas.text(text_x, text_y, Some(label), pixels, filled, max_w, !filled);
 }
 
-#[allow(clippy::too_many_arguments)]
+struct TouchButton<'a> {
+    rect: Card,
+    label: &'a [u8],
+    style: ButtonStyle,
+    action: Action,
+    index: Option<u8>,
+}
+
 fn draw_touch_button_in(
-    canvas: &mut UiCanvas<'_>, layout: &layout::ShellLayout, clip: Card, rect: Card, label: &[u8],
-    style: ButtonStyle, action: Action, index: Option<u8>, targets: &mut impl HitTargetSink,
+    canvas: &mut UiCanvas<'_>, layout: &layout::ShellLayout, clip: Card,
+    button: TouchButton<'_>, targets: &mut impl HitTargetSink,
 ) {
     if !layout.touch_actions {
         return;
     }
-    draw_touch_button(canvas, rect, label, style);
-    targets.record(clip, rect, action, index);
+    draw_touch_button(canvas, button.rect, button.label, button.style);
+    targets.record(clip, button.rect, button.action, button.index);
 }
 
 fn draw_selectable_row(

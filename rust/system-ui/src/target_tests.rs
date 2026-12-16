@@ -65,7 +65,9 @@ fn confirm_row_is_a_page_action_only_where_no_footer_labels_it() {
         canvas.clip(page.clip.x, page.clip.y, page.clip.width, page.clip.height);
         let rect = Card { x: page.left, y: page.body_top, width: page.width, height: TOUCH_BUTTON_HEIGHT };
         draw_touch_button_in(
-            &mut canvas, &layout, page.clip, rect, b"Next", style, Action::Activate, None, &mut targets,
+            &mut canvas, &layout, page.clip,
+            TouchButton { rect, label: b"Next", style, action: Action::Activate, index: None },
+            &mut targets,
         );
         (frame, targets, page)
     };
