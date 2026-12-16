@@ -6,7 +6,8 @@ import zlib
 
 import bench_candidate as candidate
 import x3_slots
-from device_profiles import X3
+from device_profiles import A4, X3
+from daily_firmware import A4_WIFI_UPDATE, IMAGE
 
 MAC = '02:12:23:34:45:56'
 IDENTITY = {'mac': MAC, 'port': '/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_' + MAC.upper() + '-if00'}
@@ -38,13 +39,15 @@ def descriptor(project, version, elf):
     return bytes(data)
 
 
-def app_bytes(build, extra=0, project='arduino-lib-builder', newt=True, elf='11' * 32, profile=X3):
+def app_bytes(build, extra=0, project='arduino-lib-builder', newt=True, elf='11' * 32, profile=X3, version='0.15.0'):
     """One segment: the app descriptor, Newt's mark when `newt`, then the build."""
     header = bytearray(24)
     header[:4] = b'\xe9\x01\x02\x4f'
     struct.pack_into('<H', header, 12, profile.chip_id)
     header[23] = 1
     mark = profile.mark if newt else bytes(len(profile.mark))
+    if profile == A4 and newt:
+        mark += version.encode().ljust(24, b'\0') + build.encode().ljust(16, b'\0')
     payload = descriptor(project, build, elf) + mark + build.encode() + b'\0' + bytes(range(255)) + b'x' * extra
     payload += b'\0' * (-len(payload) % 4)  # segment lengths are a multiple of 4, as esptool writes them
     data = bytes(header) + struct.pack('<II', 0x3c000020, len(payload)) + payload
@@ -66,14 +69,19 @@ def make_candidate(directory, extra=0, table=None, variant=candidate.VARIANT, im
     if not legacy:
         receipt = json.loads(data[f'firmware-identity-{variant}.json'])
         receipt['build_id'] = build
+        if variant == A4_WIFI_UPDATE.variant:
+            receipt.update(target=A4.id, features=list(A4_WIFI_UPDATE.features), image=IMAGE,
+                           firmware_version='0.15.0', flash_bytes=len(image))
         data[f'firmware-identity-{variant}.json'] = json.dumps(receipt).encode()
     data['gate-receipt.json'] = json.dumps({'revision': REVISION, 'exit': 0,
         'log_sha256': candidate.sha(data['gate.log'])}).encode()
-    data[f'code-health-{candidate.VARIANT}.json'] = json.dumps({'flash_bytes': 1234}).encode()
+    flash = len(image) if variant == A4_WIFI_UPDATE.variant else 1234
+    if variant != A4_WIFI_UPDATE.variant:
+        data[f'code-health-{variant}.json'] = json.dumps({'flash_bytes': flash}).encode()
     for name, raw in data.items():
         (directory / name).write_bytes(raw)
     manifest = {'revision': REVISION, 'files': {name: candidate.sha(raw) for name, raw in data.items()},
-                'flash': {candidate.VARIANT: 1234}}
+                'flash': {variant: flash}}
     (directory / 'manifest.json').write_text(json.dumps(manifest))
     return candidate.sha((directory / 'manifest.json').read_bytes())
 
@@ -92,6 +100,7 @@ class Fake:
     that is not Newt in app0, so two slots hold another firmware."""
 
     def __init__(self, table, layout='bench'):
+        self.profile = X3
         self.memory = bytearray(b'\xff') * candidate.FLASH
         self.memory[0x8000:0x9000] = table
         crossink, other = (APP0, APP1) if layout == 'bench' else (APP1, APP0)

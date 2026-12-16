@@ -28,6 +28,7 @@ import bench_candidate as candidate
 import bench_device as transport
 import bench_flash as tool
 import bench_lease as safety
+from release_assets import TargetInput, TargetRelease
 from bench_flash_fixtures import APP0, APP1, BENCH_INSTALL, BUILD, Fake, IDENTITY, MAC, REVISION, RULE, app_bytes, make_candidate, select
 from device_profiles import A4, X3, REGISTRY, partition_table
 import x3_slots
@@ -136,10 +137,147 @@ class BenchTests(CandidateCases, OtherFirmwareCases, CancelCases, SessionCases, 
         self.assertEqual((decision['other'], decision['newt']), ('app0', 'app1'))
         self.assertEqual(decision['slots'][0]['project'], 'eegoread_firmware')
         self.assertEqual(decision['slots'][1]['kind'], 'newt')
-        with self.assertRaises(SystemExit):
+        with self.assertRaisesRegex(ValueError, 'clean matching identity receipt'):
             self.invoke(profile=A4)
-        self.assertIn('slot inspection only', self.output.getvalue())
         self.assertEqual(self.device.writes, [])
+
+    def factory_unit(self, stock=0):
+        table = A4.partition_table.ljust(4096, b'\xff')
+        image = app_bytes(BUILD, project='Newt', profile=A4)
+        directory = self.root / 'a4'
+        pin = make_candidate(directory, table=table, variant='a4-wifi-update', image=image)
+        self.device = Fake(table)
+        self.device.profile = A4
+        self.enterContext(patch.object(sys.stdin, 'isatty', return_value=True))
+        self.device.memory[A4.slots[0]:] = b'\xff' * (A4.flash_bytes - A4.slots[0])
+        start = A4.slots[stock]
+        other = app_bytes('stock', newt=False, profile=A4)
+        self.device.memory[start:start + len(other)] = other
+        select(self.device.memory, A4.otadata, 7 if stock == 0 else 5)
+        return dict(profile=A4, directory=directory, pin=pin)
+
+    def test_factory_install_confirms_home_and_reads_back_the_selected_image(self):
+        args = self.factory_unit()
+        def confirm(prompt):
+            self.assertEqual(self.device.boots, [1])
+            self.assertFalse(self.device.port_open)
+            return 'HOME'
+        with patch('builtins.input', side_effect=confirm):
+            self.invoke(**args)
+        self.assertEqual(self.device.writes, [(0x510000, 4096), (0xf000, 4096)])
+        self.assertEqual((self.device.connects, self.device.hellos), (2, []))
+        self.assertEqual(self.device.boots, [1, 1])
+        receipt = json.loads(next(self.session.glob('*/receipt.json')).read_text())
+        self.assertEqual(receipt['status'], 'PASS')
+        self.assertEqual(receipt['from_version'], '')  # Factory stock cannot attest a Newt upgrade.
+        result = receipt['result']
+        self.assertIs(result['home'], True)
+        self.assertEqual((result['boot'], result['running_slot'], result['boot_proof']),
+                         ('VALID', 'app1', 'factory-slot-readback'))
+        self.assertEqual(result['bin_sha256'], candidate.sha((args['directory'] / 'firmware.bin').read_bytes()))
+
+    def test_factory_bench_receipt_qualifies_the_same_nightly_upgrade(self):
+        args = self.factory_unit()
+        nightly = '0.14.2-dev.2612160342'
+        old = app_bytes('previous', project='Newt', profile=A4, version=nightly)
+        self.device.memory[0x10000:0x10000 + len(old)] = old
+        with patch('builtins.input', return_value='HOME'):
+            self.invoke(**args)
+        bench = next(self.session.glob('*/receipt.json'))
+        journey = self.root / 'journey.json'
+        image = candidate.Candidate(args['directory'], args['pin'], A4)
+        release = TargetRelease.checked(A4.id, TargetInput(image.image, image.identity, bench, journey))
+        journey.write_text(json.dumps(dict(target=A4.id, kind='physical-ota', version='0.15.0', build=BUILD,
+            from_version=nightly, bin_sha256=candidate.sha(image.image), manifest_sha256=candidate.sha(release.manifest),
+            home_matches=True, saved_page_matches=True)))
+        self.assertEqual(release.qualify(None), [])
+        record = json.loads(bench.read_bytes())
+        bench.write_text(json.dumps(record | {'status': 'FAIL'}))
+        self.assertTrue(release.qualify(None))
+
+    def test_factory_pending_selection_cannot_authorize_overwriting_the_running_slot(self):
+        args = self.factory_unit()
+        select(self.device.memory, 0xf000, 8, x3_slots.STATE_PENDING)
+        self.refused_untouched('pending selection', **args)
+
+    def test_factory_noninteractive_install_stops_before_connection(self):
+        args = self.factory_unit()
+        with patch.object(sys.stdin, 'isatty', return_value=False):
+            self.refused_untouched('interactive terminal', **args)
+        self.assertEqual(self.device.connects, 0)
+
+    def test_factory_restore_and_boot_actions_preserve_both_slots_after_restore(self):
+        args = self.factory_unit()
+        with patch('builtins.input', return_value='HOME') as confirm:
+            self.invoke(action='restore', **args)
+            self.device.writes.clear()
+            self.invoke(action='boot-newt', session=self.root / 'selected', **args)
+            self.assertEqual(self.device.writes, [])
+            self.invoke(action='boot-other', session=self.root / 'stock', **args)
+            self.assertEqual(self.device.writes, [(0xe000, 4096)])
+            self.assertEqual(self.device.boots[-1], 0)
+            self.invoke(action='boot-newt', session=self.root / 'newt', **args)
+            self.assertEqual(self.device.writes, [(0xe000, 4096), (0xf000, 4096)])
+            self.assertEqual(self.device.boots[-1], 1)
+            self.assertEqual(confirm.call_count, 3)
+            self.assertEqual(self.device.hellos, [])
+
+    def test_factory_unconfirmed_home_stops_the_install(self):
+        args = self.factory_unit(stock=1)
+        with patch('builtins.input', return_value=''), self.assertRaisesRegex(ValueError, 'Home was not confirmed'):
+            self.invoke(**args)
+        self.assertEqual(self.device.writes, [(0x10000, 4096), (0xe000, 4096)])
+        self.assertTrue((self.unit_dir / 'STOP').exists())
+        self.assertEqual(json.loads(next(self.session.glob('*/receipt.json')).read_text())['status'], 'FAIL')
+
+    def test_factory_proof_refuses_wrong_selection_unconfirmed_state_or_changed_bytes(self):
+        args = self.factory_unit()
+        image = (args['directory'] / 'firmware.bin').read_bytes()
+        self.device.memory[0x510000:0x510000 + len(image)] = image
+        select(self.device.memory, 0xf000, 8)
+        expected = self.device.read(0xe000, 8192)
+        for seq, state in ((8, x3_slots.STATE_UNDEFINED), (8, x3_slots.STATE_PENDING),
+                           (8, x3_slots.STATE_ABORTED), (9, x3_slots.STATE_VALID), (10, x3_slots.STATE_VALID),
+                           (8, x3_slots.STATE_VALID)):
+            select(self.device.memory, 0xf000, seq, state)
+            if (seq, state) == (8, x3_slots.STATE_VALID):
+                self.device.memory[0x510000 + len(image) - 1] ^= 1
+            with self.subTest(seq=seq, state=state), patch('builtins.input', return_value='HOME'), \
+                    patch.object(self.device, 'confirm_window'), self.assertRaisesRegex(ValueError, 'VALID|differs|pending'):
+                tool.factory_boot(self.device, lambda name, action: action(), 1, expected, image)
+        self.assertEqual(self.device.writes, [])
+
+    def test_factory_refuses_active_slot_and_changed_table_before_writing(self):
+        args = self.factory_unit()
+        self.device.memory[0x8000] ^= 1
+        self.refused_untouched('partition table differs', **args)
+        self.device.memory[0x8000] ^= 1
+        select(self.device.memory, 0xf000, 8)
+        self.refused_untouched('selected A4 slot', **args)
+
+    def test_factory_transport_limits_both_writes(self):
+        self.factory_unit()
+        ota, layout = tool.read_layout(self.device)
+        transport_device = transport.Device(IDENTITY, A4)
+        payload = b'\xff' * 4096
+        with patch.object(transport_device, 'read', side_effect=self.device.read), \
+                patch.object(transport_device, '_flash') as flash:
+            for offset in (0, 0x8000, 0x9000, 0x10000, 0x780000, 0xa10000, 0xe000, 0xf000):
+                with self.subTest(offset=offset), self.assertRaises(ValueError):
+                    transport_device.write(layout, offset, payload)
+            with self.assertRaisesRegex(ValueError, 'profiles differ'):
+                transport.Device(IDENTITY).write(layout, 0x510000, payload)
+            with self.assertRaisesRegex(ValueError, 'X3 only'):
+                transport_device.write_spare(0, 0x510000, payload)
+            select(self.device.memory, 0xf000, 8)
+            _, active = tool.read_layout(self.device)
+            with self.assertRaisesRegex(ValueError, 'selected A4 slot'):
+                transport_device.write(active, 0x510000, payload)
+            flash.assert_not_called()
+            select(self.device.memory, 0xf000, 6)
+            transport_device.write(layout, 0x510000, payload)
+            transport_device.write(layout, *x3_slots.install_selection(layout, ota)[1])
+            self.assertEqual(flash.call_count, 2)
 
     def test_a4_refuses_changed_factory_table_before_slot_reads(self):
         factory = next(device['partitions'] for device in REGISTRY['devices'] if device['id'] == A4.id)
@@ -624,9 +762,29 @@ except ValueError as error:
 
 
 CONTROLS = [
-    ('bench_flash.py', 'enumerate(profile.slots)', 'enumerate(SLOTS)',
+    ('bench_flash.py', 'require(sys.stdin.isatty(),', 'require(True,',
+     'test_factory_noninteractive_install_stops_before_connection'),
+    ('bench_device.py', 'require(current.seq == max(r.seq for r in records if r.usable),', 'require(True,',
+     'test_factory_pending_selection_cannot_authorize_overwriting_the_running_slot'),
+    ('bench_flash.py', "require(input('Type HOME if the A4 reached Home on this boot: ') == 'HOME',", 'require(True,',
+     'test_factory_unconfirmed_home_stops_the_install'),
+    ('bench_flash.py', 'current.state == x3_slots.STATE_VALID and', 'True and',
+     'test_factory_proof_refuses_wrong_selection_unconfirmed_state_or_changed_bytes'),
+    ('bench_flash.py', 'current.seq == selected.seq', 'True',
+     'test_factory_proof_refuses_wrong_selection_unconfirmed_state_or_changed_bytes'),
+    ('bench_flash.py', 'require(actual == image,', 'require(True,',
+     'test_factory_proof_refuses_wrong_selection_unconfirmed_state_or_changed_bytes'),
+    ('bench_device.py', 'require(layout.profile == self.profile,', 'require(True,',
+     'test_factory_transport_limits_both_writes'),
+    ('bench_device.py', 'require(layout.newt != layout.boot or offset not in A4.slots,', 'require(True,',
+     'test_factory_transport_limits_both_writes'),
+    ('bench_device.py', 'require((offset, image) == x3_slots.selection_record(ota, 1 - layout.boot, profile=A4),',
+     'require(True,', 'test_factory_transport_limits_both_writes'),
+    ('bench_device.py', 'require(offset in (otadata, otadata + SECTOR) and len(image) == SECTOR,', 'require(True,',
+     'test_factory_transport_limits_both_writes'),
+    ('bench_flash.py', 'enumerate(profile.slots)', 'enumerate(X3.slots)',
      'test_a4_inspection_finds_stock_beside_newt_without_writes'),
-    ('bench_candidate.py', 'if profile == A4:', 'if False:',
+    ('bench_candidate.py', 'if profile == A4:\n        require(table ==', 'if False:\n        require(table ==',
      'test_a4_refuses_changed_factory_table_before_slot_reads'),
     ('bench_candidate.py', 'write_span(profile.slots[0], len(image), profile)', 'write_span(SLOTS[0], len(image))',
      'test_a4_candidate_respects_the_reserved_sectors'),
@@ -682,9 +840,9 @@ CONTROLS = [
     ('bench_lease.py', 'require(info.st_uid == 0 and stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022,', 'require(True,', 'test_rule_owner_and_mode_required'),
     ('dev-usb.py', '    with lease_port(args.port):', '    with contextlib.nullcontext():', 'test_flash_and_usb_share_one_nonblocking_lease'),
     ('bench_lease.py', '                if self.write_started:', '                if True:', 'test_prewrite_failures_leave_no_stop'),
-    ('bench_flash.py', 'OTADATA_SIZE, start), (end, FLASH)):', 'OTADATA_SIZE, start), (end + 4096, FLASH)):', 'test_before_boundary_bytes_refuse_write'),
-    ('bench_flash.py', 'OTADATA_SIZE, start), (end, FLASH)):', 'OTADATA_SIZE, start), (end + 4096, FLASH)):', 'test_during_boundary_bytes_report_failure'),
-    ('bench_flash.py', '(OTADATA + OTADATA_SIZE, start),', '(OTADATA + OTADATA_SIZE, start - 1),', 'test_before_boundary_bytes_refuse_write'),
+    ('bench_flash.py', 'OTADATA_SIZE, start), (end, profile.flash_bytes)):', 'OTADATA_SIZE, start), (end + 4096, profile.flash_bytes)):', 'test_before_boundary_bytes_refuse_write'),
+    ('bench_flash.py', 'OTADATA_SIZE, start), (end, profile.flash_bytes)):', 'OTADATA_SIZE, start), (end + 4096, profile.flash_bytes)):', 'test_during_boundary_bytes_report_failure'),
+    ('bench_flash.py', '(profile.otadata + OTADATA_SIZE, start),', '(profile.otadata + OTADATA_SIZE, start - 1),', 'test_before_boundary_bytes_refuse_write'),
     ('bench_flash.py', "    step('before-outside-md5', outside)\n\n    def write(", '    pass\n\n    def write(',
      'test_before_boundary_bytes_refuse_write'),
     ('bench_flash.py', "        step('after-outside-md5', outside)", '        pass', 'test_during_boundary_bytes_report_failure'),
@@ -692,7 +850,7 @@ CONTROLS = [
     ('bench_flash.py', "require(table is None or backup[0x8000:0x9000] == table, 'Session partition layout differs')", "require(True, 'Session partition layout differs')", 'test_fast_session_partition_table_checked'),
     ('x3_slots.py', "        refuse(len(other) == 1, 'Both slots hold another firmware; neither is Newt\\'s')", '        pass', 'test_two_other_firmwares_refuse_write'),
     ('bench_flash.py', "        step('newt-slot-md5', lambda: verify_md5(device, layout.newt_offset, image))", '        pass', 'test_boot_newt_selects_the_installed_candidate_only'),
-    ('bench_flash.py', "    ota, layout = step('slot-identity', lambda: read_layout(device, repair))", "    ota = device.read(OTADATA, OTADATA_SIZE); layout = x3_slots.Layout(0, 1, 1, (x3_slots.Image('other'), x3_slots.Image('newt')))", 'test_unclear_slot_identity_refuses_write'),
+    ('bench_flash.py', "    ota, layout = step('slot-identity', lambda: read_layout(device, repair))", "    ota = device.read(X3.otadata, OTADATA_SIZE); layout = x3_slots.Layout(0, 1, 1, (x3_slots.Image('other'), x3_slots.Image('newt')))", 'test_unclear_slot_identity_refuses_write'),
     ('bench_flash.py', "    step('reset', device.reset)\n    written", "    step('reset', device.reset)\n    device.close()\n    written", 'test_new_selection_survives_its_first_boot'),
     ('bench_device.py', 'self.esp.WRITE_FLASH_ATTEMPTS = 1', 'pass', 'test_transport_disables_esptool_write_retries'),
     ('bench_device.py', 'esptool.loader.WRITE_BLOCK_ATTEMPTS = 1', 'pass', 'test_transport_disables_esptool_write_retries'),

@@ -224,6 +224,8 @@ def qualification(directory, kind, image=IMAGE, profile=X3, **changes):
     manifest = update_publish.newt_manifest(image, build_receipt(image, profile), profile, a4_build=A4_WIFI_UPDATE)
     result = ({'boot': 'VALID', 'home': True} if kind == 'bench' else
               {'home_matches': True, 'saved_page_matches': True})
+    if profile == A4:
+        result.update({'boot_proof': 'factory-slot-readback'} if kind == 'bench' else {'kind': kind})
     record = {'target': profile.id, 'version': VERSION, 'build': BUILD, 'from_version': '0.2.0-alpha.0',
               'bin_sha256': sha(image), 'manifest_sha256': sha(manifest), **result, **changes}
     path.write_text(release_publish.json.dumps(record))
@@ -922,12 +924,17 @@ class ReleasePublishTests(unittest.TestCase):
         return ['--image', f'{identifier}={firmware}', '--receipt', f'{identifier}={receipt_path}',
                 '--bench-receipt', f'{identifier}={build.bench}', '--simulator-receipt', f'{identifier}={build.simulator}']
 
+    def first_a4(self):
+        return self.candidate(A4, A4_IMAGE,
+            qualification(self.dir, 'bench', A4_IMAGE, A4, from_version=NIGHTLY),
+            qualification(self.dir, 'physical-ota', A4_IMAGE, A4, from_version=NIGHTLY))
+
     def test_stable_refuses_even_qualified_a4_alongside_x3_and_scopes_notes(self):
         git, github = FakeGit(), FakeGitHub()
         git.files[REVISION, WHATS_NEW] = TARGET_HEADER
         github.add('v0.2.0-alpha.0', {'newt.bin': IMAGE, 'newt.manifest': MANIFEST}, draft=False,
                    body="## Xteink X3\n\n### What's new\n\n- Reading is faster.\n")
-        release = plan({X3.id: self.candidate(X3, IMAGE), A4.id: self.candidate(A4, A4_IMAGE)}, git=git, github=github)
+        release = plan({X3.id: self.candidate(X3, IMAGE), A4.id: self.first_a4()}, git=git, github=github)
         self.assertEqual(release.refusals, ['EEGO A4 is available only in nightly test builds'])
         self.assertFalse(release.make_latest)
         with self.assertRaisesRegex(ValueError, 'refused release'):
@@ -963,7 +970,7 @@ class ReleasePublishTests(unittest.TestCase):
 
     def test_stable_refuses_a4_alone_and_reserves_legacy_names(self):
         github = FakeGitHub()
-        release = plan({A4.id: self.candidate(A4, A4_IMAGE)}, git=FakeGit(), github=github)
+        release = plan({A4.id: self.first_a4()}, git=FakeGit(), github=github)
         self.assertEqual(release.refusals, ['EEGO A4 is available only in nightly test builds'])
         self.assertFalse(release.make_latest)
         self.assertEqual(set(release.files()), {'newt-eego-a4.bin', 'newt-eego-a4.manifest', 'NOTICES.txt'})
@@ -1034,6 +1041,51 @@ class ReleasePublishTests(unittest.TestCase):
                 publish(release, self.dir / name, github, git)
             self.assertEqual((git.pushed, github.patched), ([], []))
 
+    def test_a4_physical_upgrade_qualifies_from_one_soaked_nightly_then_previous_stable(self):
+        start = '0.14.2-dev.2612160342'
+        def qualify(bench, journey, previous=None):
+            candidate = self.candidate(A4, A4_IMAGE,
+                qualification(self.dir, 'bench', A4_IMAGE, A4, from_version=bench),
+                qualification(self.dir, 'physical-ota', A4_IMAGE, A4, from_version=journey))
+            return TargetRelease.checked(A4.id, candidate).qualify(previous)
+
+        self.assertEqual(qualify(start, start), [])
+        stable = '0.2.0-alpha.0'
+        self.assertEqual(qualify(stable, stable, stable), [])
+        for invalid in (VERSION, stable, None, '0.14.02-dev.2612160342', '0.14.2-dev.invalid'):
+            with self.subTest(start=invalid):
+                self.assertTrue(qualify(invalid, invalid))
+        self.assertTrue(qualify(start, NIGHTLY))
+        self.assertTrue(qualify(start, start, stable))
+        self.assertTrue(qualify(stable, start, stable))
+
+    def test_upgrade_receipts_bind_the_proof_and_device(self):
+        previous = '0.2.0-alpha.0'
+        a4 = TargetRelease.checked(A4.id, self.candidate(A4, A4_IMAGE))
+        self.assertEqual(a4.qualify(previous), [])
+        physical = qualification(self.dir, 'physical-ota', A4_IMAGE, A4)
+        a4 = replace(a4, simulator=physical)
+        self.assertEqual(a4.qualify(previous), [])
+        for path, fields in ((physical, ('kind', 'target', 'version', 'build', 'bin_sha256', 'manifest_sha256',
+                                        'from_version', 'home_matches', 'saved_page_matches')),
+                             (a4.bench, ('boot_proof', 'boot', 'home'))):
+            record = release_publish.json.loads(path.read_bytes())
+            path.write_text(release_publish.json.dumps(record | {'status': 'FAIL'}))
+            self.assertTrue(a4.qualify(previous))
+            for field in fields:
+                with self.subTest(field=field):
+                    path.write_text(release_publish.json.dumps({k: v for k, v in record.items() if k != field}))
+                    self.assertTrue(a4.qualify(previous))
+                    path.write_text(release_publish.json.dumps(record | {field: 1}))
+                    self.assertTrue(a4.qualify(previous))
+            path.write_text(release_publish.json.dumps(record))
+        x3 = TargetRelease.checked(X3.id, self.candidate(X3, IMAGE))
+        self.assertEqual(x3.qualify(previous), [])
+        record = release_publish.json.loads(x3.simulator.read_bytes())
+        for change in ({'kind': 'physical-ota'}, {'from_version': NIGHTLY}):
+            x3.simulator.write_text(release_publish.json.dumps(record | change))
+            self.assertTrue(x3.qualify(previous))
+
     def test_refuses_missing_or_wrong_target_qualification(self):
         github = FakeGitHub()
         previous = {'newt-eego-a4.bin': A4_IMAGE, 'newt-eego-a4.manifest': b'older manifest'}
@@ -1041,11 +1093,11 @@ class ReleasePublishTests(unittest.TestCase):
         x3, a4 = self.candidate(X3, IMAGE), self.candidate(A4, A4_IMAGE)
         for candidate, message in (
                 (replace(a4, bench=None), 'No eego-a4 bench install receipt'),
-                (replace(a4, simulator=None), 'No eego-a4 simulator journey receipt'),
+                (replace(a4, simulator=None), 'No eego-a4 upgrade journey receipt'),
                 (replace(a4, bench=x3.bench), 'eego-a4 bench install receipt has target='),
-                (replace(a4, simulator=x3.simulator), 'eego-a4 simulator journey receipt has target='),
+                (replace(a4, simulator=x3.simulator), 'eego-a4 upgrade journey receipt has target='),
                 (replace(a4, simulator=qualification(self.dir, 'simulator', A4_IMAGE, A4, from_version='0.0.1')),
-                 'simulator journey receipt must start from 0.2.0-alpha.0')):
+                 'upgrade journey receipt must start from 0.2.0-alpha.0')):
             with self.subTest(message=message):
                 release = plan({X3.id: x3, A4.id: candidate}, git=FakeGit(), github=github)
                 self.assertTrue(any(message in refusal for refusal in release.refusals), release.refusals)

@@ -369,7 +369,7 @@ explicitly designated by the owner runs it with `--publish`.
    that are not in `NOTICES.txt`. It builds these patterns when it runs, so no
    private string is committed.
 9. Qualify each selected device from its own last official release, with a
-   book in progress. In its simulator, check Home still shows the same
+   book in progress. On the upgrade journey, check Home still shows the same
    title, progress and cover and Read opens the saved page. On its bench
    unit, install the same candidate over its previous release, check a
    VALID boot and Home, then confirm Read opens the saved page. Complete
@@ -414,6 +414,26 @@ The simulator receipt has the same target, candidate identity, starting
 version and digests. In place of the bench outcomes it has
 `"home_matches": true` and `"saved_page_matches": true`. Both receipts cover
 the manifest used to qualify the device. X3 uses format 1 and A4 uses format 2.
+
+A4 qualification does not enable stable publication. The publisher still
+refuses stable A4 releases. For a [factory-slot bench install](bench-flash.md#eego-a4),
+keep the passing install receipt with `"boot_proof": "factory-slot-readback"`,
+`"boot": "VALID"` and `"home": true`. It records the format-2 manifest digest
+separately from the reviewed candidate directory's manifest digest. A boot
+from stock has no Newt starting version and cannot qualify an upgrade.
+
+Use `--bench-receipt eego-a4=PATH` for that receipt. The existing
+`--simulator-receipt eego-a4=PATH` takes the separate journey receipt.
+For a physical A4, start with a book in progress, update over Wi-Fi, check
+the same title, progress and cover on Home, then open Read and check the
+saved page. Record `"kind": "physical-ota"`, the six identity and starting
+version fields above and both journey outcomes. An A4 simulator journey
+uses `"kind": "simulator"`. X3 still requires its simulator journey.
+
+Both A4 receipts must name the same starting version. For the first stable
+release use the owner-approved soaked nightly in `X.Y.Z-dev.YYMMDDHHMM`
+form, for example `0.14.2-dev.2612160342`. Verify the soak separately.
+After that, use the exact previous stable version for that target, as on X3.
 
 The dry run reads the inputs, prints the plan and renders the notes. Review
 the notes before adding `--publish`. The publisher stages the checked files in
@@ -605,7 +625,10 @@ fetches and checks.
 `.github/workflows/readnewt.yml` starts that site's rebuild on each published
 stable release and by hand. It checks the live installer manifest version
 and, for a release with named X3 assets, the live X3 stable pointer byte for
-byte against the release manifest. It shares `READNEWT_DEPLOY_HOOK` with the nightly
+byte against the release manifest. With a named A4 manifest it also checks
+the A4 binary is present, compares `updates/1/eego-a4/stable.manifest` byte
+for byte and checks the version in `install/firmware/eego-a4/newt.manifest`.
+Manual runs discover the manifest from the latest release. It shares `READNEWT_DEPLOY_HOOK` with the nightly
 job. This secret can only start that build. If it
 fails, the site keeps offering the previous release: rerun it in Actions, and
 read the site's build log if it fails again. To try the same page locally, see

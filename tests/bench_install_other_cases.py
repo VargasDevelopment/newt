@@ -40,7 +40,7 @@ class InstallOtherCases:
     def other(self, action, *argv, session):
         argv = ['bench_flash.py', action, *map(str, argv), '--session', str(session)]
         with patch.object(tool, 'ROOT', self.root, create=True), \
-                patch.object(tool, 'Device', side_effect=lambda identity: self.device), \
+                patch.object(tool, 'Device', return_value=self.device), \
                 patch.object(sys, 'argv', argv), \
                 contextlib.redirect_stdout(self.output), contextlib.redirect_stderr(self.output):
             return tool.main()

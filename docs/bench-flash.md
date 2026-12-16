@@ -8,7 +8,7 @@ OTA selection records; [UPDATES.md](UPDATES.md#slots)):
 - **One slot holds another firmware** (any valid app without Newt's mark:
   stock, CrossPoint, CrossInk or another): Newt's slot is the other one. On
   the bench X3 that is app1 (`0x780000`); on the main X3 app0 (`0x10000`).
-  When that Newt is the one running, the install rewrites it in place (below).
+  Only X3 can rewrite that Newt in place while it is selected (below).
 - **No slot holds another firmware** (after SD installs, [UPDATES.md](UPDATES.md#card-install)): the slot that boots must hold
   Newt, be what the highest selection record selects, and be confirmed (state
   valid, or undefined). The tool writes only the other slot, so the running
@@ -37,6 +37,28 @@ Restore supplies the previous
 candidate and its reviewed manifest hash to the same command. Keep that
 candidate and the full backup for recovery; the backup is not an automatic
 whole-device restore.
+
+## EEGO A4
+
+Use the unit's owner-approved identity rule and `--target eego-a4` on every
+command. The default target and rule are for X3. Use a fresh session for
+each install. The A4 candidate must contain the clean `a4-wifi-update`
+identity, image, factory table and passing gate evidence. The measured
+flash size in its identity must match the candidate manifest and image.
+
+The tool compares the factory table at `0x8000` and never writes it. It
+can write only the inactive Newt slot at `0x10000` or `0x510000` and one
+4 KiB selection sector in `otadata` (base `0xe000`). It refuses an in-place
+rewrite beside stock. `install-other` and `restore-other` are X3 only.
+
+After reset, keep the unit connected for the full 30 seconds. Type `HOME`
+at the prompt only if you saw this boot reach Home. Under the same lease,
+the tool reconnects to the same unit, reads the selection and compares the
+selected app with the candidate byte for byte. The exact selection must
+be VALID. It resets the unit out of download mode after successful readback.
+See [release qualification](RELEASING.md#steps) for the receipt.
+
+## X3 bench
 
 Agents may flash the bench through this tool and test it through
 `tools/dev-usb.py`, with one lease holder at a time for both: the Lead or a worker
