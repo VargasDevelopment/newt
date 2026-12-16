@@ -44,7 +44,7 @@ INSTALLER_PARTS = ("1/2", "2/2")
 # The Rust families run only in the complete gate.
 QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "bench_flash_layouts_test.py --negative-controls", "bench_handshake_test.py", "x3_slots_test.py", "installer_test.py --cases-only",
          *(f"installer_test.py --controls-only --part={part}" for part in INSTALLER_PARTS),
-         "wordmark_stop_test.py", "clean_export_test.py", "history_fixtures_test.py", "repo_files_test.py", "crt_bundle_test.py", "update_publish_test.py", "update_targets_test.py", "release_publish_test.py --negative-controls", "nightly_test.py --negative-controls", "catalog_test.py --negative-controls", "ota_rollout_journey_test.py --negative-controls", "release_tag_test.py", "release_prepare_test.py", "nvs_namespaces_test.py", "reader_startup_test.py", "reader_recovery_test.py", "salamander_board_leaves_test.py", "a4_image_test.py", "a4_i2c_test.py --negative-controls", "a4_power_test.py --negative-controls", "a4_sweep_gate_test.py --negative-controls", "wifi_tx_cap_test.py --negative-controls", "a4_display_test.py", "a4_wake_trace_test.py", "a4_touch_journey_test.py --negative-controls", "a4_confirm_row_test.py --negative-controls", "a4_wifi_keyboard_test.py --negative-controls",
+         "wordmark_stop_test.py", "clean_export_test.py", "history_fixtures_test.py", "repo_files_test.py", "crt_bundle_test.py", "update_publish_test.py", "update_targets_test.py", "release_publish_test.py --negative-controls", "nightly_test.py --negative-controls", "catalog_test.py --negative-controls", "ota_rollout_journey_test.py --negative-controls", "release_tag_test.py", "release_prepare_test.py", "nvs_namespaces_test.py", "reader_startup_test.py", "reader_recovery_test.py", "salamander_board_leaves_test.py", "a4_image_test.py", "a4_i2c_test.py --negative-controls", "a4_power_test.py --negative-controls", "a4_battery_test.py --negative-controls", "a4_sweep_gate_test.py --negative-controls", "wifi_tx_cap_test.py --negative-controls", "a4_display_test.py", "a4_wake_trace_test.py", "a4_touch_journey_test.py --negative-controls", "a4_confirm_row_test.py --negative-controls", "a4_wifi_keyboard_test.py --negative-controls",
          *(f"{script} --negative-controls" for script in gate_tier.A4_REPAINT_TESTS),
          "a4_books_paging_test.py --negative-controls", "a4_stats_touch_test.py --negative-controls", "a4_add_books_touch_test.py --negative-controls", "a4_developer_unlock_test.py --negative-controls",
          f"{gate_tier.A4_ACCEPTANCE} --negative-controls", f"{gate_tier.A4_READER_APP} --negative-controls",
@@ -204,6 +204,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("a4_image_test.py")
     test("a4_i2c_test.py", "--negative-controls")
     test("a4_power_test.py", "--negative-controls")
+    test("a4_battery_test.py", "--negative-controls", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_sweep_gate_test.py", "--negative-controls")
     test("wifi_tx_cap_test.py", "--negative-controls")
     test("a4_display_test.py")

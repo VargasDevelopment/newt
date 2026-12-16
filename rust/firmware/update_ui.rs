@@ -74,6 +74,23 @@ impl<'sdk> ModeUi<'sdk> {
         crate::app_runtime::info::read_device_info(&mut self.info, &mut self.hardware,
             &self.bus.board.monotonic_clock()).map(|_| ())
     }
+
+    /// Read the battery once and publish it into this mode's `DeviceInfo` so
+    /// Add Books admission/cutoff checks and the rendered system bar agree.
+    #[cfg(feature = "a4")]
+    pub fn read_battery_percent(&mut self) -> Option<u16> {
+        let Ok(status) = self.hardware.battery_status() else {
+            crate::app_runtime::info::clear_battery_status(&mut self.info);
+            return None;
+        };
+        crate::app_runtime::info::apply_battery_status(&mut self.info, status);
+        self.info.battery_known.then_some(self.info.battery_percent)
+    }
+
+    #[cfg(feature = "a4")]
+    pub fn battery_display(&self) -> (bool, u16) {
+        (self.info.battery_known, self.info.battery_percent)
+    }
     pub fn begin_clock(&mut self) { self.clock.begin_reader(&mut self.bus, Some(read_board_clock)); }
 
     pub fn with_parts<R>(&mut self, work: impl FnOnce(&mut Board<'sdk>, &mut Parts<'_, 'sdk>) -> R) -> R {

@@ -25,13 +25,13 @@ pub struct BatteryStatus {
 }
 
 #[repr(C)]
-struct RawBattery {
-    percentage: u16,
-    millivolts: u16,
-    percentage_known: u8,
-    millivolts_known: u8,
-    charging_known: u8,
-    charging: u8,
+pub(crate) struct RawBattery {
+    pub(crate) percentage: u16,
+    pub(crate) millivolts: u16,
+    pub(crate) percentage_known: u8,
+    pub(crate) millivolts_known: u8,
+    pub(crate) charging_known: u8,
+    pub(crate) charging: u8,
 }
 
 #[repr(C)]

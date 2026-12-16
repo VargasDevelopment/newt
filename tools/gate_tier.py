@@ -83,6 +83,7 @@ TEXT = frozenset(('.py', '.h', '.hpp', '.inc', '.cpp', '.c', '.json', '.txt', '.
 A4_REPAINT_TESTS = ('a4_touch_dead_period_test.py', 'a4_touch_preserved_target_test.py')
 A4_ACCEPTANCE = 'a4_touch_only_acceptance_test.py'
 A4_READER_APP = 'a4_touch_only_reader_app_test.py'
+A4_BATTERY = 'a4_battery_test.py'
 A4_CONTROL_INPUTS = {
     'rust/landing.py': (*A4_REPAINT_TESTS, A4_ACCEPTANCE, A4_READER_APP),
     'rust/salamander/input/touch_dispatch.rs': A4_REPAINT_TESTS,
@@ -92,6 +93,11 @@ A4_CONTROL_INPUTS = {
     'rust/device-ui/src/home_clock.rs': (A4_ACCEPTANCE,),
     'rust/reader-ui': (A4_READER_APP,),
     'rust/tiny-app': (A4_READER_APP,),
+    'rust/core/src/a4_battery.rs': (A4_BATTERY,),
+    'rust/salamander/board/a4_battery.rs': (A4_BATTERY,),
+    'rust/salamander/board/native/hardware.cpp': (A4_BATTERY,),
+    'rust/salamander/board/native/hardware.h': (A4_BATTERY,),
+    'rust/firmware/app_runtime/add_books_entry.rs': (A4_BATTERY,),
 }
 # FULL_POSITIVE_SOURCES selects only moved positives. Test inputs and the A4
 # triggers also select controls. Deleted inputs follow the same ownership rules.

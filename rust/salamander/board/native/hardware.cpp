@@ -12,6 +12,8 @@
 #include <freertos/task.h>
 
 #if FREEINK_DEVICE_EEGO_A4
+#include <esp_attr.h>
+#include <esp_system.h>
 #include "../../input/native/a4_input_compile_contract.h"
 #else
 static_assert(FREEINK_DEVICE_X3 && !FREEINK_DEVICE_X4);
@@ -30,16 +32,22 @@ namespace {
 // The one boot-lifetime SDK instance replaces main.cpp's owner in Y only.
 // Its SDK-owned Wire initialization/state is not copied or wrapped here.
 #if FREEINK_DEVICE_EEGO_A4
-// FreeInk BatteryMonitor.cpp's Li-ion notch boundaries for its ADC backend.
-uint16_t battery_percent(uint16_t millivolts) {
-    constexpr uint16_t Boundaries[] = {3565, 3710, 3755, 3780, 3805,
-                                       3845, 3895, 3950, 4020, 4130};
-    uint16_t percent = 0;
-    for (const auto boundary : Boundaries) {
-        if (millivolts < boundary) break;
-        percent += 10;
-    }
-    return percent;
+static_assert(BoardConfig::EEGO_A4.batteryChargeStatusActiveHigh);
+RTC_NOINIT_ATTR uint32_t a4BatteryWords[NB_A4_BATTERY_RTC_WORDS];
+static_assert(sizeof(a4BatteryWords) == 16);
+bool a4BatteryBootChecked = false;
+
+bool a4_reset_preserves_battery() {
+    const auto reason = esp_reset_reason();
+    return reason == ESP_RST_SW || reason == ESP_RST_DEEPSLEEP;
+}
+
+uint16_t a4_sample_millivolts() {
+    constexpr auto& profile = BoardConfig::EEGO_A4;
+    const float scaled = float(analogReadMilliVolts(profile.batteryAdc)) * profile.batteryDividerMultiplier;
+    if (scaled <= 0.0f) return 0;
+    if (scaled >= 65535.0f) return 65535;
+    return uint16_t(scaled + 0.5f);
 }
 #else
 BatteryMonitor battery;
@@ -51,16 +59,22 @@ int32_t nb_hw_read_battery(struct nb_hw_battery *out) {
 #if FREEINK_DEVICE_EEGO_A4
     constexpr auto& profile = BoardConfig::EEGO_A4;
     pinMode(profile.batteryChargeStatus, INPUT);
-    const auto mv = uint16_t(analogReadMilliVolts(profile.batteryAdc) * profile.batteryDividerMultiplier);
-    *out = {battery_percent(mv), mv, uint8_t(mv != 0), uint8_t(mv != 0), 1,
-            uint8_t(digitalRead(profile.batteryChargeStatus) == HIGH)};
+    uint16_t samples[NB_A4_BATTERY_SAMPLES];
+    uint8_t charging_high = 0;
+    for (auto& sample : samples) {
+        sample = a4_sample_millivolts();
+        charging_high += uint8_t(digitalRead(profile.batteryChargeStatus) == HIGH);
+    }
+    const bool discard_retained = !a4BatteryBootChecked && !a4_reset_preserves_battery();
+    a4BatteryBootChecked = true;
+    return nb_a4_battery_stabilize(samples, charging_high, uint8_t(discard_retained), a4BatteryWords, out);
 #else
     const auto status = battery.readStatus();
     *out = {status.percentage, status.millivolts,
             uint8_t(status.percentageKnown), uint8_t(status.millivoltsKnown),
             uint8_t(status.chargingKnown), uint8_t(status.charging)};
-#endif
     return NB_HW_OK;
+#endif
 }
 
 int32_t nb_hw_free_heap(uint32_t *out) {
