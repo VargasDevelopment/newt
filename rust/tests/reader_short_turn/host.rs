@@ -136,7 +136,7 @@ fn scenario(bytes: Vec<u8>, finished: bool) {
             let mut step = step; let mut compositions = 0;
             let exit = reader_book::run::drive(io, &mut card, &request, &mut reader, &mut owner, ui,
                 &mut source, &mut resources, &mut prefs, &mut mounted, &hash, &mut statistics,
-                &mut accepted, &mut recovery, book, saved, digest, &callbacks, None, if initialize { Some(&indexed) } else { None },
+                &mut accepted, &mut recovery, &callbacks, None, if initialize { Some(&indexed) } else { None },
                 paint_first, false, None, false, None, &mut false, None,
                 |turn, _, _| {
                     if let Some(composed) = turn.composed { assert!(composed.is_ok()); compositions += 1; }

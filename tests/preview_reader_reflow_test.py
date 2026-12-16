@@ -430,10 +430,10 @@ NO_REFLOW_NWBR = (
     '                                Some((_, settings)) => (settings, true),\n'
     '                                None => (resources.settings, false),\n'
     '                            };\n'
-    '                            checkpoint.destination(io, card, resources.pages, &opened_digest,\n'
+    '                            checkpoint.destination(io, card, resources.pages, opened_digest,\n'
     '                                destination_settings, true, anchor, revision.source_verified(), request);',
     '                            if commit_reading {\n'
-    '                                checkpoint.destination(io, card, resources.pages, &opened_digest,\n'
+    '                                checkpoint.destination(io, card, resources.pages, opened_digest,\n'
     '                                    resources.settings, true, false, revision.source_verified(), request);\n'
     '                            }',
 )

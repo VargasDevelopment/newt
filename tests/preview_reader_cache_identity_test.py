@@ -333,9 +333,8 @@ V081_READING_FRAME = '067e346061ef98cae6fb356f8bd0808ab2e26333f274af245776a68227
 V081_CHARACTER = 1075
 LOSE_POSITION = (
     'reader_book_run.rs',
-    'book_identity, saved, policy,\n            opened_at, &mut ports)',
-    'book_identity, Progress { locator: newt_core::progress::Locator { character: 0, ..saved.locator }, ..saved }, policy,\n'
-    '            opened_at, &mut ports)',
+    'request.saved, policy,',
+    'Progress { locator: newt_core::progress::Locator { character: 0, ..request.saved.locator }, ..request.saved }, policy,',
 )
 
 

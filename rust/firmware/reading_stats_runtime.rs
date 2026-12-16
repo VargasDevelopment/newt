@@ -174,7 +174,7 @@ impl ReadingStatsRuntime {
     pub(super) fn mark<B: NamespaceBackend>(
         &mut self,
         store: &mut B,
-        book: Option<&StatsBook>,
+        book: Option<&mut StatsBook>,
         marks: &mut ReadingStatsMarks,
         ui: &mut ReaderUiState,
         now: u32,
@@ -197,11 +197,10 @@ impl ReadingStatsRuntime {
         if !finish {
             marks.end = ReadingEnd::Forgotten;
         }
-        let mut leased = *book;
-        leased.end_reached = marks.end == ReadingEnd::Reached;
+        book.end_reached = marks.end == ReadingEnd::Reached;
         self.lease(
             store,
-            Some(&leased),
+            Some(book),
             marks,
             ui,
             now,
