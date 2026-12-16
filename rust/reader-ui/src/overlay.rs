@@ -179,7 +179,24 @@ pub fn render_reader_overlay(
                     (None, _) => b"Cancel",
                 };
                 let bounds = card.row(i as i32);
-                c.focus(bounds.x, bounds.y, bounds.width, Some(label), row == focus);
+                if newt_core::frame::INPUT_CAPS.touch_first()
+                    && ((row == SettingsRow::Save && ui.preferences_writable) || row == SettingsRow::Cancel)
+                {
+                    let style = if row == focus && c.shows_navigation_focus() {
+                        newt_system_ui::ButtonStyle::Filled
+                    } else {
+                        newt_system_ui::ButtonStyle::Outline
+                    };
+                    let rect = newt_system_ui::Card {
+                        x: bounds.x,
+                        y: bounds.y,
+                        width: bounds.width,
+                        height: ROW_HEIGHT,
+                    };
+                    newt_system_ui::draw_touch_button(&mut c, rect, label, style);
+                } else {
+                    c.focus(bounds.x, bounds.y, bounds.width, Some(label), row == focus);
+                }
                 if row == SettingsRow::Font {
                     // Right-aligned in the row, on a baseline above the focus underline.
                     sample = Some((x + w - 30, bounds.y + 30));

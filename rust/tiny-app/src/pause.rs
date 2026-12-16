@@ -100,8 +100,12 @@ fn render_to(
             let row = ListRow { label: &title[..n], end: RowEnd::Value(on), target: index as u8, rule: index == 0 };
             page.list_row(list, index, row);
         }
-        let save: &[u8] = if writable { b"Save pauses" } else { b"Save unavailable" };
-        let row = ListRow { label: save, end: RowEnd::None, target: model::PROMPT_COUNT as u8, rule: true };
+        let (save, end): (&[u8], _) = if writable {
+            (b"Save pauses", RowEnd::ACTION)
+        } else {
+            (b"Save unavailable", RowEnd::None)
+        };
+        let row = ListRow { label: save, end, target: model::PROMPT_COUNT as u8, rule: true };
         page.list_row(list, model::PROMPT_COUNT, row);
         let note_top = list.note_top(model::PROMPT_COUNT + 1);
         if !writable {

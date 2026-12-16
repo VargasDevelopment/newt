@@ -165,6 +165,18 @@ pub struct SystemPage<'a, Targets = ()> {
     area: Area,
 }
 
+/// Visual emphasis for a touch-first rounded button (`layout::SHELL.touch_actions`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonStyle {
+    /// White interior, 1 px rounded black outline, centered label.
+    Outline,
+    /// Solid black rounded fill, centered white bold label (primary CTA / keyboard focus).
+    Filled,
+}
+
+/// Standard height for a full-width touch button (`confirm_row` and standalone CTAs).
+pub const TOUCH_BUTTON_HEIGHT: i32 = 52;
+
 impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
     pub fn canvas(&mut self) -> &mut UiCanvas<'a> {
         &mut self.canvas
@@ -182,6 +194,24 @@ impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
         draw_pager(&mut self.canvas, self.area.clip, band, previous, next, &mut self.targets);
     }
 
+    /// Draw a rounded touch button and record its hit target clipped to the page.
+    /// Zero cost on button-rail devices where `layout::SHELL.touch_actions` is false.
+    #[inline(always)]
+    pub fn touch_button(
+        &mut self,
+        rect: Card,
+        label: &[u8],
+        style: ButtonStyle,
+        action: Action,
+        index: Option<u8>,
+    ) {
+        if layout::SHELL.touch_actions {
+            draw_touch_button_in(
+                &mut self.canvas, &layout::SHELL, self.area.clip, rect, label, style, action, index, &mut self.targets,
+            );
+        }
+    }
+
     /// A page whose Confirm is its own action, not a row's, calls this with
     /// that label and where the row sits. A footer pill shows the label where
     /// there is one, so this draws only where the page shows the actions;
@@ -190,27 +220,57 @@ impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
     #[inline(always)]
     pub fn confirm_row(&mut self, label: &[u8], top: impl FnOnce() -> i32) {
         if layout::SHELL.touch_actions {
-            draw_confirm_row(&mut self.canvas, &layout::SHELL, self.area, top(), label, &mut self.targets);
+            let rect = Card { x: self.area.left, y: top(), width: self.area.width, height: TOUCH_BUTTON_HEIGHT };
+            let style = if self.canvas.shows_navigation_focus() { ButtonStyle::Filled } else { ButtonStyle::Outline };
+            self.touch_button(rect, label, style, Action::Activate, None);
         }
     }
 }
 
-/// Height below a page's text for its `confirm_row`: a 16 px gap, the
-/// 36 px row and the few pixels a paragraph's last line may end past its limit.
-/// Zero where a footer shows Confirm, so those pages keep their whole height.
-pub const CONFIRM_ROW_SPACE: i32 = if layout::SHELL.touch_actions { 56 } else { 0 };
+/// Height below a page's text for its `confirm_row`: a 16 px gap, the 52 px
+/// rounded touch button, and 4 px for the few pixels a paragraph's last line
+/// may end past its limit. Zero where a footer shows Confirm, so those pages
+/// keep their whole height.
+pub const CONFIRM_ROW_SPACE: i32 = if layout::SHELL.touch_actions { TOUCH_BUTTON_HEIGHT + 16 + 4 } else { 0 };
 
-/// A tap anywhere on the row is the page's Confirm; it selects nothing.
-fn draw_confirm_row(
-    canvas: &mut UiCanvas<'_>, layout: &layout::ShellLayout, area: Area, top: i32, label: &[u8],
-    targets: &mut impl HitTargetSink,
+/// Draw a touch-first rounded button (`r = 4`, built on `UiCanvas::panel`)
+/// without recording a hit target. Callers that own a `SystemPage` should
+/// prefer `SystemPage::touch_button`.
+#[inline(never)]
+pub fn draw_touch_button(canvas: &mut UiCanvas<'_>, rect: Card, label: &[u8], style: ButtonStyle) {
+    if rect.width < 8 || rect.height < 8 {
+        return;
+    }
+    let filled = style == ButtonStyle::Filled;
+    if filled {
+        // Exact r = 4 rounded silhouette matching `UiCanvas::panel`.
+        canvas.rect(rect.x, rect.y, rect.width, rect.height, false);
+        canvas.rect(rect.x + 4, rect.y, rect.width - 8, rect.height, true);
+        canvas.rect(rect.x + 2, rect.y + 1, rect.width - 4, rect.height - 2, true);
+        canvas.rect(rect.x + 1, rect.y + 2, rect.width - 2, rect.height - 4, true);
+        canvas.rect(rect.x, rect.y + 4, rect.width, rect.height - 8, true);
+    } else {
+        canvas.panel(rect.x, rect.y, rect.width, rect.height);
+    }
+    let pixels = if rect.height < 46 { 21 } else { 24 };
+    let pad = 12;
+    let max_w = (rect.width - pad * 2).max(0);
+    let text_w = newt_ui_canvas::text_width(Some(label), pixels, filled).min(max_w);
+    let text_x = rect.x + (rect.width - text_w) / 2;
+    let text_y = rect.y + (rect.height - pixels as i32) / 2 - 2;
+    canvas.text(text_x, text_y, Some(label), pixels, filled, max_w, !filled);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_touch_button_in(
+    canvas: &mut UiCanvas<'_>, layout: &layout::ShellLayout, clip: Card, rect: Card, label: &[u8],
+    style: ButtonStyle, action: Action, index: Option<u8>, targets: &mut impl HitTargetSink,
 ) {
     if !layout.touch_actions {
         return;
     }
-    let row = row_rect(area.left, top, 0, area.width);
-    draw_row(canvas, row, Some(label), true);
-    targets.record(area.clip, row, Action::Activate, None);
+    draw_touch_button(canvas, rect, label, style);
+    targets.record(clip, rect, action, index);
 }
 
 fn draw_selectable_row(

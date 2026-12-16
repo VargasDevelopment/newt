@@ -164,10 +164,23 @@ pub fn select_update_row<P, S>(view: &mut UpdateView<'_, P, S>, index: u8) -> bo
     true
 }
 
-/// The password keyboard's layout, if it is showing. Its touch targets depend
-/// on this alone, so a repaint that keeps it keeps every key in place.
-pub fn keyboard_layout<P, S>(view: &UpdateView<'_, P, S>) -> Option<(bool, bool)> {
-    (view.page == UpdatePage::Password).then_some((view.symbols, view.shifted))
+/// Pages whose in-place repaints keep the same interactive target meanings.
+/// A press that stays on the same key preserves queued/in-flight touches;
+/// changing the key retires them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdatePageKey {
+    List,
+    Networks,
+    Password { symbols: bool, shifted: bool },
+}
+
+pub fn page_key<P, S>(view: &UpdateView<'_, P, S>) -> Option<UpdatePageKey> {
+    match view.page {
+        UpdatePage::List => Some(UpdatePageKey::List),
+        UpdatePage::Networks if view.scan != WifiScan::Scanning => Some(UpdatePageKey::Networks),
+        UpdatePage::Password => Some(UpdatePageKey::Password { symbols: view.symbols, shifted: view.shifted }),
+        _ => None,
+    }
 }
 
 pub fn dispatch_update<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action,

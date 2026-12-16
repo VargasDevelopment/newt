@@ -85,36 +85,43 @@ impl<Targets: HitTargetSink> SystemPage<'_, Targets> {
         let top = list.row_top(index);
         let shows_focus = self.canvas.shows_navigation_focus();
         let black = shows_focus && list.focus == Some(index);
-        let after_black = shows_focus && index > 0 && list.focus == Some(index - 1);
-        let c = &mut self.canvas;
-        if black {
-            c.rect(left, top, width, list.pitch, true);
-        } else if row.rule && !after_black {
-            c.rect(left, top, width, 1, true);
-        }
-        let baseline = top + list.pitch / 2 + 8;
-        let mut text_right = left + width - LIST_TEXT_INSET;
-        let value = match row.end {
-            RowEnd::Value(value) => Some((value, LIST_PIXELS)),
-            RowEnd::Quiet(value) => Some((value, QUIET_PIXELS)),
-            RowEnd::Opens if layout::SHELL.touch_actions => {
-                let (x, y) = (left + width - CHEVRON_INSET, top + list.pitch / 2);
-                c.line(x - CHEVRON_WIDTH, y - CHEVRON_HALF, x, y, 2, !black);
-                c.line(x, y, x - CHEVRON_WIDTH, y + CHEVRON_HALF, 2, !black);
-                text_right = x - CHEVRON_WIDTH - LIST_TEXT_INSET;
-                None
+        if layout::SHELL.touch_actions && matches!(row.end, RowEnd::Action) {
+            let inset_y = if list.pitch >= 52 { 4 } else { 2 };
+            let button = Card { x: left, y: top + inset_y, width, height: list.pitch - inset_y * 2 };
+            let style = if black { crate::ButtonStyle::Filled } else { crate::ButtonStyle::Outline };
+            crate::draw_touch_button(&mut self.canvas, button, row.label, style);
+        } else {
+            let after_black = shows_focus && index > 0 && list.focus == Some(index - 1);
+            let c = &mut self.canvas;
+            if black {
+                c.rect(left, top, width, list.pitch, true);
+            } else if row.rule && !after_black {
+                c.rect(left, top, width, 1, true);
             }
-            RowEnd::Opens | RowEnd::None => None,
-        };
-        if let Some((value, pixels)) = value {
-            let value_width = newt_ui_canvas::text_width(Some(value), pixels, false)
-                .min(text_right - left - LIST_TEXT_INSET);
-            let x = text_right - value_width;
-            c.text(x, baseline - pixels as i32, Some(value), pixels, false, value_width, !black);
-            text_right = x - LIST_TEXT_INSET;
+            let baseline = top + list.pitch / 2 + 8;
+            let mut text_right = left + width - LIST_TEXT_INSET;
+            let value = match row.end {
+                RowEnd::Value(value) => Some((value, LIST_PIXELS)),
+                RowEnd::Quiet(value) => Some((value, QUIET_PIXELS)),
+                RowEnd::Opens if layout::SHELL.touch_actions => {
+                    let (x, y) = (left + width - CHEVRON_INSET, top + list.pitch / 2);
+                    c.line(x - CHEVRON_WIDTH, y - CHEVRON_HALF, x, y, 2, !black);
+                    c.line(x, y, x - CHEVRON_WIDTH, y + CHEVRON_HALF, 2, !black);
+                    text_right = x - CHEVRON_WIDTH - LIST_TEXT_INSET;
+                    None
+                }
+                RowEnd::Opens | RowEnd::Action | RowEnd::None => None,
+            };
+            if let Some((value, pixels)) = value {
+                let value_width = newt_ui_canvas::text_width(Some(value), pixels, false)
+                    .min(text_right - left - LIST_TEXT_INSET);
+                let x = text_right - value_width;
+                c.text(x, baseline - pixels as i32, Some(value), pixels, false, value_width, !black);
+                text_right = x - LIST_TEXT_INSET;
+            }
+            let x = left + LIST_TEXT_INSET;
+            c.text(x, baseline - LIST_PIXELS as i32, Some(row.label), LIST_PIXELS, black, text_right - x, !black);
         }
-        let x = left + LIST_TEXT_INSET;
-        c.text(x, baseline - LIST_PIXELS as i32, Some(row.label), LIST_PIXELS, black, text_right - x, !black);
         let rect = Card { x: clip.x, y: top, width: clip.width, height: list.pitch };
         self.targets.record(clip, rect, Action::Activate, Some(row.target));
     }
@@ -146,6 +153,15 @@ pub enum RowEnd<'a> {
     Quiet(&'a [u8]),
     /// The row opens a page or an action: a chevron on touch, nothing beside buttons.
     Opens,
+    /// A standalone action row in a list: a rounded touch button on touch-first
+    /// devices, plain list row beside physical buttons.
+    Action,
+}
+
+impl RowEnd<'_> {
+    /// Resolves to `RowEnd::Action` on touch-first devices and `RowEnd::None` on
+    /// button-rail devices so button-only firmware pays zero code-size cost.
+    pub const ACTION: Self = if layout::SHELL.touch_actions { Self::Action } else { Self::None };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

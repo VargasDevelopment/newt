@@ -18,7 +18,7 @@ impl Installer {
     pub fn install(&mut self, ui: &mut ModeUi<'_>, view: &mut UpdateView<'_>, logical: &mut Frame,
         events: &mut Events<'_, '_>, radio_on: bool,
     ) -> Result<InstallIssue, Error> {
-        ui.paint(view, Some(logical), radio_on, events.control)?;
+        ui.paint_retiring(view, Some(logical), radio_on, events.control)?;
         let index = update::focused_offer(view).ok_or(Error::Mode)?;
         let consent = update::update_consent(view, index).ok_or(Error::Mode)?;
         view.issue = InstallIssue::Unreadable;
@@ -42,7 +42,7 @@ impl Installer {
                             if view.checking || percent / 20 != view.percent / 20 {
                                 view.checking = false; view.percent = percent;
                                 if shown.paint_installing(board, view.checking, view.percent,
-                                    &mut view.password_on_panel, logical, radio_on).is_err() { crate::app_power::stop(); }
+                                    &mut view.password_on_panel, logical, radio_on, events.control).is_err() { crate::app_power::stop(); }
                             }
                             // Installing is explicitly nonprivate; its offer
                             // stays borrowed by Core throughout this callback.
@@ -57,7 +57,7 @@ impl Installer {
             }));
         }
         view.page = UpdatePage::Result; view.checking = false;
-        ui.paint(view, Some(logical), radio_on, events.control)?;
+        ui.paint_retiring(view, Some(logical), radio_on, events.control)?;
         if view.issue == InstallIssue::None {
             ui.bus.board.with_optional_sd_io(|_, io| { let _ = crate::update_download::official_return::Store::new(io).remove(); });
         }

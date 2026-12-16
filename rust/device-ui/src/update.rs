@@ -10,8 +10,8 @@ mod dispatch;
 mod keyboard;
 mod paint;
 mod status;
-pub use dispatch::{add_wifi_network, check_after_save, check_focused, dispatch_update,
-    focused_offer, keyboard_layout, open_networks, select_update_row, update_choice, update_consent};
+pub use dispatch::{UpdatePageKey, add_wifi_network, check_after_save, check_focused, dispatch_update,
+    focused_offer, open_networks, page_key, select_update_row, update_choice, update_consent};
 pub use paint::{render_update, render_update_to, update_buttons, update_contract};
 pub use status::{OnlineStatus, render_installing, render_online};
 #[cfg(feature = "dev-usb")]
