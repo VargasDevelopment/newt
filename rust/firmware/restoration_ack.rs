@@ -3,6 +3,8 @@
 use newt_core::{durable::{Backend, BlobRead, StorageOpen, commit_bytes}, progress::{BYTES, Progress},
     reading_stats_once::Sha256};
 
+// Keep the identity buffer off ordinary statistics checkpoints.
+#[inline(never)]
 pub(crate) fn key(digest: &[u8; 32], progress: &Progress, sha256: Sha256<'_>) -> Option<[u8; 32]> {
     let mut identity = [0; 32 + BYTES];
     identity[..32].copy_from_slice(digest);

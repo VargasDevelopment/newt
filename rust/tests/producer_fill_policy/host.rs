@@ -638,7 +638,7 @@ where
             reader_book::run::drive(
                 io, &mut card, &request, &mut reader, &mut owner, &mut ui, &mut source,
                 &mut resources, &mut prefs, &mut mounted, &sha256, &mut statistics,
-                &mut accepted, &mut recovery, book, saved, digest, &blocked_cb,
+                &mut accepted, &mut recovery, &blocked_cb,
                 Some(&mut ledger), Some(&indexed), false,
                 false, Some(VisitParts { view: &mut visit_view, flags: &mut visit_flags }),
                 false, None, &mut index_trim_owed, None, |_, _, _| None, &mut noop_pause,
@@ -662,7 +662,7 @@ where
                     let exit = reader_book::run::drive(
                         io, &mut card, &request, &mut reader, &mut owner, &mut ui, &mut source,
                         &mut resources, &mut prefs, &mut mounted, &sha256, &mut statistics,
-                        &mut accepted, &mut recovery, book, saved, digest, callbacks,
+                        &mut accepted, &mut recovery, callbacks,
                         Some(&mut ledger), None, false, false,
                         Some(VisitParts { view: &mut visit_view, flags: &mut visit_flags }),
                         false, None, trim_owed, None, |_, _, _| step.take(), &mut pause,

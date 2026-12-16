@@ -82,15 +82,12 @@ pub struct BookRequest<'a> {
     pub zone: TimeZone,
 }
 
-/// Only the actual clock choice and cancellation are observed by statistics;
-/// exit/checkpoint work does not require a fabricated DeviceInfo or paint.
+/// Checkpoints share cancellation and action tracing across both requests.
 pub(crate) trait StatsRequest {
-    fn zone(&self) -> TimeZone;
     fn cancelled(&self) -> bool;
     fn action_boundary(&self, stage: u8);
 }
 impl StatsRequest for BookRequest<'_> {
-    fn zone(&self) -> TimeZone { self.zone }
     fn cancelled(&self) -> bool { self.cancel.cancelled() }
     fn action_boundary(&self, stage: u8) { self.cancel.action_boundary(stage); }
 }
@@ -105,7 +102,6 @@ pub(crate) struct ExitRequest<'a> {
     pub(crate) cancel: &'a dyn Authority,
 }
 impl StatsRequest for ExitRequest<'_> {
-    fn zone(&self) -> TimeZone { self.zone }
     fn cancelled(&self) -> bool { self.cancel.cancelled() }
     fn action_boundary(&self, stage: u8) { self.cancel.action_boundary(stage); }
 }
@@ -288,40 +284,13 @@ enum StatsOperation<'a> {
 }
 
 impl<N: nvs::Native> MountedCheckpoint<'_, N> {
-    fn restore_open<'io, P: CardPort>(
+    fn finish_restore_open(
         &mut self,
-        io: &'io UiIo,
-        card: &mut P,
-        resources: &mut Resources<'_, '_, '_, '_, '_, P::Port<'io>>,
-        reader: &PhasedReader<'_, '_>,
+        resources: &mut Resources<'_, '_, '_, '_, '_, impl Native>,
         owner: &mut ExternalOwner,
-        ui: &mut ReaderUiState,
-        digest: &Digest,
-        source_verified: bool,
         request: &BookRequest<'_>,
-        stats_sha256: Sha256<'_>,
-        runtime: &mut ReadingStatsRuntime,
-        opened_at: u32,
         accepted_save: bool,
-    ) -> bool
-    where
-        P::Port<'io>: Directory,
-    {
-        self.stats(
-            io,
-            card,
-            resources,
-            reader,
-            owner,
-            ui,
-            digest,
-            source_verified,
-            request,
-            stats_sha256,
-            runtime,
-            opened_at,
-            StatsOperation::RestoreOpen(&request.saved),
-        );
+    ) -> bool {
         // publishReaderOpen anchors once, even if the first checkpoint cannot
         // yet be acknowledged. The RTC read itself touches no State storage.
         if owner.tracker.stats_marks().day.state == DayMarkState::Empty {
@@ -338,7 +307,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         }
         if owner.saved_place_fallback.is_some() {
             resources.recovery = None;
-            self.checkpoint.keep_loaded_place(digest);
+            self.checkpoint.keep_loaded_place(&request.digest);
             return false;
         }
         if !accepted_save && self.checkpoint.notice().is_none() {
@@ -360,7 +329,8 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         ui: &mut ReaderUiState,
         digest: &Digest,
         source_verified: bool,
-        request: &impl StatsRequest,
+        zone: TimeZone,
+        cancel: &dyn Authority,
         sha256: Sha256<'_>,
         runtime: &mut ReadingStatsRuntime,
         now: u32,
@@ -370,14 +340,14 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         P::Port<'io>: Directory,
     {
         let exiting = matches!(operation, StatsOperation::ExitLease | StatsOperation::ExitFold);
-        let book =
+        let mut book =
             panel_statistics::stats_book(self.checkpoint, digest, source_verified, owner, reader);
         let can_defer_fold = exiting && book.is_some() && runtime.condition == StatsCondition::Seeded;
-        if exiting && request.cancelled() {
+        if exiting && cancel.cancelled() {
             runtime.fold_owed |= can_defer_fold;
             return false;
         }
-        let ready = owner.state.opened() && !request.cancelled();
+        let ready = owner.state.opened() && !cancel.cancelled();
         let mut access = resources.pages.0.access();
         let mut medium = MountedStateMedium::new(io, Some(&mut access));
         let mut native = card.port(io);
@@ -386,10 +356,10 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         let mut clock = || {
             let mut utc = 0;
             let clock =
-                read_panel_stats_session_clock(resources.panel, request.zone(), Some(&mut utc));
+                read_panel_stats_session_clock(resources.panel, zone, Some(&mut utc));
             (clock, utc)
         };
-        let mut cancelled = || request.cancelled();
+        let mut cancelled = || cancel.cancelled();
         let complete = match operation {
             StatsOperation::RestoreOpen(saved) => {
                 if ui.notice == ReaderUiNotice::SavedPlaceApproximate
@@ -423,7 +393,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 owner.tracker.stats_marks_mut(),
                 ui,
                 now,
-                request.zone(),
+                zone,
                 clock,
                 if exiting || matches!(operation, StatsOperation::Lease { idle: true }) { Some(&mut cancelled) } else { None },
                 sha256,
@@ -434,7 +404,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 owner.tracker.stats_marks_mut(),
                 ui,
                 now,
-                request.zone(),
+                zone,
                 clock,
                 Some(&mut cancelled),
                 sha256,
@@ -445,7 +415,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 owner.tracker.stats_marks_mut(),
                 ui,
                 now,
-                request.zone(),
+                zone,
                 ready,
                 self.checkpoint.page_unconfirmed(),
                 clock,
@@ -455,11 +425,11 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
             StatsOperation::Mark { opening, mark } => {
                 runtime.mark(
                     &mut store,
-                    book.as_ref(),
+                    book.as_mut(),
                     owner.tracker.stats_marks_mut(),
                     ui,
                     now,
-                    request.zone(),
+                    zone,
                     opening,
                     mark,
                     self.checkpoint.page_unconfirmed(),
@@ -469,7 +439,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
                 true
             }
         };
-        if can_defer_fold && !complete && request.cancelled() { runtime.fold_owed = true; }
+        if can_defer_fold && !complete && cancel.cancelled() { runtime.fold_owed = true; }
         complete
     }
 
@@ -479,7 +449,7 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         card: &mut P,
         resources: &mut Resources<'_, '_, '_, '_, '_, P::Port<'io>>,
         digest: &[u8; 32],
-        candidate: Progress,
+        candidate: &Progress,
         reading: bool,
         accepted_open: bool,
         ready: bool,
@@ -490,11 +460,11 @@ impl<N: nvs::Native> MountedCheckpoint<'_, N> {
         let mut admission = newt_core::durable::Admission {
             quiet: Some(&mut quiet), entered: false, deferred: false,
         };
-        self.save_admitted_core(io, card, resources, digest, candidate, reading,
+        self.save_admitted_core(io, card, resources, digest, *candidate, reading,
             accepted_open, ready, peers, request, Some(&mut admission));
         if admission.deferred { self.checkpoint.refuse(); }
         PendingRecovery::complete_checkpoint(&mut resources.recovery, self.checkpoint,
-            candidate, resources.settings, digest);
+            *candidate, resources.settings, digest);
         !admission.deferred
     }
 

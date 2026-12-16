@@ -108,7 +108,7 @@ impl RunLoan<'_, '_, '_> {
             reader_book::run::drive(scope.io, scope.card, request, reader,
                 &mut book.owner, self.ui, source, &mut resources,
                 scope.preferences, &mut mounted, &crate::reader_hash::package_hash,
-                self.statistics, self.accepted, self.recovery, request.identity, request.saved, request.digest,
+                self.statistics, self.accepted, self.recovery,
                 callbacks, ledger, turn.indexed, turn.paint_first, turn.accepted_save,
                 parts, title_deferred, Some(saves), index_trim_owed, Some(legacy_sweep), |between, _, _| {
                     if let Some(Err(status)) = between.composed { paint_failure = Some(status); }

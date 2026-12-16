@@ -32,7 +32,7 @@ TRACE_LEASE = (
     'reader_book_run.rs',
     '                        let admitted = checkpoint.stats(',
     """                        if step == BookStep::Save {
-                            trace_ack("lease", checkpoint.checkpoint, &opened_digest);
+                            trace_ack("lease", checkpoint.checkpoint, opened_digest);
                         }
                         let admitted = checkpoint.stats(""",
 )
@@ -40,9 +40,9 @@ TRACE_SAVE = (
     'reader_book_run.rs',
     '                        if admission.deferred { continue; }',
     """                        if step == BookStep::Save {
-                            trace_ack("saved", checkpoint.checkpoint, &opened_digest);
+                            trace_ack("saved", checkpoint.checkpoint, opened_digest);
                         } else if reflow.is_some() {
-                            trace_ack("reflow", checkpoint.checkpoint, &opened_digest);
+                            trace_ack("reflow", checkpoint.checkpoint, opened_digest);
                         }
                         if admission.deferred { continue; }""",
 )
