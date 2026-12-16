@@ -10,7 +10,7 @@ use newt_core::{
 use newt_native_io::{add_books::{FatCard, disk_retries}, add_books_network as http};
 use newt_phased_reader::{imported_revision::RevisionHasher, phase_storage::{BANK_BYTES, Storage}};
 use newt_device_ui::device_copy;
-use crate::{app_image::Events, reader_hash::MbedHasher, update_ui::ModeUi, wifi_secrets::Wipe};
+use crate::{app_image::Events, reader_hash::MbedHasher, update_ui::{ModeUi, TouchContinuity}, wifi_secrets::Wipe};
 mod screens;
 use http::{Network, Received, Request};
 use screens::Screen;
@@ -479,8 +479,8 @@ impl Panel<'_, '_, '_, '_> {
         None
     }
 
-    fn show(&mut self, screen: &Screen<'_>, radio_on: bool) {
-        let _ = self.ui.paint_page(self.frame, radio_on, self.events.control, screen);
+    fn show(&mut self, screen: &Screen<'_>, radio_on: bool, continuity: TouchContinuity) {
+        let _ = self.ui.paint_page(self.frame, radio_on, self.events.control, continuity, false, screen);
     }
 
     fn show_join(&mut self, added: usize) {
@@ -488,12 +488,15 @@ impl Panel<'_, '_, '_, '_> {
         self.confirming = false;
         // Not `show`: `Screen::Join` borrows `self.join`, and a copy would leave
         // the password on the stack.
-        let _ = self.ui.paint_page(self.frame, true, self.events.control, &Screen::Join { join: &self.join, added });
+        let _ = self.ui.paint_page(self.frame, true, self.events.control, TouchContinuity::Retire, false,
+            &Screen::Join { join: &self.join, added });
     }
 
     fn show_receiving(&mut self, attempt: &Attempt, position: usize, total: usize, added: usize) {
         let state = if self.confirming { screens::Receiving::ConfirmStop } else { screens::Receiving::Book };
-        self.show(&Screen::Receiving { attempt, position, total, added, state }, true);
+        // Every call transitions between Join, Receiving::Book, and Receiving::ConfirmStop,
+        // where Back changes meaning; retire stale contacts across each transition.
+        self.show(&Screen::Receiving { attempt, position, total, added, state }, true, TouchContinuity::Retire);
     }
 
     /// Answer input while the book can still stop, repainting Receiving when
@@ -565,7 +568,7 @@ impl Panel<'_, '_, '_, '_> {
             }
             CommitStep::ReadBack => {
                 self.exit = self.idle() || self.reader_leaves(false);
-                if self.exit { self.show(&Screen::Finishing(attempt), true); }
+                if self.exit { self.show(&Screen::Finishing(attempt), true, TouchContinuity::Retire); }
             }
         }
         true
@@ -675,7 +678,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
         Wipe.wipe(&mut panel.join.qr);
         panel.frame.fill(0);
         if !panel.home_requested() {
-            panel.show(&Screen::Results { attempts: &session.attempts[..session.count], idle }, false);
+            panel.show(&Screen::Results { attempts: &session.attempts[..session.count], idle }, false, TouchContinuity::Retire);
             wait_for_books(&mut panel, idle);
         }
         panel.home_requested()
@@ -689,7 +692,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
             (false, true) => Screen::Unstarted(AddBooksPage::Charge),
             (false, false) => Screen::Unstarted(AddBooksPage::Paused),
         };
-        let _ = ui.paint_page(frame, false, events.control, &screen);
+        let _ = ui.paint_page(frame, false, events.control, TouchContinuity::Retire, false, &screen);
         crate::app_power::delay_ms(if powered { 5000 } else { 3500 });
         false
     };

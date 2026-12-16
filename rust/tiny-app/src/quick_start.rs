@@ -57,15 +57,15 @@ fn parts<'a>(out: &'a mut [u8], values: &[&[u8]]) -> &'a [u8] {
 }
 fn row_content(row: Row, facts: &Facts) -> (&'static [u8], RowEnd<'static>) {
     match row {
-        Row::Start => (b"Start", RowEnd::None),
-        Row::SkipAll => (b"Skip quick start", RowEnd::None),
+        Row::Start => (b"Start", RowEnd::ACTION),
+        Row::SkipAll => (b"Skip quick start", RowEnd::ACTION),
         Row::Card(orientation) => (orientation.label().as_bytes(), RowEnd::None),
         Row::Zone => (TIME_ZONE.name.as_bytes(), RowEnd::Value(time_zone_label(facts.zone).as_bytes())),
         Row::SetUpWifi => (b"Set up Wi-Fi", RowEnd::Opens),
         Row::ChangeWifi => (b"Change Wi-Fi", RowEnd::Opens),
-        Row::Next => (b"Next", RowEnd::None),
-        Row::Skip => (b"Skip", RowEnd::None),
-        Row::Home => (b"Go to Home", RowEnd::None),
+        Row::Next => (b"Next", RowEnd::ACTION),
+        Row::Skip => (b"Skip", RowEnd::ACTION),
+        Row::Home => (b"Go to Home", RowEnd::ACTION),
     }
 }
 fn action(row: Row) -> &'static [u8] {
@@ -266,11 +266,12 @@ fn render_step(state: &State, facts: &Facts, bar: &SystemBar, frame: Option<&mut
     let list = PageList::new(top, list_rows.len() as u32, focus.checked_sub(first).map(|i| i as u32));
     for (offset, &item) in list_rows.iter().enumerate() {
         let (label, end) = row_content(item, facts);
+        let after_action = offset > 0 && matches!(row_content(list_rows[offset - 1], facts).1, RowEnd::Action);
         let list_row = ListRow {
             label,
             end,
             target: (first + offset) as u8,
-            rule: state.step != Step::Reading,
+            rule: state.step != Step::Reading && !after_action,
         };
         page.list_row(list, offset as u32, list_row);
     }

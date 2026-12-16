@@ -22,7 +22,7 @@ impl update_mode::Online for Online {
     fn check(&mut self, ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
         sdk: &mut Sdk, events: &mut Events<'_, '_>,
     ) -> Result<(), ImageError> {
-        ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
+        ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
         ui.trace_heap("online-before")?;
         let mut outcome = Outcome { result: OnlineCheck::NoJoin, manifest: UpdateManifest::default(),
             time: NetworkTime { seconds: 0, at_ms: 0 }, frame_kept: false };
@@ -94,7 +94,7 @@ impl update_mode::Online for Online {
             if outcome.result == OnlineCheck::Ready { view.page = UpdatePage::List; view.focus = 0; }
             http.with_frame(|frame| {
                 let frame = frame.ok_or(Error::Mode)?;
-                ui.paint(view, Some(frame), sdk.flash_fenced_for_wifi(), events.control).map_err(ImageError::from)
+                ui.paint_retiring(view, Some(frame), sdk.flash_fenced_for_wifi(), events.control).map_err(ImageError::from)
             })
         })
     }
@@ -110,12 +110,14 @@ struct Page<'a> {
     #[cfg(feature = "dev-usb")] card_failure: &'a mut newt_device_ui::update::CardFailure,
 }
 impl Page<'_> {
-    fn paint(&mut self, board: &mut Board<'_>, parts: &mut Parts<'_, '_>, frame: Option<&mut Frame>) -> Result<(), Error> {
+    fn paint(&mut self, board: &mut Board<'_>, parts: &mut Parts<'_, '_>, frame: Option<&mut Frame>,
+        control: &newt_input_policy::UiControl<'_>,
+    ) -> Result<(), Error> {
         let status = OnlineStatus { online: *self.online, percent: *self.percent, running: self.running,
             #[cfg(feature = "dev-usb")] card_failure: self.card_failure };
         // This page is drawn during the actual addressed callback; the fence
         // is raised by the same join owner until SDK deinit proves off.
-        parts.paint_online(board, &status, self.password_on_panel, frame, true)
+        parts.paint_online(board, &status, self.password_on_panel, frame, true, control)
     }
     fn progress(&mut self, board: &mut Board<'_>, parts: &mut Parts<'_, '_>, http: &mut Https<'_>,
         events: &mut Events<'_, '_>, done: u32, total: u32,
@@ -124,12 +126,12 @@ impl Page<'_> {
         if done == 0 {
             *self.online = OnlineCheck::Downloading; *self.percent = 0;
             if !http.kept() {
-                http.with_frame(|frame| self.paint(board, parts, Some(frame.ok_or(Error::Mode)?)))?;
+                http.with_frame(|frame| self.paint(board, parts, Some(frame.ok_or(Error::Mode)?), events.control))?;
             }
         } else if percent / 20 != *self.percent / 20 {
             *self.percent = percent;
             // Exact frameLent=true: touch only the existing native bar.
-            self.paint(board, parts, None)?;
+            self.paint(board, parts, None, events.control)?;
         }
         http.with_frame(|frame| parts.poll_ready(board, false, frame.as_deref(), events))?;
         Ok(())
@@ -142,7 +144,7 @@ fn fetch(board: &mut Board<'_>, parts: &mut Parts<'_, '_>, page: &mut Page<'_>, 
 ) -> Result<(), ImageError> {
     parts.trace_heap("online-joined")?;
     *page.online = OnlineCheck::Looking;
-    http.with_frame(|frame| page.paint(board, parts, Some(frame.ok_or(Error::Mode)?)))?;
+    http.with_frame(|frame| page.paint(board, parts, Some(frame.ok_or(Error::Mode)?), events.control))?;
     outcome.result = OnlineCheck::Unreachable;
     let Some(mut work) = Fixed::try_new_with(WorkOwner::new) else {
         #[cfg(feature = "a4")]

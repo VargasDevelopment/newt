@@ -137,12 +137,16 @@ impl DisplayReceipt {
     }
 
     /// Portrait-only completion for update mode, which has no book orientation.
-    pub fn completed_portrait(&mut self, board: &mut Board<'_>, gray: bool, overlay: bool, started: u32) {
+    #[inline(always)]
+    pub fn completed_portrait(&mut self, board: &mut Board<'_>, gray: bool, overlay: bool, started: u32,
+        control: &UiControl<'_>,
+    ) {
         #[cfg(feature = "dev-usb")]
         let refresh_ms = board.millis().wrapping_sub(started);
         #[cfg(not(feature = "dev-usb"))]
         let refresh_ms = { let _ = (board, started); 0 };
         self.finish(Orientation::Portrait, gray, overlay, refresh_ms);
+        self.publish_touch(control);
     }
 
     fn finish(&mut self, orientation: Orientation, gray: bool, overlay: bool, refresh_ms: u32) {

@@ -5,7 +5,7 @@
 use core::fmt::Write;
 use crate::{app_image::Events, app_runtime::run_loop::ImageError, update_install::Installer,
     update_native::Sdk, update_radio::{self, Ports, WifiJoinReport},
-    update_runtime::{self, FlashFence, UpdateView}, update_state::State, update_ui::ModeUi,
+    update_runtime::{self, FlashFence, UpdateView}, update_state::State, update_ui::{ModeUi, TouchContinuity},
     wifi_secrets::Wipe};
 use newt_core::{frame::{Frame, INPUT_CAPS, InteractionModality}, update_card::{self, slot_installer::InstallIssue},
     update_manifest::UpdateKind, update_mode_request::UpdateModeRequest,
@@ -39,7 +39,7 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
         report.record as u8, u8::from(report.network), report.key as u8, u8::from(report.opened));
     let first = update_runtime::open_requested_page(view, request);
     let initialized = if first == Some(UpdateIntent::Scan) { scan_networks(ui, view, logical, sdk, events) }
-        else { ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control).map_err(ImageError::from) };
+        else { ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control).map_err(ImageError::from) };
     if initialized.is_err() { leave(ui, view, Some(logical), sdk, events, "Newt"); }
     let mut last_press = ui.bus.board.millis();
     loop {
@@ -67,10 +67,10 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
                 Err(_) => leave(ui, view, Some(logical), sdk, events, "Newt"),
             };
             last_press = ui.bus.board.millis();
-            // A key that keeps the keyboard's layout repaints the same targets,
-            // so taps queued behind it stay live rather than expiring unseen.
-            let keyboard = update::keyboard_layout(view);
-            if keyboard.is_some() { ui.hold_touch(events.control); } else { ui.suspend_touch(events.control); }
+            // An in-place repaint on the same interactive page keeps every target
+            // in place, so taps queued behind it stay live rather than expiring unseen.
+            let page_before = INPUT_CAPS.touch.is_some().then(|| update::page_key(view)).flatten();
+            if page_before.is_some() { ui.hold_touch(events.control); } else { ui.suspend_touch(events.control); }
             let navigable = matches!(view.page, update::UpdatePage::List | update::UpdatePage::Networks | update::UpdatePage::Password);
             // A Back tap can return from a page with no cursor to a list that has one.
             let modality_changed = INPUT_CAPS.touch_first() && source.is_some_and(|source| {
@@ -78,17 +78,19 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
             });
             let mut intent = update::dispatch_update(view, action, side, &Wipe);
             if intent == UpdateIntent::None && modality_changed { intent = UpdateIntent::Repaint; }
-            if keyboard.is_some() && (update::keyboard_layout(view) != keyboard
-                || !matches!(intent, UpdateIntent::None | UpdateIntent::Repaint)) {
-                ui.suspend_touch(events.control);
-            }
+            let same_page = page_before.is_some() && update::page_key(view) == page_before;
             let result = match intent {
                 UpdateIntent::None => {
                     ui.resume_touch(events.control);
                     Ok(())
                 }
                 UpdateIntent::Exit => leave(ui, view, Some(logical), sdk, events, "Newt"),
-                UpdateIntent::Repaint => ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control).map_err(ImageError::from),
+                UpdateIntent::Repaint => {
+                    let continuity = if same_page { TouchContinuity::Preserve } else { TouchContinuity::Retire };
+                    let defer_cleanup = same_page && view.page == update::UpdatePage::Password;
+                    ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control, continuity, defer_cleanup)
+                        .map_err(ImageError::from)
+                }
                 UpdateIntent::Scan => scan_networks(ui, view, logical, sdk, events),
                 UpdateIntent::Network => {
                     let changed = change_network(ui, state, view, logical, sdk, events);
@@ -177,7 +179,7 @@ fn scan_offers(ui: &mut ModeUi<'_>, view: &mut UpdateView<'_>, card_ready: bool)
 fn scan_networks(ui: &mut ModeUi<'_>, view: &mut UpdateView<'_>, logical: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>,
 ) -> Result<(), ImageError> {
-    ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
+    ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
     ui.trace_heap("wifi-before")?;
     let report = update_radio::scan_wifi_networks(view, sdk);
     let _ = writeln!(ui.bus.log, "Newt Wi-Fi scan: error {}, heard {}, listed {}, start-ms {}, scan-ms {}, stop-ms {}, fenced-opens {}, fenced-writes {}",
@@ -185,28 +187,28 @@ fn scan_networks(ui: &mut ModeUi<'_>, view: &mut UpdateView<'_>, logical: &mut F
         report.run.stop_ms, report.run.fenced_opens, report.run.fenced_writes);
     if !report.run.off { leave(ui, view, Some(logical), sdk, events, "Newt"); }
     ui.trace_heap("wifi-stopped")?;
-    ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
+    ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
     Ok(())
 }
 
 fn change_network(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
     sdk: &mut Sdk, events: &Events<'_, '_>,
 ) -> Result<(), ImageError> {
-    ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
+    ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
     let report = state.change(&mut ui.bus.board, view, sdk);
     // Wi-Fi-only boots skip the offer scan. Use the mount after this save attempt.
     if report.record == WifiCommit::NotSaved { view.card_ready = ui.bus.board.sd_mounted(); }
     let _ = writeln!(ui.bus.log, "Newt Wi-Fi network {}: record {}, key-written {}, key {}",
         if view.forgetting { "forget" } else { "save" }, report.record as u8,
         u8::from(report.key_written), report.key as u8);
-    ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
+    ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
     Ok(())
 }
 
 fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>,
 ) -> Result<(), ImageError> {
-    ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
+    ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
     ui.trace_heap("join-before")?;
     let mut network = WifiChoice::default();
     state.restore(&mut ui.bus.board, &mut network, Some(&mut view.password), sdk);
@@ -226,7 +228,7 @@ fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
         report.run.stop_ms, report.run.fenced_opens, report.run.fenced_writes);
     if !report.run.off { leave(ui, view, Some(logical), sdk, events, "Newt"); }
     ui.trace_heap("join-stopped")?;
-    ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
+    ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
     Ok(())
 }
 

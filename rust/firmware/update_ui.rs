@@ -15,6 +15,14 @@ use crate::dev_usb::{Bridge, Diagnostics, PanelRing, Status};
 // A page with more targets than the list holds would publish none at all.
 const _: () = assert!(update::PASSWORD_TARGETS <= input::touch_dispatch::TARGETS, "every Wi-Fi key gets a touch target");
 
+/// Whether a repaint keeps the published touch epoch live across the refresh
+/// (`Preserve`) or retires contacts immediately before painting (`Retire`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchContinuity {
+    Preserve,
+    Retire,
+}
+
 /// A page drawn into whichever target sink the device has: touch devices
 /// collect its targets, others pass `()` and carry none.
 pub trait TargetPage {
@@ -109,41 +117,48 @@ impl<'sdk> ModeUi<'sdk> {
         #[cfg(not(feature = "dev-usb"))]
         let _ = (view, logical, events);
     }
-    /// Paint a full page. On touch devices it publishes the page's targets once
-    /// the refresh completes; contacts from before or during it expire.
+    /// Paint a full page with explicit touch continuity and optional cleanup
+    /// deferral. Completion publishes the resulting touch epoch once the
+    /// refresh finishes.
     pub fn paint_page(&mut self, frame: &mut Frame, radio_on: bool, control: &input::UiControl<'_>,
-        page: &impl TargetPage,
+        continuity: TouchContinuity, defer_cleanup: bool, page: &impl TargetPage,
     ) -> Result<(), Error> {
-        self.displayed.invalidate_touch(control);
-        let painted = self.with_parts(|board, parts| if frame::INPUT_CAPS.touch.is_some() {
-            parts.paint_body_with(board, Some(frame), 0, radio_on, |bar, frame, displayed| {
-                match displayed.touch.get() {
-                    Some(touch) => page.draw(bar, frame, touch.stage(frame::SCREEN)),
-                    None => page.draw(bar, frame, ()),
-                }
-                true
-            })
+        self.with_parts(|board, parts| if frame::INPUT_CAPS.touch.is_some() {
+            parts.paint_body_with(board, Some(frame), 0, radio_on, control, continuity, defer_cleanup,
+                |bar, frame, displayed| {
+                    match displayed.touch.get() {
+                        Some(touch) => page.draw(bar, frame, touch.stage(frame::SCREEN)),
+                        None => page.draw(bar, frame, ()),
+                    }
+                    true
+                })
         } else {
-            parts.paint_body(board, Some(frame), 0, radio_on, &mut |bar, frame| {
-                page.draw(bar, frame, ());
-                true
-            })
-        });
-        self.displayed.publish_touch(control);
-        painted
+            parts.paint_body(board, Some(frame), 0, radio_on, control, continuity, defer_cleanup,
+                &mut |bar, frame| {
+                    page.draw(bar, frame, ());
+                    true
+                })
+        })
     }
 
+    /// Paint an update view with explicit touch continuity and optional cleanup deferral.
     pub fn paint(&mut self, view: &mut UpdateView<'_>, logical: Option<&mut Frame>, radio_on: bool,
+        control: &input::UiControl<'_>, continuity: TouchContinuity, defer_cleanup: bool,
+    ) -> Result<(), Error> {
+        self.with_parts(|board, parts| parts.paint(board, view, logical, radio_on, control, continuity, defer_cleanup))
+    }
+
+    /// Paint an update-view transition or busy state, always retiring stale touch
+    /// contacts and honoring the normal full-refresh cleanup budget.
+    pub fn paint_retiring(&mut self, view: &mut UpdateView<'_>, logical: Option<&mut Frame>, radio_on: bool,
         control: &input::UiControl<'_>,
     ) -> Result<(), Error> {
-        if !self.displayed.touch_held() { self.displayed.invalidate_touch(control); }
-        self.with_parts(|board, parts| parts.paint(board, view, logical, radio_on))?;
-        self.displayed.publish_touch(control);
-        Ok(())
+        self.paint(view, logical, radio_on, control, TouchContinuity::Retire, false)
     }
 
-    /// Keep the published targets through the next paint; contacts on them
-    /// while it refreshes stay live if it draws the same ones.
+    /// Keep the published targets through the next `TouchContinuity::Preserve`
+    /// paint; contacts on them while it refreshes stay live if it draws the
+    /// same ones. A `TouchContinuity::Retire` paint invalidates even a held frame.
     pub fn hold_touch(&mut self, control: &input::UiControl<'_>) {
         self.displayed.hold_touch(control);
     }
@@ -254,14 +269,15 @@ fn read_clock(bus: &mut Bus<'_, '_>, reason: ClockReason, zone: newt_core::time_
 }
 impl Parts<'_, '_> {
     pub fn paint_online(&mut self, board: &mut Board<'_>, status: &update::OnlineStatus<'_>,
-        password_on_panel: &mut bool, logical: Option<&mut Frame>, radio_on: bool,
+        password_on_panel: &mut bool, logical: Option<&mut Frame>, radio_on: bool, control: &input::UiControl<'_>,
     ) -> Result<(), Error> {
-        self.paint_body(board, logical, status.percent, radio_on, &mut |bar, frame| {
-            update::render_online(status, bar, Some(frame));
-            let erase = *password_on_panel;
-            *password_on_panel = false;
-            erase
-        })
+        self.paint_body(board, logical, status.percent, radio_on, control, TouchContinuity::Retire, false,
+            &mut |bar, frame| {
+                update::render_online(status, bar, Some(frame));
+                let erase = *password_on_panel;
+                *password_on_panel = false;
+                erase
+            })
     }
     pub fn trace_heap(&mut self, when: &str) -> Result<(), HardwareError> {
         use core::fmt::Write;
@@ -272,32 +288,37 @@ impl Parts<'_, '_> {
         Ok(())
     }
     pub fn paint_installing(&mut self, board: &mut Board<'_>, checking: bool, percent: u8,
-        password_on_panel: &mut bool, logical: &mut Frame, radio_on: bool,
+        password_on_panel: &mut bool, logical: &mut Frame, radio_on: bool, control: &input::UiControl<'_>,
     ) -> Result<(), Error> {
-        self.paint_body(board, Some(logical), percent, radio_on, &mut |bar, frame| {
-            update::render_installing(checking, percent, bar, Some(frame));
-            let erase = *password_on_panel;
-            *password_on_panel = false;
-            erase
-        })
+        self.paint_body(board, Some(logical), percent, radio_on, control, TouchContinuity::Retire, false,
+            &mut |bar, frame| {
+                update::render_installing(checking, percent, bar, Some(frame));
+                let erase = *password_on_panel;
+                *password_on_panel = false;
+                erase
+            })
     }
-    pub fn paint(&mut self, board: &mut Board<'_>, view: &mut UpdateView<'_>, logical: Option<&mut Frame>, radio_on: bool) -> Result<(), Error> {
+    pub fn paint(&mut self, board: &mut Board<'_>, view: &mut UpdateView<'_>, logical: Option<&mut Frame>,
+        radio_on: bool, control: &input::UiControl<'_>, continuity: TouchContinuity, defer_cleanup: bool,
+    ) -> Result<(), Error> {
         let percent = view.percent;
         if frame::INPUT_CAPS.touch.is_some() {
-            self.paint_body_with(board, logical, percent, radio_on, |bar, frame, displayed| {
-                let scanning = view.page == UpdatePage::Networks && view.scan == update::WifiScan::Scanning;
-                match displayed.touch.get() {
-                    Some(touch) if !scanning =>
-                        update::render_update_to(view, bar, Some(frame), touch.stage(frame::SCREEN)),
-                    _ => update::render_update(view, bar, Some(frame)),
-                }
-                Self::password_repaint(view)
-            })
+            self.paint_body_with(board, logical, percent, radio_on, control, continuity, defer_cleanup,
+                |bar, frame, displayed| {
+                    let scanning = view.page == UpdatePage::Networks && view.scan == update::WifiScan::Scanning;
+                    match displayed.touch.get() {
+                        Some(touch) if !scanning =>
+                            update::render_update_to(view, bar, Some(frame), touch.stage(frame::SCREEN)),
+                        _ => update::render_update(view, bar, Some(frame)),
+                    }
+                    Self::password_repaint(view)
+                })
         } else {
-            self.paint_body(board, logical, percent, radio_on, &mut |bar, frame| {
-                update::render_update(view, bar, Some(frame));
-                Self::password_repaint(view)
-            })
+            self.paint_body(board, logical, percent, radio_on, control, continuity, defer_cleanup,
+                &mut |bar, frame| {
+                    update::render_update(view, bar, Some(frame));
+                    Self::password_repaint(view)
+                })
         }
     }
 
@@ -310,23 +331,30 @@ impl Parts<'_, '_> {
 
     #[inline(never)]
     fn paint_body(&mut self, board: &mut Board<'_>, logical: Option<&mut Frame>, percent: u8, radio_on: bool,
+        control: &input::UiControl<'_>, continuity: TouchContinuity, defer_cleanup: bool,
         draw: &mut dyn FnMut(&newt_system_ui::SystemBar, &mut Frame) -> bool,
     ) -> Result<(), Error> {
-        self.paint_body_with(board, logical, percent, radio_on, |bar, frame, _| draw(bar, frame))
+        self.paint_body_with(board, logical, percent, radio_on, control, continuity, defer_cleanup,
+            |bar, frame, _| draw(bar, frame))
     }
 
     #[inline(always)]
     fn paint_body_with(&mut self, board: &mut Board<'_>, logical: Option<&mut Frame>, percent: u8, radio_on: bool,
+        control: &input::UiControl<'_>, continuity: TouchContinuity, defer_cleanup: bool,
         draw: impl FnOnce(&newt_system_ui::SystemBar, &mut Frame, &mut DisplayReceipt) -> bool,
     ) -> Result<(), Error> {
-        if let Some(touch) = self.displayed.touch.get() && !touch.held() { touch.invalidate(); }
+        match continuity {
+            TouchContinuity::Preserve => self.displayed.hold_touch(control),
+            TouchContinuity::Retire => self.displayed.invalidate_touch(control),
+        }
         let started = display::refresh_start(board);
         let full = if let Some(logical) = logical {
             let mut bar = self.clock.with_context(read_clock, |clock| clock.read_system_bar(
                 &mut Bus { board, log: self.log }, self.info, radio_on));
             bar.modality = self.displayed.modality.current();
             let erase = draw(&bar, logical, self.displayed);
-            let full = !self.displayed.valid || self.budget.needs_full() || erase;
+            let defer = defer_cleanup && frame::INPUT_CAPS.touch_first();
+            let full = !self.displayed.valid || (!defer && self.budget.needs_full()) || erase;
             frame::to_native_frame(logical, board.frame()?.try_into().map_err(|_| Error::Length)?, Orientation::Portrait);
             full
         } else {
@@ -341,7 +369,7 @@ impl Parts<'_, '_> {
         let panels = None;
         display::blocking_binary(board, panels, if full { Refresh::Full } else { Refresh::Fast }, "ui")?;
         self.budget.painted(full);
-        self.displayed.completed_portrait(board, false, false, started);
+        self.displayed.completed_portrait(board, false, false, started, control);
         Ok(())
     }
 

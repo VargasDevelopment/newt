@@ -101,6 +101,7 @@ fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option
     }
     // Set up Wi-Fi opens the networks. Check starts the check itself.
     let (label, end): (&[u8], _) = if wifi { (b"Set up Wi-Fi", RowEnd::Opens) }
+        else if can_check(view) { (CHECK_UPDATES, RowEnd::ACTION) }
         else { (CHECK_UPDATES, RowEnd::None) };
     page.list_row(list, row, ListRow { label, end, target: row as u8, rule: true });
     row += 1;
@@ -143,19 +144,21 @@ fn render_networks<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Op
     let list = PageList::new(PAGE_BODY_TOP, u32::from(network_rows(view)), focus);
     let mut page = SystemPage::primary(frame, bar, networks_buttons(view), Some(b"Wi-Fi networks"), targets);
     let mut name = [0; 64]; let mut label = [0; 80]; let mut row = 0;
-    page.list_row(list, row, ListRow { label: b"Scan again", end: RowEnd::None, target: 0, rule: true });
+    let scan_end = if view.scan != WifiScan::Scanning { RowEnd::ACTION } else { RowEnd::None };
+    page.list_row(list, row, ListRow { label: b"Scan again", end: scan_end, target: 0, rule: true });
     for network in view.networks.iter().take(usize::from(view.network_count)) {
         row += 1;
         folded_name(Some(&network.name), b"Unnamed network", &mut name);
         let signal = if network.rssi >= -60 { b"Strong".as_slice() } else if network.rssi >= -70 { b"Good" } else { b"Weak" };
-        let line = ListRow { label: cstr(&name), end: RowEnd::Value(signal), target: row as u8, rule: row == 1 };
+        let rule = row == 1 && !matches!(scan_end, RowEnd::Action);
+        let line = ListRow { label: cstr(&name), end: RowEnd::Value(signal), target: row as u8, rule };
         page.list_row(list, row, line);
     }
     if view.saved.saved {
         folded_name(Some(&view.saved.name), b"Unnamed network", &mut name);
         for verb in [b"Test".as_slice(), b"Forget"] {
             row += 1; joined(&mut label, &[verb, b" ", &name]);
-            let line = ListRow { label: cstr(&label), end: RowEnd::None, target: row as u8, rule: verb == b"Test" };
+            let line = ListRow { label: cstr(&label), end: RowEnd::ACTION, target: row as u8, rule: verb == b"Test" };
             page.list_row(list, row, line);
         }
     }

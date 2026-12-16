@@ -109,20 +109,45 @@ def card_app_open(firmware):
 PAGE_BOTTOM = 736
 
 
+def assert_rounded_outline(pbm, left, top, right, bottom, name):
+    """Verify an A4 TouchDirect rounded outline button (r=4 corners white,
+    1 px border inked, interior padding white, centered label inked)."""
+    assert ink(pbm, left, top, left + 1, top + 1) == 0, f"{name}: top-left corner inked"
+    assert ink(pbm, right - 1, top, right, top + 1) == 0, f"{name}: top-right corner inked"
+    assert ink(pbm, left + 4, top, right - 4, top + 1) == (right - left - 8), f"{name}: top border broken"
+    assert ink(pbm, left + 4, bottom - 1, right - 4, bottom) == (right - left - 8), f"{name}: bottom border broken"
+    assert ink(pbm, left, top + 4, left + 1, bottom - 4) == (bottom - top - 8), f"{name}: left border broken"
+    assert ink(pbm, right - 1, top + 4, right, bottom - 4) == (bottom - top - 8), f"{name}: right border broken"
+    assert ink(pbm, left + 6, top + 6, left + 18, bottom - 6) == 0, f"{name}: outline interior not white"
+    cx = (left + right) // 2
+    assert ink(pbm, cx - 40, top + 8, cx + 40, bottom - 8) > 0, f"{name}: label missing inside outline"
+
+
 def row_label_bottom(pbm, name):
     """The bottom of the lowest inked band under the header, checked to be a
-    lone row label inside the page: one line tall with a blank gap above. In
-    touch modality a row shows only its label."""
-    rows = [y for y in range(160, 768) if ink(pbm, 80, y, 470, y + 1)]
+    lone rounded touch button (52 px tall, white interior) inside the page with a blank gap above."""
+    rows = [y for y in range(160, 768) if ink(pbm, 36, y, 516, y + 1)]
     assert rows[-1] < PAGE_BOTTOM, f"the {name} row ends at y {rows[-1]}, below the page"
-    label = rows[-1]
-    while label - 1 in rows:
-        label -= 1
-    above = label - max((y for y in rows if y < label), default=160) - 1
-    # Text running into the row would merge with its label into a taller band.
-    assert rows[-1] - label < 24 and above >= 8, \
-        f"the {name} row is not clear of the page's text ({rows[-1] - label + 1} px tall, {above} px apart)"
+    top = rows[-1]
+    while top - 1 in rows:
+        top -= 1
+    above = top - max((y for y in rows if y < top), default=160) - 1
+    height = rows[-1] - top + 1
+    # Text running into the button would merge with its border into a taller band.
+    assert height == 52 and above >= 8, \
+        f"the {name} row is not clear of the page's text ({height} px tall, {above} px apart)"
+    assert_rounded_outline(pbm, 36, top, 516, rows[-1] + 1, name)
     return rows[-1]
+
+
+def standalone_action_button_visual(firmware):
+    # Verify a real A4 TouchDirect standalone RowEnd::Action list row renders as
+    # a rounded outline button with white interior (Quick Start Welcome's Start).
+    with host_common.native_fixture_root() as world:
+        taps_only(firmware, world, (INERT,))
+        pbm = (world / "frame.pbm").read_bytes()
+        # Quick Start Welcome Start button sits in pitch=44 slot y=597..641 (inset_y=2 -> 599..639).
+        assert_rounded_outline(pbm, 36, 599, 516, 639, "Quick Start Welcome Start")
 
 
 def wide_app(version):
@@ -229,6 +254,7 @@ def main():
     firmware = rust_preview.build(a4=True)
     for _, check, _ in CONFIRM_ROWS:
         check(firmware)
+    standalone_action_button_visual(firmware)
     print("PASS A4 page Confirm rows:", ", ".join(name for name, _, _ in CONFIRM_ROWS))
     if args.negative_controls:
         summary_control = rust_preview.control([
@@ -267,8 +293,8 @@ def main():
             print("PASS A4 negative control: pauses-off Edit")
             # Without the shared row, each page's Confirm is out of reach again.
             no_rows = build([], dependencies=[
-                ("system-ui/src/lib.rs", "draw_confirm_row(&mut self.canvas, &layout::SHELL, self.area, top(), label, &mut self.targets);",
-                 "let _ = (top, label);")])
+                ("system-ui/src/lib.rs", "self.touch_button(rect, label, style, Action::Activate, None);",
+                 "let _ = (rect, label, style);")])
             for name, check, expected in CONFIRM_ROWS:
                 try:
                     check(no_rows)
@@ -290,7 +316,7 @@ def main():
             print("PASS A4 negative control: offer overflow")
             # Without the reserved space, long card text leaves the row no place on the card.
             no_room = build([], dependencies=[
-                ("system-ui/src/lib.rs", "if layout::SHELL.touch_actions { 56 } else { 0 }", "0")])
+                ("system-ui/src/lib.rs", "if layout::SHELL.touch_actions { TOUCH_BUTTON_HEIGHT + 16 + 4 } else { 0 }", "0")])
             try:
                 card_app_long_offer(no_room)
             except AssertionError as error:

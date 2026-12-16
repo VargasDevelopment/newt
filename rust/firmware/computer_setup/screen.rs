@@ -72,7 +72,7 @@ pub fn render(setup: &Setup, notice: newt_core::quick_start::Notice, bar: &Syste
             paragraph(&mut page, top, b"Your computer wants to choose some of your settings.");
             let list = PageList::new(top + 88, 2, Some(u32::from(setup.not_now)));
             for (index, label) in [b"Allow".as_slice(), b"Not now"].into_iter().enumerate() {
-                let row = ListRow { label, end: RowEnd::None, target: index as u8, rule: true };
+                let row = ListRow { label, end: RowEnd::ACTION, target: index as u8, rule: true };
                 page.list_row(list, index as u32, row);
             }
             paragraph(&mut page, list.note_top(2), b"You can change all of it in Settings.");
