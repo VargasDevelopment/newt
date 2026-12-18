@@ -34,6 +34,8 @@ void end_lease();
 // Waits out another peripheral's lease. Every transfer does; a client also
 // does before switching its own supply, which would glitch a transfer.
 void await_lease(Peripheral peripheral);
+// Whether another peripheral's lease would make that wait.
+bool leased_away(Peripheral peripheral);
 
 struct WriteStep {
     const uint8_t* bytes;

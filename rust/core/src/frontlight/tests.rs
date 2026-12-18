@@ -41,12 +41,16 @@ impl Backend for Nvs {
 struct Lm3630a {
     capability: Capability,
     writes: Vec<Frontlight>,
+    /// First Breath's bank writes: (ms, warm code).
+    banks: Vec<(u32, u8)>,
+    now: u32,
     refuse: bool,
+    busy: bool,
 }
 
 impl Lm3630a {
     fn new(capability: Capability) -> Self {
-        Self { capability, writes: Vec::new(), refuse: false }
+        Self { capability, writes: Vec::new(), banks: Vec::new(), now: 0, refuse: false, busy: false }
     }
 }
 
@@ -57,6 +61,23 @@ impl Light for Lm3630a {
     fn apply(&mut self, light: Frontlight) -> bool {
         self.writes.push(light);
         !self.refuse
+    }
+    fn banks(&mut self, warm: u8, cool: u8) -> bool {
+        assert_eq!(cool, 0, "First Breath drove the cool bank");
+        assert!(!self.busy, "First Breath waited on a busy bus");
+        self.banks.push((self.now, warm));
+        !self.refuse
+    }
+    fn bus_free(&self) -> bool {
+        !self.busy
+    }
+}
+
+/// Run the loop's 1 ms ticks over `from..to`, as the welcome's run loop does.
+fn breathe(runtime: &mut Runtime, light: &mut Lm3630a, from: u32, to: u32) {
+    for now in from..to {
+        light.now = now;
+        runtime.breathe(now, light);
     }
 }
 
@@ -241,4 +262,123 @@ fn a_refused_write_is_retried_and_a_failed_probe_writes_nothing() {
     runtime.preview(Frontlight::new(true, 5, 5), 0, &mut absent);
     assert_eq!(runtime.commit(&mut nvs, Frontlight::new(true, 5, 5), &mut absent), Commit::Saved);
     assert!(absent.writes.is_empty());
+}
+
+#[test]
+fn first_breath_plays_two_breaths_over_an_unlit_choice_and_lands_on_it() {
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    let mut runtime = booted(&mut Nvs::default(), &mut light);
+    runtime.arm_breath();
+    assert!(runtime.breathing());
+    breathe(&mut runtime, &mut light, 5000, 5000 + first_breath::DURATION_MS + 100);
+    assert!(!runtime.breathing());
+
+    let peak = |range: core::ops::Range<u32>| light.banks.iter()
+        .filter(|(at, _)| range.contains(&(at - 5000))).map(|&(_, code)| code).max().unwrap();
+    assert_eq!(peak(0..1600), 104);
+    assert_eq!(peak(1600..first_breath::DURATION_MS), 152);
+    assert!(light.banks.windows(2).all(|pair| pair[1].0 - pair[0].0 >= first_breath::FRAME_MS));
+    assert!(light.banks.iter().all(|&(at, _)| at < 5000 + first_breath::DURATION_MS));
+    assert_eq!(light.banks.last().map(|&(_, code)| code), Some(0));
+    // The breath leaves the published Off choice shown, without a pending retry.
+    assert_eq!(light.writes, [Frontlight::DEFAULT, Frontlight::DEFAULT]);
+    assert!(!runtime.pending());
+    let frames = light.banks.len();
+    breathe(&mut runtime, &mut light, 9000, 14000);
+    assert_eq!(light.banks.len(), frames, "First Breath played twice");
+}
+
+#[test]
+fn an_armed_breath_waits_out_a_busy_bus_and_then_plays_whole() {
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    let mut runtime = booted(&mut Nvs::default(), &mut light);
+    runtime.arm_breath();
+    light.busy = true;
+    breathe(&mut runtime, &mut light, 0, 900);
+    assert!(runtime.breathing() && light.banks.is_empty());
+    light.busy = false;
+    breathe(&mut runtime, &mut light, 900, 900 + first_breath::DURATION_MS + 100);
+    assert!(!runtime.breathing());
+    let peak = |range: core::ops::Range<u32>| light.banks.iter()
+        .filter(|(at, _)| range.contains(&(at - 900))).map(|&(_, code)| code).max().unwrap();
+    assert_eq!((peak(0..1600), peak(1600..first_breath::DURATION_MS)), (104, 152));
+
+    // An input while it waits ends it without touching the light.
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    let mut runtime = booted(&mut Nvs::default(), &mut light);
+    runtime.arm_breath();
+    light.busy = true;
+    breathe(&mut runtime, &mut light, 0, 500);
+    runtime.end_breath(&mut light);
+    assert!(!runtime.breathing());
+    assert_eq!(light.writes, [Frontlight::DEFAULT]);
+}
+
+#[test]
+fn ending_first_breath_mid_breath_shows_the_published_choice_at_once() {
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    let mut runtime = booted(&mut Nvs::default(), &mut light);
+    runtime.arm_breath();
+    breathe(&mut runtime, &mut light, 0, 700);
+    assert!(light.banks.last().unwrap().1 > 50);
+    runtime.end_breath(&mut light);
+    assert!(!runtime.breathing());
+    assert_eq!(light.writes.last(), Some(&Frontlight::DEFAULT));
+    let frames = light.banks.len();
+    breathe(&mut runtime, &mut light, 700, 5000);
+    assert_eq!(light.banks.len(), frames);
+
+    // Ending an armed breath that never lit writes nothing.
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    let mut runtime = booted(&mut Nvs::default(), &mut light);
+    runtime.arm_breath();
+    runtime.end_breath(&mut light);
+    assert_eq!(light.writes, [Frontlight::DEFAULT]);
+}
+
+#[test]
+fn a_choice_written_mid_breath_ends_it() {
+    let mut nvs = Nvs::default();
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    let mut runtime = booted(&mut nvs, &mut light);
+    runtime.arm_breath();
+    breathe(&mut runtime, &mut light, 0, 500);
+    let draft = Frontlight::new(true, 30, 40);
+    runtime.preview(draft, 500, &mut light);
+    assert!(!runtime.breathing());
+    assert_eq!(light.writes.last(), Some(&draft));
+    let frames = light.banks.len();
+    breathe(&mut runtime, &mut light, 500, 5000);
+    assert_eq!(light.banks.len(), frames);
+}
+
+#[test]
+fn a_refused_landing_is_retried_by_poll() {
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    let mut runtime = booted(&mut Nvs::default(), &mut light);
+    runtime.arm_breath();
+    breathe(&mut runtime, &mut light, 0, 1000);
+    light.refuse = true;
+    runtime.end_breath(&mut light);
+    assert!(runtime.pending(), "a refused landing left the breath's light on");
+    light.refuse = false;
+    runtime.poll(1001, &mut light);
+    assert!(!runtime.pending());
+    assert_eq!(light.writes.last(), Some(&Frontlight::DEFAULT));
+}
+
+#[test]
+fn first_breath_never_plays_over_a_lit_choice_or_without_a_warm_bank() {
+    let mut nvs = Nvs { slots: [Some(record(0x0046_5001, 1)), None], ..Nvs::default() };
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    let mut runtime = booted(&mut nvs, &mut light);
+    runtime.arm_breath();
+    assert!(!runtime.breathing(), "First Breath would dim the reader's lit choice");
+    for capability in [Capability::None, Capability::BrightnessOnly] {
+        let mut light = Lm3630a::new(capability);
+        let mut runtime = booted(&mut Nvs::default(), &mut light);
+        runtime.arm_breath();
+        breathe(&mut runtime, &mut light, 0, 5000);
+        assert!(light.banks.is_empty(), "{capability:?}");
+    }
 }

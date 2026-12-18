@@ -273,6 +273,14 @@ impl Drawer {
     }
 }
 
+/// The welcome First Breath plays over: first-run Quick Start's first step
+/// (never a journey begun from Settings, even one a card carries to a new
+/// device), not interrupted by a computer setup.
+pub(super) fn welcome_showing(ui: &Application<'_>) -> bool {
+    ui.app.screen == Screen::QuickStart && ui.quick_start.step == newt_core::quick_start::Step::Welcome
+        && !ui.quick_start.from_settings && ui.visit.setup_phase() == crate::computer_setup::Phase::Idle
+}
+
 impl Application<'_> {
     pub(crate) fn frontlight_allowed(&self) -> bool {
         self.app.frontlight && self.visit.setup_phase() == crate::computer_setup::Phase::Idle && match self.app.screen {
@@ -306,6 +314,8 @@ impl Application<'_> {
         if touch.held() { return None; }
         if let Some(action) = touch.take_pending() { return Some(action); }
         while let Some(event) = events.queue.try_receive_panel() {
+            // Any contact ends First Breath before it is handled.
+            home.light.end_breath(&mut home.bus.board);
             if allowed && let Some(drawer) = &mut self.displayed.frontlight {
                 if let PanelEvent::Touch(sample) = event
                     && !touch.accepts(sample.generation)

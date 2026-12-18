@@ -8,6 +8,8 @@
 //! level and warmth so turning the light back on returns to them.
 //!
 //! Boards without a frontlight never reference this module.
+pub mod first_breath;
+
 use crate::durable::{
     Backend, Codec, Commit, commit_publish, restore, scalar_decode, scalar_encode, scalar_known,
 };
@@ -138,6 +140,12 @@ pub trait Light {
     /// Drive `light` now; false if the hardware refused it. An unlit state
     /// powers every bank down.
     fn apply(&mut self, light: Frontlight) -> bool;
+    /// Drive raw bank codes: 0, or `first_breath::MINIMUM_CODE` and above.
+    /// (0, 0) powers the light down. False if the hardware refused them.
+    fn banks(&mut self, warm: u8, cool: u8) -> bool;
+    /// False while another device's long bus sequence (the A4's touch upload)
+    /// would make a write wait.
+    fn bus_free(&self) -> bool;
 }
 
 /// Live writes while a control moves are at most one per this interval; the
@@ -152,6 +160,15 @@ pub struct Runtime {
     shown: Option<Frontlight>,
     pending: Option<Frontlight>,
     last_write_ms: Option<u32>,
+    breath: Option<Breath>,
+}
+
+/// First Breath's progress. Armed waits for the first `breathe` after the
+/// welcome paints, so the breath starts over a finished frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Breath {
+    Armed,
+    Playing { started_ms: u32, frame_ms: u32, warm: u8 },
 }
 
 impl Runtime {
@@ -162,6 +179,7 @@ impl Runtime {
             shown: None,
             pending: None,
             last_write_ms: None,
+            breath: None,
         }
     }
 
@@ -219,9 +237,63 @@ impl Runtime {
         self.write(self.saved, None, light);
     }
 
+    /// Arm First Breath. It plays only over an unlit choice on a light with a
+    /// warm bank: a reader's lit choice is never dimmed or recoloured by it.
+    pub fn arm_breath(&mut self) {
+        if self.capability == Capability::DualBankWarmth && !self.saved.lit() {
+            self.breath = Some(Breath::Armed);
+        }
+    }
+
+    pub const fn breathing(&self) -> bool {
+        self.breath.is_some()
+    }
+
+    /// Advance First Breath to `now_ms`, writing at most one frame per
+    /// `first_breath::FRAME_MS`. Its end shows the published choice again.
+    /// A busy bus never blocks the caller: an armed breath waits to start
+    /// and a playing one skips the frame.
+    pub fn breathe<L: Light>(&mut self, now_ms: u32, light: &mut L) {
+        if !light.bus_free() {
+            return;
+        }
+        let (started_ms, warm) = match self.breath {
+            None => return,
+            // The armed light is dark: `arm_breath` requires an unlit choice.
+            Some(Breath::Armed) => (now_ms, 0),
+            Some(Breath::Playing { started_ms, frame_ms, warm }) => {
+                if now_ms.wrapping_sub(frame_ms) < first_breath::FRAME_MS {
+                    return;
+                }
+                (started_ms, warm)
+            }
+        };
+        let Some(code) = first_breath::warm(now_ms.wrapping_sub(started_ms)) else {
+            self.end_breath(light);
+            return;
+        };
+        if warm != code {
+            // The hardware now differs from `shown`, so the next published
+            // write always reaches it. A refused frame is simply skipped.
+            self.shown = None;
+            light.banks(code, 0);
+        }
+        self.breath = Some(Breath::Playing { started_ms, frame_ms: now_ms, warm: code });
+    }
+
+    /// Stop First Breath at once and show the published choice; a refused
+    /// write stays pending for `poll`.
+    pub fn end_breath<L: Light>(&mut self, light: &mut L) {
+        if self.breath.take().is_some() {
+            self.write(self.saved, None, light);
+        }
+    }
+
     /// A refused write stays pending, so `poll` retries it instead of
-    /// leaving the light on a stale or dark state.
+    /// leaving the light on a stale or dark state. Any write of a choice
+    /// ends First Breath.
     fn write<L: Light>(&mut self, state: Frontlight, now_ms: Option<u32>, light: &mut L) {
+        self.breath = None;
         self.pending = None;
         if self.capability == Capability::None || self.shown == Some(state) {
             return;

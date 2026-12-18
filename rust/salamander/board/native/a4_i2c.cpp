@@ -157,6 +157,11 @@ void await_lease(Peripheral peripheral) {
     }
 }
 
+bool leased_away(Peripheral peripheral) {
+    const auto owner = lessee.load(std::memory_order_acquire);
+    return owner && owner != static_cast<uint8_t>(peripheral) + 1;
+}
+
 esp_err_t probe(Peripheral peripheral) {
     return transact(peripheral, [](i2c_master_bus_handle_t bus, i2c_master_dev_handle_t, uint8_t address) {
         return i2c_master_probe(bus, address, TransferMs);

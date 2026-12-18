@@ -114,6 +114,9 @@ void save_preview_clock() {
     assert(std::fclose(file) == 0);
 }
 
+extern "C" uint32_t nb_millis(void);
+
+// Each line ends with the fake clock's milliseconds, so tests can time a ramp.
 template <typename... Args>
 void trace_light(const char* format, Args... args) {
     FILE* file = std::fopen(preview_path("frontlight.log"), "a");
@@ -316,7 +319,7 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t* byt
         if (next_result == ESP_OK || landed) {
             light_registers[bytes[0]] = bytes[1];
 #ifdef NEWT_PREVIEW_A4
-            trace_light("reg %02x %02x\n", bytes[0], bytes[1]);
+            trace_light("reg %02x %02x %u\n", bytes[0], bytes[1], nb_millis());
 #endif
         }
     }
@@ -363,7 +366,7 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
 #ifdef NEWT_PREVIEW_A4
 // Virtual A4's LM3630A. Fixture a4.frontlight=absent NACKs its probe,
 // =fault times it out and =flaky refuses its first write. frontlight.log records every enable-pin change and
-// accepted register write, in order.
+// accepted register write, in order, each with the fake clock's milliseconds.
 extern "C" void preview_a4_select() {
     clients = true;
     add_failure_at = devices.size();
@@ -378,7 +381,7 @@ extern "C" void preview_a4_select() {
     begin_board_bus();
 }
 
-extern "C" void preview_a4_light_pin(int high) { trace_light("hwen %d\n", high); }
+extern "C" void preview_a4_light_pin(int high) { trace_light("hwen %d %u\n", high, nb_millis()); }
 
 extern "C" void preview_a4_paint() { discard_boot_clock(); }
 extern "C" void preview_a4_sleep() { prepare_peripherals_for_sleep(); }
@@ -591,6 +594,19 @@ void clients_test() {
     fake_mac_uid = 0xBB0409;
     assert(probe_frontlight(present) == ESP_OK && present && !light_on);
     assert(frontlight_capability() == FrontlightCapability::DualBankWarmth);
+    // First Breath waits out another peripheral's lease, never its own.
+    lease(Peripheral::Touch);
+    assert(!nb_frontlight_bus_free() && "a leased bus looked free");
+    lease(Peripheral::Frontlight);
+    assert(nb_frontlight_bus_free());
+    end_lease();
+    assert(nb_frontlight_bus_free());
+    // Raw bank codes under the floor are refused before the pin or the bus.
+    for (const auto [warm, cool] : {std::pair<uint8_t, uint8_t>{1, 0}, {0, 3}, {3, 200}}) {
+        const auto before_codes = transfers;
+        assert(nb_frontlight_banks(warm, cool) == NB_IO && transfers == before_codes && !light_on
+               && "a bank code under the floor was written");
+    }
     assert(set_frontlight(true, 101, 0) == ESP_ERR_INVALID_ARG && !light_on && "brightness outside bounds");
     assert(set_frontlight(true, 50, 101) == ESP_ERR_INVALID_ARG && !light_on && "warmth outside bounds");
     next_result = ESP_ERR_TIMEOUT;
