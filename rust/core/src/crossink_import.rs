@@ -14,7 +14,7 @@ use crate::sleep_stats::StatsStreak;
 
 pub use crate::book_stats_import::cross_ink_import_frozen;
 mod candidates;
-mod io;
+pub(crate) mod io;
 use candidates::{read_global, read_source};
 pub use io::{BookHasher, Entry, EntryKind, Files, HashFactory, IoError};
 use io::{Found, Path, epub_file, epub_source_name, hash_book};
@@ -75,7 +75,7 @@ fn saved_outcome(saved: StatsSave) -> ImportResult {
         StatsSave::Corrupt | StatsSave::Unavailable => ImportResult::Unavailable,
     }
 }
-fn freeze<B: StatsBackend, const N: usize>(
+pub(crate) fn freeze<B: StatsBackend, const N: usize>(
     effects: &StatsEffects,
     store: &mut B,
     name: &str,
@@ -90,7 +90,7 @@ fn freeze<B: StatsBackend, const N: usize>(
     saved_outcome(saved)
 }
 #[inline(never)]
-fn clear_streak_cache<B: StatsBackend>(effects: &StatsEffects, store: &mut B) -> ImportResult {
+pub(crate) fn clear_streak_cache<B: StatsBackend>(effects: &StatsEffects, store: &mut B) -> ImportResult {
     let mut stats = StatsStore::new(store);
     let mut cache = StatsStreak::default();
     let loaded = stats.load_streak(&mut cache);

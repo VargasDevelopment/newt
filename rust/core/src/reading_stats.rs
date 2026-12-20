@@ -587,6 +587,16 @@ pub fn decode_book_facts(bytes: &[u8], digest: &StatsDigest) -> Option<BookFacts
 }
 
 pub const CROSS_INK_HISTORY_DAYS: usize = 730;
+/// Which other firmware's history an imported total holds; copy names it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ImportOrigin {
+    #[default]
+    CrossInk,
+    CrossPoint,
+    Both,
+}
+/// Imported history from other firmware: CrossInk's copy, with any
+/// CrossPoint import merged in (`crosspoint_import::merge`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CrossInkHistory {
     pub seconds: u32,
@@ -596,6 +606,7 @@ pub struct CrossInkHistory {
     pub newest_day: u32,
     pub days: [u8; CROSS_INK_HISTORY_DAYS.div_ceil(8)],
     pub longest_streak: u16,
+    pub origin: ImportOrigin,
 }
 impl Default for CrossInkHistory {
     fn default() -> Self {
@@ -607,6 +618,7 @@ impl Default for CrossInkHistory {
             newest_day: 0,
             days: [0; CROSS_INK_HISTORY_DAYS.div_ceil(8)],
             longest_streak: 0,
+            origin: ImportOrigin::CrossInk,
         }
     }
 }

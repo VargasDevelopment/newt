@@ -6,7 +6,7 @@ use super::{
     days_in_month,ArchiveStatus, CivilDate, CoverageCounts, HistoryCalendar};
 use crate::{
     reading_stats::{
-        CROSS_INK_HISTORY_DAYS, CrossInkHistory, DAY_UNSET, FIRST_DAY, MONTH_NONE, STREAK_SECONDS,
+        CROSS_INK_HISTORY_DAYS, CrossInkHistory, DAY_UNSET, FIRST_DAY, ImportOrigin, MONTH_NONE, STREAK_SECONDS,
         StatsLedger, StatsMonth, StatsSummary,
     },
     stats_clock::StatsClock,
@@ -27,6 +27,8 @@ pub struct HistorySummary {
     pub import_status: ArchiveStatus,
     pub native_seconds: u32,
     pub imported_seconds: u32,
+    /// Names the imported history in copy.
+    pub import_origin: ImportOrigin,
     pub first_observed_day: u16,
     pub today_verified: bool,
     pub week_verified: bool,
@@ -49,6 +51,7 @@ pub struct HistoryPeriods {
     pub authoritative_total: u32,
     pub attributed_total: u32,
     pub has_cross_ink: bool,
+    pub import_origin: ImportOrigin,
     pub bucket_exceeds_total: bool,
     pub future_activity_seen: bool,
     pub exact_unknown_supported: bool,
@@ -194,6 +197,7 @@ pub fn query_history_overview(
         import_status,
         native_seconds: ledger.total_seconds(),
         imported_seconds: cross_ink.map_or(0, |c| c.seconds),
+        import_origin: cross_ink.map_or(ImportOrigin::CrossInk, |c| c.origin),
         first_observed_day: DAY_UNSET,
         native_dated: ledger.oldest_month() != MONTH_NONE,
         mixed_sources: has_cross && native_any,
@@ -302,8 +306,11 @@ pub fn query_history_overview(
             let native_covered = status == ArchiveStatus::Loaded && !pre_start;
             let streak_covered = native_covered || cross_covered;
 
-            // Timed recent metrics require native coverage and no untimed CrossInk day in range.
-            if !native_covered || cross_read {
+            // Timed recent metrics require native coverage and no untimed imported
+            // day in range. Imported time under a minute marks no day, but it never
+            // falls after the newest day, which is the last import session's.
+            let cross_newest = cross_days.is_some_and(|cross| u32::from(day_num) == cross.newest_day);
+            if !native_covered || cross_read || cross_newest {
                 if visited == 0 { today_verified = false; }
                 if visited < 7 { week_verified = false; }
             }
@@ -346,7 +353,13 @@ pub fn query_history_overview(
     out.today_verified = today_verified && visited >= 1 && no_faults;
     out.week_verified = week_verified && visited >= 7 && no_faults;
     out.accounting_verified = out.coverage.is_complete() && no_faults && buckets_reconciled;
+    // CrossPoint keeps no lifetime streak, so once its two-year window starts
+    // after Stats begin, days read before it may be gone from every streak.
+    let point_window_rolled = cross_days.is_some_and(|c| {
+        c.origin != ImportOrigin::CrossInk && c.newest_day >= u32::from(FIRST_DAY) + CROSS_INK_HISTORY_DAYS as u32
+    });
     out.streaks_verified = out.accounting_verified
+        && !point_window_rolled
         && newest_reaches_today
         && any_streak_covered
         && today_streak_covered;
@@ -361,6 +374,8 @@ pub fn query_history_periods(
     clock: StatsClock,
     mut load: impl FnMut(u16, &mut StatsMonth) -> ArchiveStatus,
     cross_ink_buckets: &[u32; 4],
+    // The CrossInk lifetime those buckets split; merged CrossPoint time adds none.
+    cross_ink_seconds: u32,
     cross_ink: Option<&CrossInkHistory>,
     import_status: ArchiveStatus,
     total_seconds: u32,
@@ -379,6 +394,7 @@ pub fn query_history_periods(
         authoritative_total: total_seconds,
         attributed_total: 0,
         has_cross_ink: cross_ink.is_some(),
+        import_origin: cross_ink.map_or(ImportOrigin::CrossInk, |c| c.origin),
         bucket_exceeds_total: false,
         future_activity_seen: detect_ledger_rollback(ledger, today, cross_ink),
         exact_unknown_supported: true,
@@ -412,7 +428,7 @@ pub fn query_history_periods(
     let split: u64 = out.graph.seconds.iter().map(|&v| u64::from(v)).sum();
     let auth = u64::from(total_seconds);
     let native_exceeds = native_split > u64::from(ledger.total_seconds());
-    let cross_exceeds = cross_ink.is_some_and(|c| cross_split > u64::from(c.seconds));
+    let cross_exceeds = cross_ink.is_some() && cross_split > u64::from(cross_ink_seconds);
     out.attributed_total = split.min(u64::from(u32::MAX)) as u32;
     out.bucket_exceeds_total = split > auth || native_exceeds || cross_exceeds;
     let raw_residual = auth.saturating_sub(split);

@@ -12,14 +12,15 @@ use newt_native_io::{OsNative, UiIo};
 use newt_native_storage::reading_state::ReadingStateRouter;
 use core::fmt::Write;
 use newt_core::{
-    crossink_stats::{CrossInkGlobalCopy, cross_ink_history},
+    crossink_stats::CrossInkGlobalCopy,
     reading_history::{
         AccountingCheck, ArchiveStatus, BookChart, BookResult, BookSummary, CivilDate, DaysQuery, DaysWindowAnchor, HistoryActivity,
         HistoryCalendar, HistoryCompare, HistoryHabits, HistoryOverview, HistoryView, HistoryVisit, Lookup,
-        Retrospective, classify_cross_ink_load, classify_ledger_load, query_history_activity_into,
+        Retrospective, classify_ledger_load, query_history_activity_into,
         query_history_compare_into, query_history_days, query_history_habits_into,
-        query_history_overview, query_history_periods, query_retrospective_into, snapshot_revision,
+        query_history_overview, query_history_periods, query_retrospective_into,
     },
+    crosspoint_import::load_stats_imports,
     reading_stats::{CrossInkHistory, StatsState},
     reading_stats_service::StatsResult,
     reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
@@ -117,12 +118,12 @@ fn read_history<B: StatsBackend>(
         return StatsResult::Unseeded;
     };
     let mut copy = CrossInkGlobalCopy::default();
-    let import_load = stats.load_cross_ink_copy(&mut copy);
-    let import_status = classify_cross_ink_load(import_load, copy.status);
-    let imported = import_status == ArchiveStatus::Loaded;
-    let history = if imported { cross_ink_history(&copy) } else { CrossInkHistory::default() };
-    let cross_ref = imported.then_some(&history);
-    let rev = snapshot_revision(ledger, cross_ref, import_status);
+    let mut history = CrossInkHistory::default();
+    let imported = load_stats_imports(stats.store(), &mut copy, &mut history);
+    let (import_status, ink_status) = (imported.status, imported.cross_ink);
+    let ink_seconds = imported.cross_ink_seconds;
+    let cross_ref = imported.present.then_some(&history);
+    let rev = imported.revision(ledger, &history);
     // A replacement card can have the same revision, even with different archives.
     if matches!(cache, HomeRefresh::Stats(saved) if saved.mount != mount) {
         visit.observe_snapshot(0, false, None, None, count);
@@ -194,7 +195,7 @@ fn read_history<B: StatsBackend>(
         }
         HistoryView::Days => {
             let mut weekdays = [0; 7];
-            if imported {
+            if ink_status == ArchiveStatus::Loaded {
                 cross_ink_global_weekdays(&copy.bytes[..usize::from(copy.size)], &mut weekdays);
             }
             let query = DaysQuery {
@@ -300,12 +301,12 @@ fn read_history<B: StatsBackend>(
         }
         HistoryView::TimeOfDay => {
             let mut periods = [0; 4];
-            if imported {
+            if ink_status == ArchiveStatus::Loaded {
                 cross_ink_global_periods(&copy.bytes[..usize::from(copy.size)], &mut periods);
             }
             let total = ledger.total_seconds().saturating_add(history.seconds);
             let mut graph = query_history_periods(
-                ledger, clock, load, &periods, cross_ref, import_status, total,
+                ledger, clock, load, &periods, ink_seconds, cross_ref, import_status, total,
             );
             graph.future_activity_seen |= prior_future;
             if graph.future_activity_seen {

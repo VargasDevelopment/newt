@@ -48,12 +48,12 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             let ledger = state.seeded()?;
             if pending() { return None; }
             let mut copy = CrossInkGlobalCopy::default();
-            let loaded = stats.load_cross_ink_copy(&mut copy);
-            let status = classify_cross_ink_load(loaded, copy.status);
-            let cross = (status == ArchiveStatus::Loaded).then(|| cross_ink_history(&copy));
-            if snapshot_revision(ledger, cross.as_ref(), status) != visit.snapshot_rev() { return None; }
+            let mut history = CrossInkHistory::default();
+            let imported = load_stats_imports(stats.store(), &mut copy, &mut history);
+            if imported.revision(ledger, &history) != visit.snapshot_rev() { return None; }
             let mut scan = BookScan::new(logical.first_chunk_mut::<BOOK_LOAN>()?);
-            scan.prepare(visit, ledger, status == ArchiveStatus::Absent, &mut |m, out| {
+            // CrossPoint keeps no books, so only CrossInk's copy makes books partial.
+            scan.prepare(visit, ledger, imported.cross_ink == ArchiveStatus::Absent, &mut |m, out| {
                 if pending() { ArchiveStatus::Unavailable } else { saved.months.load(&mut stats, m, out) }
             });
             if queue.pending() || !walk(&mut scan, ledger, &mut stats, io, &mut pending) { return None; }

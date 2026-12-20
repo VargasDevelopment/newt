@@ -204,6 +204,7 @@ pub struct Runtime {
     session: Option<Fixed<session::Session>>,
     checkpoint: ReaderCheckpoint,
     statistics: ReadingStatsRuntime,
+    crosspoint_mount: u16,
     recovery: Option<crate::reader_book::PendingRecovery>,
     receipt_rebuilds: open::ReceiptRebuilds,
     reflow_anchor: Option<ReflowAnchor>,
@@ -259,7 +260,7 @@ impl Runtime {
                     reading_available: false, ..HomeData::default() })), source: None, session: None,
             picture: crate::reading_storage::initialize(picture, newt_core::resume_picture::Mark::new),
             checkpoint: ReaderCheckpoint::new(),
-            statistics: ReadingStatsRuntime::default(), recovery: None,
+            statistics: ReadingStatsRuntime::default(), crosspoint_mount: 0, recovery: None,
             receipt_rebuilds: open::ReceiptRebuilds::default(), reflow_anchor: None,
             #[cfg(feature = "embedded-sample")]
             sample_kept: false,

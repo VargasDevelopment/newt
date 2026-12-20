@@ -58,7 +58,7 @@ QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "
          "native_reader_stack_test.py", "native_rollback_hook_test.py", "native_timer_task_test.py", "native_flash_writers_test.py", "native_crash_output_test.py", "wifi_link_test.py", "next_boot_test.py", "heap_clear_test.py", "build_scope_test.py", "rust_app_build_test.py",
          "freeink_patch_destination_test.py", "toolchain_share_test.py", "rust_preview_control_test.py --negative-controls",
          "native_output_test.py", "make-reader-fixture.py --check", "make-builtin-app.py --check", "newt_package_test.py", "newt_delivery_test.py",
-         "record_save_cancel_test.py", "library_preview_test.py", REVIEWED_UI_TEST, "system_ui_rule_test.py", "frozen_raster_test.py",
+         "record_save_cancel_test.py", "library_preview_test.py", "crosspoint_import_test.py --negative-controls", REVIEWED_UI_TEST, "system_ui_rule_test.py", "frozen_raster_test.py",
          "preview_perf_p6_regression_test.py",
          *(name for _, name in UNIT_TESTS), "gate_previews.py")
 
@@ -269,6 +269,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
                         uses=(preview,)))
     test("home_refresh_regional_test.py", preview, bytecode=True, after=("compile newt-preview",))
     test("library_preview_test.py", preview, bytecode=True, after=("compile newt-preview",))
+    test("crosspoint_import_test.py", preview, "--negative-controls", after=("compile newt-preview",))
     test("preview_library_growth_test.py", preview, after=("compile newt-preview",))
     test("library_cover_prepare_test.py", "--portable-only")
     test(REVIEWED_UI_TEST, preview, after=("compile newt-preview",))

@@ -666,7 +666,7 @@ pub fn summarize_stored_stats<B: StatsBackend>(
         return read_result(loaded);
     }
     let mut cross = CrossInkHistory::default();
-    let imported = stats.load_cross_ink(&mut cross, None);
+    let imported = crate::crosspoint_import::load_imported(stats.store(), &mut cross, None);
     *summary = summarize_stats(
         state.seeded().expect("loaded"),
         today,
@@ -785,7 +785,7 @@ pub fn refresh_sleep_streak<B: StatsBackend>(
     }
     let mut incomplete = false;
     let mut cross = CrossInkHistory::default();
-    if !stats.load_cross_ink(&mut cross, Some(&mut incomplete)) {
+    if !crate::crosspoint_import::load_imported(stats.store(), &mut cross, Some(&mut incomplete)) {
         cross = CrossInkHistory::default();
     }
     let ledger = state.seeded().expect("loaded");

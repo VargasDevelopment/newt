@@ -843,9 +843,9 @@ def controls():
                            "slots[index].read(month, out)", "None::<ArchiveStatus>"),
          "calendar", "expected one attempt per month"),
         ("Periods scan", ("home_startup/statistics.rs",
-                          "let mut graph = query_history_periods(\n                ledger, clock, load, &periods, cross_ref, import_status, total,\n            );",
+                          "let mut graph = query_history_periods(\n                ledger, clock, load, &periods, ink_seconds, cross_ref, import_status, total,\n            );",
                           "let _ = query_history_overview(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), cross_ref, import_status, false);\n"
-                          "            let mut graph = query_history_periods(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), &periods, cross_ref, import_status, total);"),
+                          "            let mut graph = query_history_periods(ledger, clock, |m, out| ArchiveStatus::from(stats.load_month(m, out)), &periods, ink_seconds, cross_ref, import_status, total);"),
          "system", "expected one January open, got 3"),
         ("absent archive becomes zero", ("app_runtime/history_cache.rs",
                           "let status = ArchiveStatus::from(stats.load_month(month, out));",

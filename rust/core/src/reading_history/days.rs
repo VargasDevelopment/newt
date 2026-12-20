@@ -12,8 +12,8 @@ use super::{
 };
 use crate::{
     reading_stats::{
-        CROSS_INK_HISTORY_DAYS, CrossInkHistory, MONTH_NONE, STREAK_SECONDS, StatsLedger,
-        StatsMonth,
+        CROSS_INK_HISTORY_DAYS, CrossInkHistory, ImportOrigin, MONTH_NONE, STREAK_SECONDS,
+        StatsLedger, StatsMonth,
     },
     stats_clock::StatsClock,
     stats_graph_data::{STATS_GRAPH_MAX_DAYS, StatsDayKind, StatsDaysGraph, stats_weekday},
@@ -26,6 +26,8 @@ pub struct HistoryDays {
     pub evidence: [DayEvidence; STATS_GRAPH_MAX_DAYS],
     pub coverage: CoverageCounts,
     pub import_status: ArchiveStatus,
+    /// Which firmware the imported days came from, for the chart legend.
+    pub import_origin: ImportOrigin,
     pub window_includes_today: bool,
     pub clock_trusted: bool,
     pub future_activity_seen: bool,
@@ -55,6 +57,7 @@ impl Default for HistoryDays {
             evidence: [DayEvidence::PreStart; STATS_GRAPH_MAX_DAYS],
             coverage: CoverageCounts::default(),
             import_status: ArchiveStatus::Absent,
+            import_origin: ImportOrigin::CrossInk,
             window_includes_today: false,
             clock_trusted: false,
             future_activity_seen: false,
@@ -182,6 +185,7 @@ pub fn query_history_days(
     let mut out = HistoryDays {
         clock_trusted: query.clock.trusted(),
         import_status: query.import_status,
+        import_origin: query.cross_ink.origin,
         ..HistoryDays::default()
     };
     let mut cache = CheckedMonthCache::new(ledger, load);
@@ -249,8 +253,12 @@ pub fn query_history_days(
         t.day() >= start_day && t.day() <= window.end.day()
     });
 
+    // Estimates spread CrossInk's weekday totals over CrossInk's own days.
+    // Merged CrossPoint days can't be told apart from them, so with any,
+    // imported days show without an estimate.
+    let estimates = query.cross_ink.origin == ImportOrigin::CrossInk;
     let mut read_on = [0u16; 7];
-    if !query.cross_ink.empty() {
+    if estimates && !query.cross_ink.empty() {
         for back in 0..CROSS_INK_HISTORY_DAYS as u32 {
             if back > query.cross_ink.newest_day { break; }
             let day = query.cross_ink.newest_day - back;
@@ -332,7 +340,7 @@ pub fn query_history_days(
             (DayEvidence::Measured, u32::from(native_secs))
         } else if cross_read {
             let wd = stats_weekday(day);
-            let est = if read_on[wd] != 0 {
+            let est = if estimates && read_on[wd] != 0 {
                 (query.weekdays[wd] / u32::from(read_on[wd])).min(86400)
             } else {
                 0

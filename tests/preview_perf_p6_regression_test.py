@@ -23,6 +23,8 @@ from preview_reader_small_caps_test import make_synthetic_epub as small_caps
 from preview_reader_work_full_test import ACTION_HIT, boot, expect_failure, parse_log, same_chapter
 
 QUICK_BYTES = 128 * 1024
+# Each Stats snapshot opens the ledger and both import records.
+STATS_SNAPSHOT_OPENS = 3
 EPUB = '/newt-sd/Newt/Books/book.epub'
 CACHE = '/newt-sd/Newt/Cache/'
 TRACE = {'card.trace': '/', 'card.trace.calls': '1', 'card.trace.time': '1',
@@ -183,7 +185,10 @@ def reading(binary, world, kind, page, picture=False):
     home, trace, log = run(binary, world, (), kind=kind)
     assert screen_of(log) == 0 and 'card-read ' + CACHE + 'home.nhp' in trace[0]
     assert not any('/Cache/Meta/' in row for row in trace[0]), 'Home walked Meta'
-    bound('Home', home[0], 19, 49)
+    # The only extra open on idle Home is the absent CrossPoint log.
+    probes = trace[0].count('card-open /newt-sd/.crosspoint/reading_sessions.jsonl')
+    assert probes == 1, f'expected one CrossPoint check per mount, got {probes}'
+    bound('Home', home[0], 19 + probes, 49)
 
 
 def reader_menu(binary, world):
@@ -256,10 +261,10 @@ def stats(binary, world):
         opens = [row for rows in calls[start:start + len(visit)] for row in rows
                  if row.startswith('card-open /newt-sd/Newt/Stats/sm')]
         assert sorted(opens) == expected, f'expected one archive open per month per visit: {opens}'
-        bound('Stats entry', steps[start], 26, 150)
-        bound('Calendar', steps[start + 1], 4, 12, 2)
+        bound('Stats entry', steps[start], len(expected) + STATS_SNAPSHOT_OPENS, 150)
+        bound('Calendar', steps[start + 1], 2 * STATS_SNAPSHOT_OPENS, 12, 2)
         for i in (2, 3, 4, 5, 6, 8, 9):
-            bound(f'Stats press {i}', steps[start + i], 2, 6)
+            bound(f'Stats press {i}', steps[start + i], STATS_SNAPSHOT_OPENS, 6)
         # Insights clamps at Habits and Compare. Only Compare also ignores Confirm (no Dates).
         for i in (7, 10, 11):
             work = steps[start + i].work
