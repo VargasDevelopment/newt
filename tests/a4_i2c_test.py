@@ -174,6 +174,10 @@ def main():
             for name, header, before, after, witness in (
                 ("latch", "a4_startup.h", "    gpio_set_direction(latch, GPIO_MODE_OUTPUT);\n    gpio_hold_dis(latch);",
                  "    gpio_hold_dis(latch);\n    gpio_set_direction(latch, GPIO_MODE_OUTPUT);", "wake released the battery latch too early"),
+                ("latch-hold", "a4_startup.h", "    gpio_hold_dis(latch);\n    gpio_hold_en(latch);",
+                 "    gpio_hold_dis(latch);", "left unheld the battery latch"),
+                ("latch-handoff", "a4_startup.h", "    gpio_hold_dis(latch);\n    gpio_hold_en(latch);",
+                 "    gpio_hold_en(latch);", "wake failed to take over and hold the battery latch"),
                 ("board-bus", "a4_startup.h", "if (begun != ESP_OK) return;",
                  "a4_i2c::begin();", "started a client before bus"),
                 ("prepare-cache", "a4_startup.h", "    discard_boot_clock();", "", "clock cached"),

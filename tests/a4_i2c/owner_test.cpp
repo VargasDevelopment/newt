@@ -29,7 +29,7 @@ using namespace salamander::a4_i2c;
 using namespace salamander::a4;
 extern bool light_on;
 extern bool touch_released;
-extern bool latch_high, latch_output, latch_held;
+extern bool latch_high, latch_output, latch_held, latch_released;
 extern std::string sleep_steps;
 #ifndef NEWT_PREVIEW_A4
 // task_fakes.cpp's touch loader.
@@ -910,7 +910,7 @@ void clients_test() {
 
 int main() {
     assert_power_latch();
-    assert(latch_high && latch_output && "cold boot missed the battery latch");
+    assert(latch_high && latch_output && latch_held && "cold boot missed or left unheld the battery latch");
     const uint8_t brightness[] = {0x03, 0x88};
     uint8_t clock[7]{};
     assert(read_register(Peripheral::Clock, ClockReg, clock, sizeof(clock)) == ESP_ERR_INVALID_STATE);
@@ -1023,14 +1023,15 @@ int main() {
     std::puts("PASS A4 Reading loan, RTC, B/W and gray paint, buttons and restart");
     clients_test();
     assert(light_on);
+    sleep_steps.clear();
     prepare_peripherals_for_sleep();
     assert(!light_on && "sleep left the light on");
     assert(touch_asleep && "sleep left touch awake");
     assert(sleep_steps == "hold 3; hold 12; route; hold 4; " && "sleep routed the wake pad out of order");
     assert(latch_held && latch_high && latch_output);
-    latch_output = latch_high = false;
+    latch_output = latch_high = latch_released = false;
     assert_power_latch();
-    assert(!latch_held && latch_high && latch_output && "wake failed to take over the battery latch");
+    assert(latch_released && latch_held && latch_high && latch_output && "wake failed to take over and hold the battery latch");
     assert(opened == 0 && registered == 0 && "sleep kept I2C devices open");
     uint8_t after_sleep[9]{};
     assert(read_register(Peripheral::Clock, ClockControl1Reg, after_sleep, sizeof(after_sleep)) == ESP_ERR_INVALID_STATE
