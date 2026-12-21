@@ -15,6 +15,11 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.15.1
+
+### Fix
+- **a4**: install and update Newt on the CrossPoint 2.1.0 layout
+
 ## v0.15.0
 
 ### Feat
