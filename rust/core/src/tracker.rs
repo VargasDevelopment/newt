@@ -123,8 +123,8 @@ pub struct ReadingStatsMarks {
     pub end: ReadingEnd,
 }
 
-/// Capture needs a verified idle save after a counted turn, or two on the
-/// same page. The next quiet pass consumes the request once.
+/// Idle capture needs a verified save after a counted turn, or two on the
+/// same page. Saving a label here or on Mark queues a later identity pass.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum TitleCapture {
     Waiting,
