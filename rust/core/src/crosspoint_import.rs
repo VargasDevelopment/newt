@@ -135,7 +135,7 @@ fn decode_record(b: &[u8]) -> Option<Record> {
     // Each read day has a minute of the time, and none is before Stats begin.
     let read_days = history.days.iter().map(|d| u64::from(d.count_ones())).sum::<u64>();
     let first_back = history.newest_day.saturating_sub(u32::from(STATS_FIRST_DAY)) as usize + 1;
-    let early = (first_back..CROSS_INK_HISTORY_DAYS).any(|back| bit(&history.days, back));
+    let early = (first_back..CROSS_INK_HISTORY_DAYS).any(|back| history.bit(back));
     // Older v1 writers can leave an empty import.
     let consistent = (history.seconds > 0 || undated)
         && u64::from(history.sessions) * u64::from(SESSION_SECONDS) <= u64::from(history.seconds)
@@ -171,11 +171,11 @@ fn merge(into: &mut CrossInkHistory, from: &CrossInkHistory, cross_ink: bool) {
     into.seconds = into.seconds.saturating_add(from.seconds);
     into.sessions = into.sessions.saturating_add(from.sessions);
     if !from.empty() {
-        advance(into, from.newest_day);
+        into.advance(from.newest_day);
         let oldest = from.newest_day.saturating_sub(CROSS_INK_HISTORY_DAYS as u32 - 1);
         for day in oldest..=from.newest_day {
             if from.read(day) {
-                mark(into, day);
+                into.mark(day);
             }
         }
     }
@@ -338,32 +338,6 @@ fn ledger_load<B: StatsBackend>(store: &mut B) -> StatsLoad {
     load::<LEDGER_BYTES>(store, LEDGER_NAMESPACE, LEDGER_MAGIC, valid_ledger, |_| {})
 }
 
-/// Marks a recorded day, moving the 730-day window forward when it is newer.
-fn mark(history: &mut CrossInkHistory, day: u32) {
-    advance(history, day);
-    let back = (history.newest_day - day) as usize;
-    if back < CROSS_INK_HISTORY_DAYS {
-        history.days[back / 8] |= 1 << (back % 8);
-    }
-}
-
-/// Ends the 730-day window on `day` when that is newer, marking nothing.
-fn advance(history: &mut CrossInkHistory, day: u32) {
-    if history.empty() {
-        history.newest_day = day;
-        return;
-    }
-    if day > history.newest_day {
-        let shift = (day - history.newest_day) as usize;
-        for back in (0..CROSS_INK_HISTORY_DAYS).rev() {
-            let set = back >= shift && bit(&history.days, back - shift);
-            let (byte, mask) = (back / 8, 1u8 << (back % 8));
-            history.days[byte] = if set { history.days[byte] | mask } else { history.days[byte] & !mask };
-        }
-        history.newest_day = day;
-    }
-}
-
 /// Each recorded day, newest first.
 fn recorded(history: &CrossInkHistory) -> impl Iterator<Item = u32> + '_ {
     (0..CROSS_INK_HISTORY_DAYS as u32)
@@ -380,10 +354,6 @@ fn covers(new: &CrossInkHistory, saved: &CrossInkHistory) -> bool {
         && new.sessions >= saved.sessions
         && new.newest_day >= saved.newest_day
         && recorded(saved).all(|day| new.read(day) || day.saturating_add(window) <= new.newest_day)
-}
-
-fn bit(days: &[u8; DAY_BYTES], back: usize) -> bool {
-    days[back / 8] >> (back % 8) & 1 != 0
 }
 
 /// One counted session from a complete line.
@@ -442,9 +412,9 @@ impl Tally {
                 if shown >= i64::from(STATS_FIRST_DAY) {
                     let shown = shown as u16;
                     if i64::from(shown) == day && self.reads(shown, session.seconds) {
-                        mark(&mut self.history, shown.into());
+                        self.history.mark(shown.into());
                     } else {
-                        advance(&mut self.history, shown.into());
+                        self.history.advance(shown.into());
                     }
                 }
             }

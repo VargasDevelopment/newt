@@ -592,10 +592,10 @@ fn days_outside_the_two_year_window_keep_their_time() {
 #[test]
 fn merging_adds_time_sessions_and_days_but_no_page_turns() {
     let mut ink = CrossInkHistory { seconds: 100, pages: 7, sessions: 3, finished: 1, longest_streak: 4, ..CrossInkHistory::default() };
-    mark(&mut ink, 9840);
+    ink.mark(9840);
     let mut point = CrossInkHistory { seconds: 31, sessions: 2, ..CrossInkHistory::default() };
-    mark(&mut point, 9848);
-    mark(&mut point, 9849);
+    point.mark(9848);
+    point.mark(9849);
     merge(&mut ink, &point, true);
     assert_eq!((ink.seconds, ink.sessions, ink.pages, ink.finished, ink.longest_streak), (131, 5, 7, 1, 4));
     assert_eq!(days(&ink), [9840, 9848, 9849]);
@@ -630,7 +630,7 @@ fn a_damaged_record_is_set_aside_by_the_next_import() {
 #[test]
 fn the_record_rejects_inconsistent_totals() {
     let mut history = CrossInkHistory { seconds: 120, sessions: 2, ..CrossInkHistory::default() };
-    mark(&mut history, 9849);
+    history.mark(9849);
     let record = Record { prefix: Prefix { len: 337, digest: [3; 32] }, history: CrossInkHistory { origin: ImportOrigin::CrossPoint, ..history } };
     assert_eq!(decode_record(&encode_record(&record)), Some(record));
     // Under a minute reads no day, but the day still ends the window.
@@ -638,7 +638,7 @@ fn the_record_rejects_inconsistent_totals() {
     let short = Record { history: short, ..record };
     assert_eq!(decode_record(&encode_record(&short)), Some(short));
     let mut early = history;
-    mark(&mut early, u32::from(STATS_FIRST_DAY) - 1);
+    early.mark(u32::from(STATS_FIRST_DAY) - 1);
     for broken in [
         CrossInkHistory { seconds: 0, sessions: 0, ..history },
         CrossInkHistory { seconds: 119, ..history },

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! CrossInk 2.0.0 (2cdd6117). Collapse aliases before the existing freeze
 //! boundary. A card proves neither independent readers nor disjoint counters.
-use super::io::{Files, Found, IoError, Path, read_file};
-use super::ImportResult::{self, Cancelled, Unavailable};
+use super::io::{Files, Path, read_entry, visit_files};
+use super::ImportResult::{self, Unavailable};
 use crate::crossink_stats::{self as ci, CrossInkCandidate as Slot};
 use crate::wire::{crc32, get32};
 use core::ffi::CStr;
@@ -25,52 +25,10 @@ pub(super) fn newer(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) > 0
 }
 
-pub(super) fn read<F: Files>(
-    files: &mut F, directory: &CStr, name: &[u8], bytes: &mut [u8],
-) -> Result<usize, ImportResult> {
-    let path = Path::new(&[directory.to_bytes(), b"/", name]);
-    if path.len != directory.to_bytes().len() + 1 + name.len() {
-        return Err(Unavailable);
-    }
-    let mut n = 0;
-    match read_file(files, path.c_str().map_err(|_| Unavailable)?, bytes, &mut n) {
-        Found::Failed => Err(Unavailable),
-        Found::Missing => Ok(0),
-        Found::Read => Ok(n),
-    }
-}
-
-pub(super) fn visit<F: Files>(
-    files: &mut F, directory: &CStr, cancelled: &mut dyn FnMut() -> bool,
-    mut inspect: impl FnMut(&mut F, &[u8]) -> Result<(), ImportResult>,
-) -> Result<(), ImportResult> {
-    let mut dir = match files.open_directory(directory) {
-        Ok(dir) => dir,
-        Err(IoError::Missing) => return Ok(()),
-        Err(_) => return Err(Unavailable),
-    };
-    let result = loop {
-        if cancelled() {
-            break Err(Cancelled);
-        }
-        match files.next(&mut dir) {
-            Ok(Some(entry)) => {
-                if let Err(error) = inspect(files, entry.name.to_bytes()) {
-                    break Err(error);
-                }
-            }
-            Ok(None) => break Ok(()),
-            Err(_) => break Err(Unavailable),
-        }
-    };
-    let _ = files.close_directory(dir);
-    result
-}
-
 fn owner<F: Files>(files: &mut F, directory: &CStr) -> Result<Option<Reader>, ImportResult> {
     for name in [b"stats_origin.bin".as_slice(), b"stats_origin.bin.tmp", b"stats_origin.bin.bak"] {
         let mut b = [0; 37];
-        if read(files, directory, name, &mut b)? == 37 && b[0] == 1 && get32(&b, 33) == crc32(&b[..33]) {
+        if read_entry(files, directory, name, &mut b)? == 37 && b[0] == 1 && get32(&b, 33) == crc32(&b[..33]) {
             let end = b[1..33].iter().position(|&x| x == 0).unwrap_or(32) + 1;
             if b[end..33].iter().all(|&x| x == 0) && let Some(id) = reader(&b[1..end]) {
                 return Ok(Some(id));
@@ -136,7 +94,8 @@ impl Candidate {
         if self.slot == Slot::Temp && (version != self.family || b.len() != size) {
             return None;
         }
-        if b.len() == size + 8 && version >= 3 {
+        let wrappable = if global { version >= 3 } else { version == self.family };
+        if b.len() == size + 8 && wrappable {
             if crc32(&b[..size + 4]) != get32(b, size + 4) {
                 return None;
             }
@@ -168,7 +127,7 @@ pub(super) fn select<F: Files>(
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Option<(Slot, u8)>, ImportResult> {
     let mut path = Path::new(&[root.to_bytes(), b"/.crosspoint"]);
-    let base = path.len;
+
     if let Some(name) = name {
         path.append(b"/");
         path.append(name);
@@ -176,11 +135,13 @@ pub(super) fn select<F: Files>(
     let dir = path.c_str().map_err(|_| Unavailable)?;
     let mut best: Option<Candidate> = None;
     let mut size = 0;
+    // Most cards have one reader. Only consult the migration claim if
+    // different readers have valid snapshots, including on a partial copy.
     let mut claim = None;
-    visit(files, dir, cancelled, |files, file| {
+    visit_files(files, dir, cancelled, |files, file| {
         let Some(mut next) = Candidate::parse(file, name.is_none()) else { return Ok(()) };
         let mut bytes = [0; 183];
-        let len = read(files, dir, file, &mut bytes)?;
+        let len = read_entry(files, dir, file, &mut bytes)?;
         let Some(data) = bytes.get_mut(..len) else { return Ok(()) };
         let Some(n) = next.project(data, name.is_none()) else { return Ok(()) };
         if let Some(old) = &best {
@@ -204,7 +165,6 @@ pub(super) fn select<F: Files>(
     let Some(best) = best else { return Ok(None) };
     out[size..].fill(0);
     if name.is_none() && size == ci::GLOBAL_BYTES {
-        path.truncate(base);
         path.append(b"/daily_reading_");
         path.append(best.reader.split(|&b| b == 0).next().unwrap_or_default());
         super::daily::enrich(files, path.c_str().map_err(|_| Unavailable)?, out, cancelled)?;

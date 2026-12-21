@@ -182,3 +182,33 @@ fn a_marker_still_discovers_a_late_global_and_never_freezes_after_a_read_error()
     assert_eq!(history(&mut store).seconds, 90);
     assert_eq!(store.writes, [CROSS_INK_NAMESPACE]);
 }
+
+#[test]
+fn damaged_pairs_and_invalid_daily_counters_cannot_publish_a_partial_snapshot() {
+    let mut card = Card::default();
+    let mut future = library(777);
+    future[0] = 5;
+    card.file(b"/card/.crosspoint/global_stats_crossink-simulator.bin", &future);
+    card.file(b"/card/.crosspoint/global_stats_not-a-reader.bin", &library(555));
+    card.source(b"a_1", b"stats_v7_crossink-simulator.bin", &slot(volume(7, 1), 4)[..98]);
+    let mut store = Medium::default();
+    assert_eq!(run(&mut store, &mut card, &mut Factory::default()).result, ImportResult::Nothing);
+    assert!(store.writes.is_empty());
+
+    card.file(b"/card/.crosspoint/global_stats_crossink-simulator.bin", &library(60));
+    let mut invalid = month(5, 3);
+    put32(&mut invalid, 16 + 8 * 3, 31);
+    let sum = fnv1a(&invalid[..260]);
+    put32(&mut invalid, 260, sum);
+    let dir = b"daily_reading_crossink-simulator";
+    card.source(dir, b"2026-01.a.bin", &invalid);
+    card.source(dir, b"2026-01.b.bin", &month(4, 1));
+    card.failed = Some(b"/card/.crosspoint/daily_reading_crossink-simulator/2026-01.b.bin".to_vec());
+    assert_eq!(run(&mut store, &mut card, &mut Factory::default()).result, ImportResult::Unavailable);
+    assert!(store.writes.is_empty());
+    assert_eq!(card.directory_opens, card.directory_closes);
+    card.failed = None;
+    assert_eq!(run(&mut store, &mut card, &mut Factory::default()).result, ImportResult::Done);
+    let h = history(&mut store);
+    assert_eq!((h.newest_day, h.days[0]), (9498, 3));
+}
