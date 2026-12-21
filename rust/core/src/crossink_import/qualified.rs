@@ -80,15 +80,82 @@ struct Candidate {
     sequence: Option<u32>,
 }
 
+fn split_slot(name: &[u8]) -> (&[u8], Slot) {
+    if let Some(stem) = name.strip_suffix(b".bak") {
+        (stem, Slot::Backup)
+    } else if let Some(stem) = name.strip_suffix(b".tmp") {
+        (stem, Slot::Temp)
+    } else {
+        (name, Slot::Primary)
+    }
+}
+
+fn parse_legacy(name: &[u8], target: &Target<'_>) -> Option<(u8, Slot)> {
+    let (stem, slot) = split_slot(name);
+    let stem = stem.strip_suffix(b".bin")?;
+    let family = if matches!(target, Target::Global(_)) {
+        (stem == b"global_stats").then_some(4)?
+    } else if stem == b"stats" {
+        0
+    } else if let [b's', b't', b'a', b't', b's', b'_', b'v', v @ b'4'..=b'7'] = stem {
+        v - b'0'
+    } else {
+        return None;
+    };
+    Some((family, slot))
+}
+
+fn legacy_recovery_name(target: &Target<'_>, family: u8, slot: Slot) -> Option<&'static [u8]> {
+    match (target, family, slot) {
+        (Target::Global(_), 4, Slot::Backup) => Some(b"global_stats.bin.bak"),
+        (Target::Global(_), 4, Slot::Temp) => Some(b"global_stats.bin.tmp"),
+        (Target::Book(..), 7, Slot::Backup) => Some(b"stats_v7.bin.bak"),
+        (Target::Book(..), 7, Slot::Temp) => Some(b"stats_v7.bin.tmp"),
+        (Target::Book(..), 6, Slot::Backup) => Some(b"stats_v6.bin.bak"),
+        (Target::Book(..), 6, Slot::Temp) => Some(b"stats_v6.bin.tmp"),
+        (Target::Book(..), 5, Slot::Backup) => Some(b"stats_v5.bin.bak"),
+        (Target::Book(..), 5, Slot::Temp) => Some(b"stats_v5.bin.tmp"),
+        (Target::Book(..), 4, Slot::Backup) => Some(b"stats_v4.bin.bak"),
+        (Target::Book(..), 4, Slot::Temp) => Some(b"stats_v4.bin.tmp"),
+        (Target::Book(..), 0, Slot::Backup) => Some(b"stats.bin.bak"),
+        (Target::Book(..), 0, Slot::Temp) => Some(b"stats.bin.tmp"),
+        _ => None,
+    }
+}
+
+fn qualified_family_exists<F: Files>(
+    files: &mut F, dir: &[u8], owner_id: Reader, target: &Target<'_>, family: u8,
+) -> Result<bool, ImportResult> {
+    let prefix: &[u8] = match (target, family) {
+        (Target::Global(_), 4) => b"global_stats_",
+        (Target::Book(..), 7) => b"stats_v7_",
+        (Target::Book(..), 6) => b"stats_v6_",
+        (Target::Book(..), 5) => b"stats_v5_",
+        (Target::Book(..), 4) => b"stats_v4_",
+        (Target::Book(..), 0) => b"stats_",
+        _ => return Ok(false),
+    };
+    let id = owner_id.split(|&b| b == 0).next().unwrap_or_default();
+    for suffix in [b".bin".as_slice(), b".bin.bak", b".bin.tmp"] {
+        let mut name = [0u8; 48];
+        let total = prefix.len() + id.len() + suffix.len();
+        if total > name.len() {
+            return Ok(false);
+        }
+        name[..prefix.len()].copy_from_slice(prefix);
+        name[prefix.len()..prefix.len() + id.len()].copy_from_slice(id);
+        name[prefix.len() + id.len()..total].copy_from_slice(suffix);
+        let mut probe = [0u8; 1];
+        if read_entry(files, dir, &name[..total], &mut probe)? > 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Candidate {
     fn parse(name: &[u8], target: &Target<'_>) -> Option<Self> {
-        let (stem, slot) = if let Some(stem) = name.strip_suffix(b".bak") {
-            (stem, Slot::Backup)
-        } else if let Some(stem) = name.strip_suffix(b".tmp") {
-            (stem, Slot::Temp)
-        } else {
-            (name, Slot::Primary)
-        };
+        let (stem, slot) = split_slot(name);
         let stem = stem.strip_suffix(b".bin")?;
         let (family, id) = if matches!(target, Target::Global(_)) {
             (4, stem.strip_prefix(b"global_stats_")?)
@@ -170,23 +237,48 @@ pub(super) fn select<F: Files>(
     let dir = path.c_str().map_err(|_| Unavailable)?;
     let mut best: Option<Candidate> = None;
     // Most cards have one reader. Only consult the migration claim if
-    // different readers have valid snapshots, including on a partial copy.
+    // different readers have valid snapshots, or if an interrupted migration
+    // left legacy recovery slots behind without a legacy primary.
     let mut claim = None;
+    let mut qualified_families = 0u8;
+    let mut legacy_primary = 0u8;
+    let mut legacy_backup = 0u8;
+    let mut legacy_temp = 0u8;
+    let is_book = matches!(target, Target::Book(..));
+    let load_claim = |files: &mut F, claim: &mut Option<Option<Reader>>| -> Result<Option<Reader>, ImportResult> {
+        if claim.is_none() {
+            let mut id = owner(files, dir.to_bytes())?;
+            if id.is_none() && is_book {
+                id = owner(files, &dir.to_bytes()[..root_len])?;
+            }
+            *claim = Some(id);
+        }
+        Ok(claim.flatten())
+    };
     visit_files(files, dir, cancelled, |files, file| {
+        if let Some((family, slot)) = parse_legacy(file, &target) {
+            let bit = 1u8 << family;
+            match slot {
+                Slot::Primary => legacy_primary |= bit,
+                Slot::Backup => legacy_backup |= bit,
+                Slot::Temp => legacy_temp |= bit,
+                _ => {}
+            }
+            return Ok(());
+        }
         let Some(mut next) = Candidate::parse(file, &target) else { return Ok(()) };
+        qualified_families |= 1u8 << next.family;
         let mut bytes = [0; 183];
         let len = read_entry(files, dir.to_bytes(), file, &mut bytes)?;
         let Some(data) = bytes.get_mut(..len) else { return Ok(()) };
         let Some(n) = next.project(data, &target) else { return Ok(()) };
         if let Some(old) = &best {
-            if old.reader != next.reader && claim.is_none() {
-                let mut id = owner(files, dir.to_bytes())?;
-                if id.is_none() && matches!(target, Target::Book(..)) {
-                    id = owner(files, &dir.to_bytes()[..root_len])?;
-                }
-                claim = Some(id);
-            }
-            if !next.preferred(old, claim.flatten()) {
+            let owner_id = if old.reader != next.reader {
+                load_claim(files, &mut claim)?
+            } else {
+                claim.flatten()
+            };
+            if !next.preferred(old, owner_id) {
                 return Ok(());
             }
         }
@@ -194,5 +286,38 @@ pub(super) fn select<F: Files>(
         best = Some(next);
         Ok(())
     })?;
+    // CrossInk moves the primary before .bak/.tmp. If migration was interrupted
+    // mid-rename, evaluate the owner's remaining legacy recovery slots in the
+    // same sequence selection (never when a legacy primary is present).
+    let split = (legacy_backup | legacy_temp) & !legacy_primary & qualified_families;
+    if split != 0 && let Some(owner_id) = load_claim(files, &mut claim)? {
+        for family in 0..8u8 {
+            let bit = 1u8 << family;
+            if (split & bit) == 0 {
+                continue;
+            }
+            let owner_local = best.as_ref().is_some_and(|b| b.reader == owner_id && b.family == family)
+                || qualified_family_exists(files, dir.to_bytes(), owner_id, &target, family)?;
+            if !owner_local {
+                continue;
+            }
+            for (slot, mask) in [(Slot::Backup, legacy_backup), (Slot::Temp, legacy_temp)] {
+                if (mask & bit) == 0 {
+                    continue;
+                }
+                let Some(file) = legacy_recovery_name(&target, family, slot) else { continue };
+                let mut bytes = [0; 183];
+                let len = read_entry(files, dir.to_bytes(), file, &mut bytes)?;
+                let Some(data) = bytes.get_mut(..len) else { continue };
+                let mut next = Candidate { reader: owner_id, family, slot, sequence: None };
+                let Some(n) = next.project(data, &target) else { continue };
+                if let Some(old) = &best && !next.preferred(old, Some(owner_id)) {
+                    continue;
+                }
+                target.retain(&data[..n], next.slot);
+                best = Some(next);
+            }
+        }
+    }
     Ok(best.map(|winner| winner.reader))
 }

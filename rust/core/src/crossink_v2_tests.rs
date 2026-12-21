@@ -251,3 +251,49 @@ fn daily_counters_must_individually_qualify_for_a_streak() {
         assert_eq!(h.seconds, 240);
     }
 }
+
+#[test]
+fn interrupted_migration_includes_owner_legacy_recovery_slots_for_global_and_books() {
+    let mut card = Card::default();
+    let owner_id = b"crossink-001122334455";
+    card.file(b"/card/.crosspoint/stats_origin.bin", &claim(owner_id));
+    // Global: qualified primary at seq 10, unrenamed legacy backup at seq 11 (no legacy primary).
+    card.file(b"/card/.crosspoint/global_stats_crossink-001122334455.bin", &slot(library(100), 10));
+    card.file(b"/card/.crosspoint/global_stats.bin.bak", &slot(library(220), 11));
+    // Book a_1: qualified primary at seq 10, unrenamed legacy backup at seq 11 (root claim applies).
+    card.source(b"a_1", b"stats_v7_crossink-001122334455.bin", &slot(volume(7, 100), 10));
+    card.source(b"a_1", b"stats_v7.bin.bak", &slot(volume(7, 250), 11));
+    // Book b_2: corrupt qualified primary + valid legacy backup beats another reader.
+    let mut corrupt = slot(volume(7, 999), 12);
+    corrupt[10] ^= 0xff;
+    card.source(b"b_2", b"stats_v7_crossink-001122334455.bin", &corrupt);
+    card.source(b"b_2", b"stats_v7.bin.bak", &slot(volume(7, 330), 11));
+    card.source(b"b_2", b"stats_v7_crossink-000000000001.bin", &slot(volume(7, 10), 99));
+
+    let mut store = Medium::default();
+    let report = run(&mut store, &mut card, &mut Factory::default());
+    assert_eq!((report.result, report.sources), (ImportResult::Done, 2));
+    assert_eq!(history(&mut store).seconds, 220);
+    assert_eq!(get32(&store.source(b"a_1").copy.bytes, 3), 250);
+    assert_eq!(get32(&store.source(b"b_2").copy.bytes, 3), 330);
+}
+
+#[test]
+fn legacy_recovery_slots_are_excluded_when_legacy_primary_exists_or_owner_differs() {
+    let mut card = Card::default();
+    card.file(b"/card/.crosspoint/stats_origin.bin", &claim(b"crossink-001122334455"));
+    // Legacy primary present alongside qualified primary -> separate family, do not mix .bak.
+    card.file(b"/card/.crosspoint/global_stats_crossink-001122334455.bin", &slot(library(100), 10));
+    card.file(b"/card/.crosspoint/global_stats.bin", &slot(library(50), 9));
+    card.file(b"/card/.crosspoint/global_stats.bin.bak", &slot(library(999), 11));
+    // Book with per-book origin naming a different reader -> do not attribute legacy .bak to simulator.
+    card.source(b"a_1", b"stats_origin.bin", &claim(b"crossink-aabbccddeeff"));
+    card.source(b"a_1", b"stats_v7_crossink-simulator.bin", &slot(volume(7, 120), 10));
+    card.source(b"a_1", b"stats_v7.bin.bak", &slot(volume(7, 888), 11));
+
+    let mut store = Medium::default();
+    let report = run(&mut store, &mut card, &mut Factory::default());
+    assert_eq!((report.result, report.sources), (ImportResult::Done, 1));
+    assert_eq!(history(&mut store).seconds, 100);
+    assert_eq!(get32(&store.source(b"a_1").copy.bytes, 3), 120);
+}
