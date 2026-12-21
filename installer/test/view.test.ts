@@ -119,6 +119,52 @@ async function newtSurvey(): Promise<Survey> {
   return { firmware: { name: firmwareName(identity), image, identity, target: X3.id }, plan: found };
 }
 
+function optOutHref(root: Element): string | undefined {
+  return all(root, 'a').find((node) => node.textContent === 'open this page without counting')?.attributes.get('href');
+}
+
+// The opt-out reopens this screen uncounted: its link is the screen's own
+// checked state, never the incoming link.
+describe('the count opt-out link', () => {
+  const OPT_OUT = '?nocount&debug&internal';
+  const a4Choices = { choices: readChoices('#orientation=portrait&sleep-screen=book-progress,last-7-days&password=x', A4), device: A4.id };
+
+  it.each([
+    ['an A4 picked from two', { device: A4, others: [X3] }, '#device=eego-a4'],
+    ['an X3 picked from two', { device: X3, others: [A4] }, '#device=xteink-x3'],
+    ['the only offered device', { device: X3 }, ''],
+    ['Concierge choices', { device: A4, others: [X3], concierge: a4Choices }, '#device=eego-a4&orientation=portrait&sleep-screen=book-progress%2Clast-7-days'],
+    ['Send mode', { device: A4, others: [X3], concierge: a4Choices, sending: true }, '#device=eego-a4&orientation=portrait&sleep-screen=book-progress%2Clast-7-days&send=1'],
+  ] as const)('keeps %s', (_name, view, hash) => {
+    vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
+    const root = new Element('main');
+    render(root as unknown as HTMLElement, { ...view, screen: { kind: 'start' } }, actions, { status: 'loading' }, OPT_OUT);
+    expect(optOutHref(root)).toBe(`${OPT_OUT}${hash}`);
+  });
+
+  it('follows a pick on the chooser and each change of Send mode', () => {
+    vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
+    const root = new Element('main');
+    const page = root as unknown as HTMLElement;
+    renderChooser(page, [X3, A4], () => {}, '?nocount', '#orientation=portrait');
+    expect(optOutHref(root)).toBe('?nocount#orientation=portrait');
+    const concierge = { choices: readChoices('#orientation=portrait', A4), device: A4.id };
+    const view = { device: A4, others: [X3], concierge, screen: { kind: 'start' } } as const;
+    render(page, view, actions, { status: 'loading' }, '?nocount');
+    expect(optOutHref(root)).toBe('?nocount#device=eego-a4&orientation=portrait');
+    render(page, { ...view, sending: true }, actions, { status: 'loading' }, '?nocount');
+    expect(optOutHref(root)).toBe('?nocount#device=eego-a4&orientation=portrait&send=1');
+    render(page, view, actions, { status: 'loading' }, '?nocount');
+    expect(optOutHref(root)).toBe('?nocount#device=eego-a4&orientation=portrait');
+  });
+
+  it('is absent when the page does not count', () => {
+    const root = renderView({ device: A4, others: [X3], screen: { kind: 'start' } });
+    expect(optOutHref(root)).toBeUndefined();
+    expect(root.textContent).toContain('This page sends no install counts.');
+  });
+});
+
 function renderView(view: View, overrides: Partial<Actions> = {}, offer: NewtOffer = { status: 'loading' }): Element {
   vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
   const root = new Element('main');
@@ -459,7 +505,7 @@ describe('a page for more than one device', () => {
     vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
     const root = new Element('main');
     renderChooser(root as unknown as HTMLElement, [X3, A4], () => {}, '?nocount');
-    expect(all(root, 'a').find((node) => node.textContent === 'open this page without counting')?.attributes.get('href')).toBe('?nocount');
+    expect(optOutHref(root)).toBe('?nocount');
   });
 
   it('sends a reader who connected another offered device to its install', () => {

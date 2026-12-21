@@ -9,7 +9,7 @@ import { checkFile, checkNewt, type Firmware } from './image.ts';
 import { createNewtOffer, revokeNewtOfferOnPageHide } from './offer.ts';
 import { Session } from './session.ts';
 import { usbLink } from './setup-usb.ts';
-import { debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, wantsSend } from './setup.ts';
+import { chooserHash, debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, wantsSend } from './setup.ts';
 import { type Concierge, desktopLinux, type NewtOffer, render, renderChooser, stopFeedback } from './view.ts';
 
 // The page's own copy of Newt (GitHub Release downloads send no CORS header),
@@ -167,9 +167,9 @@ function install(device: TargetProfile): void {
     switchDevice,
   };
 
-  let optOutHref: string | undefined;
+  let optOut: string | undefined;
   const linux = desktopLinux(navigator.userAgent);
-  const show = () => render(root, { device, screen: session.screen, setup: setup?.screen, concierge, sending, setupCancelled, linux, others }, actions, offer, optOutHref);
+  const show = () => render(root, { device, screen: session.screen, setup: setup?.screen, concierge, sending, setupCancelled, linux, others }, actions, offer, optOut);
   if (debugEnabled) session.subscribe((screen) => console.log(`newt: screen ${screen.kind}${screen.kind === 'error' ? ` ${screen.problem.code}` : ''}`));
   // The browser's error stays on this computer: the console and the screen's Details, never the counts.
   session.subscribe((screen) => {
@@ -177,7 +177,7 @@ function install(device: TargetProfile): void {
     if (screen.kind === 'error' && screen.problem.code === 'no-connection' && screen.problem.detail) console.debug(`newt: no connection: ${screen.problem.detail}`);
   });
   session.subscribe(show);
-  optOutHref = observeCounts(session);
+  optOut = observeCounts(session);
   // Once the new Newt runs, its setup takes over the page. Only Newt takes it.
   session.subscribe((screen) => {
     if (screen.kind === 'done' && screen.restarted && screen.survey.firmware.identity.kind === 'newt') startSetup(installedPort);
@@ -215,5 +215,5 @@ else {
   renderChooser(root, offered, (device) => {
     history.replaceState(null, '', deviceHash(location.hash, device.id));
     install(device);
-  }, countsOptOut());
+  }, countsOptOut(), SETUP_FROM_COMPUTER ? chooserHash(location.hash, offered) : '');
 }

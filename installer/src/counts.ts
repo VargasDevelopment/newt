@@ -47,7 +47,8 @@ function connection({ firmware, plan }: Survey): Connection {
   };
 }
 
-// The footer's opt-out link when this load counts; undefined when it does not.
+// The query of the footer's opt-out link when this load counts; undefined when
+// it does not. The view adds the screen's checked fragment (setup.ts pageHash).
 // The device chooser shows it before any count: counting starts with a device.
 export function countsOptOut(): string | undefined {
   try {
@@ -66,8 +67,8 @@ export function countsOptOut(): string | undefined {
   }
 }
 
-// Call after the page's other listeners. Return the opt-out link for the footer
-// only when the page can count. A failed observer stays silent for this load.
+// Call after the page's other listeners. Return the opt-out link's query for
+// the footer only when the page can count. A failed observer stays silent for this load.
 export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscribe'>): string | undefined {
   try {
     const optOut = countsOptOut();
