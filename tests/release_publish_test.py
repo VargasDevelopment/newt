@@ -1108,6 +1108,21 @@ class ReleasePublishTests(unittest.TestCase):
             x3.simulator.write_text(release_publish.json.dumps(record | change))
             self.assertTrue(x3.qualify(previous))
 
+    def test_x3_receipts_must_not_report_a_failure(self):
+        previous = '0.2.0-alpha.0'
+        x3 = TargetRelease.checked(X3.id, self.candidate(X3, IMAGE))
+        # The default receipts omit status, as older X3 receipts do.
+        self.assertEqual(x3.qualify(previous), [])
+        for path in (x3.bench, x3.simulator):
+            record = release_publish.json.loads(path.read_bytes())
+            for status in ('FAIL', 1, None):
+                with self.subTest(path=path.name, status=status):
+                    path.write_text(release_publish.json.dumps(record | {'status': status}))
+                    self.assertEqual(x3.qualify(previous), ['Both xteink-x3 receipts must pass'])
+            path.write_text(release_publish.json.dumps(record | {'status': 'PASS'}))
+            self.assertEqual(x3.qualify(previous), [])
+            path.write_text(release_publish.json.dumps(record))
+
     def test_refuses_missing_or_wrong_target_qualification(self):
         github = FakeGitHub()
         previous = {'newt-eego-a4.bin': A4_IMAGE, 'newt-eego-a4.manifest': b'older manifest'}

@@ -177,6 +177,7 @@ CONTROLS = (
     ("        elif upgrade.get('kind', 'simulator') != 'simulator':", '        elif False:',
      'test_upgrade_receipts_bind_the_proof_and_device'),
     ("record.get('status', 'PASS') != 'PASS'", 'False', 'test_upgrade_receipts_bind_the_proof_and_device'),
+    ("record.get('status', 'PASS') != 'PASS'", 'False', 'test_x3_receipts_must_not_report_a_failure'),
     ("            bench['boot_proof'] = 'factory-slot-readback'", '            pass',
      'test_upgrade_receipts_bind_the_proof_and_device'),
     ('or (previous is not None and baseline != previous)', '', 'test_refuses_missing_or_wrong_target_qualification'),
