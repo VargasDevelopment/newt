@@ -870,15 +870,15 @@ STATS_CONTROLS = (
 
 def control_selection(part=None):
     if part is None:
-        return True, STATS_CONTROLS
+        return True, tuple(name for name, *_ in STATS_CONTROLS)
     if part == "1/2":
-        return True, STATS_CONTROLS[:PART1_STATS_COUNT]
+        return True, tuple(name for name, *_ in STATS_CONTROLS[:PART1_STATS_COUNT])
     if part == "2/2":
-        return False, STATS_CONTROLS[PART1_STATS_COUNT:]
+        return False, tuple(name for name, *_ in STATS_CONTROLS[PART1_STATS_COUNT:])
     raise ValueError(f"unknown control part: {part!r}")
 
 
-def run_controls(include_prefix, selected):
+def run_controls(include_prefix, selected_names):
     if include_prefix:
         stats_content_id.controls()
         misplaced = rust_preview.control([], a4=True, optimize=False, dependencies=[
@@ -894,7 +894,10 @@ def run_controls(include_prefix, selected):
         # The preview board cannot swap cards mid-visit. Change the generation
         # seen on the second view without changing a single ledger byte.
         remount(rust_preview.control([REMOUNT_SWAP], a4=True, optimize=False))
-    for name, edit, journey, message in selected:
+    wanted = set(selected_names)
+    for name, edit, journey, message in STATS_CONTROLS:
+        if name not in wanted:
+            continue
         edits = [REMOUNT_SWAP, edit] if journey == "remount" else [edit]
         broken = rust_preview.control(edits, a4=True, optimize=False)
         try:

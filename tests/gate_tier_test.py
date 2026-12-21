@@ -260,8 +260,10 @@ class ControlSelectionTests(unittest.TestCase):
                     a4_stats.main(phase.command[3:])
             prefixes = [call.args[0] for call in run.call_args_list]
             self.assertEqual(prefixes.count(True), 1)
-            selected = [row for call in run.call_args_list for row in call.args[1]]
-            self.assertCountEqual(selected, a4_stats.STATS_CONTROLS)
+            selected = [name for call in run.call_args_list for name in call.args[1]]
+            expected_names = [name for name, *_ in a4_stats.STATS_CONTROLS]
+            self.assertEqual(len(set(expected_names)), len(expected_names))
+            self.assertCountEqual(selected, expected_names)
 
         for flags in (['--part=1/2'], ['--cases-only', '--part=1/2'], ['--negative-controls', '--part=1/2'],
                       ['--controls-only', '--part=1/3'], ['--controls-only', '--part=1/2', '--part=2/2'],
