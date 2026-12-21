@@ -1,6 +1,20 @@
 //! Frozen cardSilent/checkSelection; physical effects are short required loans.
 use super::{SelectionAuthority, flag};
-use crate::{durable::{Backend, Load}, library_name::name_bytes, selected_book::SelectedBookStore};
+use crate::{durable::{Backend, Load}, library_name::name_bytes, sd_resume::SdResumeRecord,
+    selected_book::SelectedBookStore};
+
+/// Boot's answer for a warm RTC selection checked against the mounted card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WarmCheck {
+    /// The warm copy stays, with the card's verdict in the flags.
+    Kept,
+    /// The card's own answer is authority: its book, or `Empty` for none.
+    Replaced(Load<SdResumeRecord>),
+}
+
+fn same_selection(a: &SdResumeRecord, b: &SdResumeRecord) -> bool {
+    name_bytes(&a.filename) == name_bytes(&b.filename) && a.digest == b.digest
+}
 
 /// Real reading-state/card/session observations, supplied per operation. No
 /// fallback when allocation/mount/session is absent: caller implements the
@@ -39,12 +53,34 @@ impl SelectionAuthority {
         if verification_pending() { return true; }
         if !self.has(flag::UNCONFIRMED) { return true; }
         let result = SelectedBookStore::new(backend).load();
-        let silent = self.card_silent(&result, backend, card);
-        let matching = !silent && match &result {
-            Load::Loaded(durable) => name_bytes(&self.identity.filename) == name_bytes(&durable.filename)
-                && self.identity.digest == durable.digest,
+        self.check_loaded(&result, backend, card)
+    }
+    /// Boot's check of the warm RTC copy it restored, from one read of the
+    /// card's record. RTC is only a checked copy: unless its commit was still
+    /// `pending` at sleep, it yields to a card that names another book, or
+    /// that answers it holds no selection file (`no_file`), as after a swap
+    /// while asleep. A pending choice keeps its commit owed, stays and is
+    /// reported as not verified; a silent card or a damaged, unreadable or
+    /// corrupt record keeps the warm copy too.
+    pub fn check_warm_selection<B: Backend>(&mut self, backend: &mut B, pending: bool,
+        card: &mut CardObservation<'_, B>, no_file: &mut dyn FnMut(&mut B) -> bool) -> WarmCheck {
+        self.set(flag::COMMIT_OWED, pending);
+        let result = SelectedBookStore::new(backend).load();
+        let replaced = !pending && match &result {
+            Load::Loaded(durable) => !same_selection(&self.identity, durable),
+            Load::Empty => no_file(backend),
             _ => false,
         };
+        if replaced { return WarmCheck::Replaced(result); }
+        if !self.check_loaded(&result, backend, card) { self.set(flag::CARD_MISSING, true); }
+        // The card holds the choice: no commit stays owed.
+        if !self.has(flag::UNCONFIRMED) { self.set(flag::COMMIT_OWED, false); }
+        WarmCheck::Kept
+    }
+    fn check_loaded<B: Backend>(&mut self, result: &Load<SdResumeRecord>, backend: &mut B,
+        card: &mut CardObservation<'_, B>) -> bool {
+        let silent = self.card_silent(result, backend, card);
+        let matching = !silent && matches!(result, Load::Loaded(durable) if same_selection(&self.identity, durable));
         self.set(flag::SAVE_FAILED, !silent && !matching);
         self.set(flag::UNCONFIRMED, silent || self.has(flag::SAVE_FAILED));
         if !self.has(flag::UNCONFIRMED) && !backend.readback_durable() {
@@ -65,3 +101,7 @@ impl SelectionAuthority {
         self.selection_verified(verified)
     }
 }
+
+#[cfg(test)]
+#[path = "card_tests.rs"]
+mod tests;

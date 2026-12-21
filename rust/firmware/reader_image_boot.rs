@@ -7,13 +7,21 @@ use crate::{app_image::{Application, Home}, home_startup::CardPort,
     reading_state_medium::MountedStateMedium,
     retained_runtime::{record::{self, BootSnapshot, SleepRecord, Status}, wake::{Attempt, UNAVAILABLE}}};
 use newt_c3_board::Error;
-use newt_core::{app::Screen, durable::Load, progress::Locator, selected_book::SelectedBookStore,
-    selection_authority::{flag, CardObservation}};
+use newt_core::{app::Screen, durable::{Codec, Load}, progress::Locator,
+    selected_book::{SelectedBookCodec, SelectedBookStore},
+    selection_authority::{flag, CardObservation, WarmCheck}};
 use newt_native_io::OsNative;
 use newt_native_storage::{Authority, Native, reading_state::ReadingStateRouter};
 
 type Store<'s, 'io> = ReadingStateRouter<'s, NvsBlobBackend<'s, crate::sdk::Sdk552>,
     OsNative<'io>, MountedStateMedium<'s, 's, 's, 'io, OsNative<'io>>>;
+
+/// The mounted card's answer whether this book's file is on it; `None` when
+/// it gives none.
+pub(super) fn book_on_card(store: &mut Store<'_, '_>, name: &[u8]) -> Option<bool> {
+    let mut buf = [0; BOOK_PATH_BYTES];
+    store.file_at(book_path(name, &mut buf)?)
+}
 
 pub(super) struct NoCancel;
 impl Authority for NoCancel { fn cancelled(&self) -> bool { false } }
@@ -44,27 +52,27 @@ impl Runtime {
     // Boot-only restore records must leave the stack before the UI loop starts.
     #[inline(never)]
     pub(super) fn boot_restore(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
-        boot: &BootSnapshot, trace: crate::reader_action::Trace<'_>,
+        snapshot: &BootSnapshot, trace: crate::reader_action::Trace<'_>,
     ) -> bool {
+        let mut boot = *snapshot;
         let power_on = boot.reset == newt_c3_board::Boot::POWER_ON_RESET;
         self.settings = home.preferences.settings();
         self.reader_ui.draft = self.settings;
         self.reader_ui.preferences_writable = home.preferences.writable();
         let mut target = home.load_boot_resume(power_on, &mut self.saves);
         let mut durable = false;
-        let retained = home.retained_sd_identity().ok()
-            .filter(|identity| record::retained_selection(boot, identity));
-        #[cfg(feature = "embedded-sample")]
-        let retained_sample = record::classify_boot(boot.deep_wake, boot.software_reset, &boot.record)
-                != record::Boot::OtherReset
-            && record::join_words(boot.record.book_low, boot.record.book_high) == crate::sample_epub::IDENTITY
-            && record::validate(&boot.record, crate::sample_epub::IDENTITY, false) == Status::Valid;
+        let mut retained = home.retained_sd_identity().ok()
+            .filter(|identity| record::retained_selection(&boot, identity));
+        // The card's own selection, when it replaced the warm copy.
+        let mut card_selection = None;
         if let Some(identity) = retained.as_ref() {
             self.restore_boot_identity(identity);
-            *self.selection.flags_mut() |= flag::UNCONFIRMED;
-        }
-        if retained.is_some() {
+            let pending = boot.record.selection_pending();
+            // Unverified, and a commit owed before sleep is owed after it.
+            *self.selection.flags_mut() |= flag::UNCONFIRMED | if pending { flag::COMMIT_OWED } else { 0 };
             let restored = self.with_store_io(home, |this, store, io, _log, _board| {
+                // A card without the chosen book is not the card that owes it.
+                let pending = pending && book_on_card(store, &this.selection.identity().filename) != Some(false);
                 let generation = &mut this.cover_generation;
                 let mut card = CardObservation {
                     reading_state_unavailable: &mut |store| newt_core::reading_stats_store::StatsBackend::reading_state_unavailable(store),
@@ -74,23 +82,41 @@ impl Runtime {
                     count_denied_if_session: &mut |_| {},
                     home_cover_changed: &mut |_| *generation = generation.wrapping_add(1),
                 };
-                if !this.selection.check_selection(store, &mut || false, &mut card) {
-                    *this.selection.flags_mut() |= flag::CARD_MISSING;
+                match this.selection.check_warm_selection(store, pending, &mut card,
+                    &mut |store| store.absent(SelectedBookCodec::NAMESPACE)) {
+                    WarmCheck::Kept => Ok(this.load_progress(store, trace, None)),
+                    WarmCheck::Replaced(selected) => Err(selected),
                 }
-                this.load_progress(store, trace, None)
             });
             match restored {
-                Ok(loaded) => self.projection.defer(self.selection.book_id(), self.saved.locator, loaded == Load::Loaded(())),
+                Ok(Ok(loaded)) => self.projection.defer(self.selection.book_id(), self.saved.locator, loaded == Load::Loaded(())),
+                Ok(Err(selected)) => card_selection = Some(selected),
                 Err(_) => *self.selection.flags_mut() |= flag::CARD_MISSING,
             }
-        } else {
+        }
+        if card_selection.is_some() {
+            // A card that replaced the warm selection (a swap while asleep)
+            // owns this wake: none of the sleep record's route, notices or
+            // page may describe its books, so boot restores as a deep wake
+            // with no RTC copy.
+            retained = None;
+            self.selection.reset(&mut || {}, &mut || self.projection.clear_title());
+            boot.record = SleepRecord::default();
+            let _ = writeln!(home.bus.log, "Newt wake: the card's selection replaced the warm copy");
+        }
+        #[cfg(feature = "embedded-sample")]
+        let retained_sample = record::classify_boot(boot.deep_wake, boot.software_reset, &boot.record)
+                != record::Boot::OtherReset
+            && record::join_words(boot.record.book_low, boot.record.book_high) == crate::sample_epub::IDENTITY
+            && record::validate(&boot.record, crate::sample_epub::IDENTITY, false) == Status::Valid;
+        if retained.is_none() {
             // The router can load the sample's NVS record with no mounted SD.
             // A cold missing card is Empty plus its actual unavailable fact,
             // rather than a synthetic failed mounted-I/O capability.
             home.with_state_store(|_, store| {
-                let selected = if power_on && target.committed_book() != 0 {
+                let selected = card_selection.unwrap_or_else(|| if power_on && target.committed_book() != 0 {
                     SelectedBookStore::new(store).load_book(target.committed_book())
-                } else { SelectedBookStore::new(store).load() };
+                } else { SelectedBookStore::new(store).load() });
                 if selected == Load::Empty && newt_core::reading_stats_store::StatsBackend::reading_state_unavailable(store) {
                     *self.selection.flags_mut() |= flag::CARD_MISSING;
                 }
@@ -152,7 +178,9 @@ impl Runtime {
             let record = &boot.record;
             home.bus.board.take_sleep_frame(record.checksum).filter(|_| {
                 boot.deep_wake && boot.gpio_wake && !boot.software_reset
-                    && record.rejected_sleep == 0 && record.recovery == 0 && record.checkpoint_saved == 1
+                    && record.rejected_sleep == 0 && record.checkpoint_saved == 1
+                    // The live selection check below gates the frame, not the sleep-time bit.
+                    && record.recovery & !SleepRecord::SELECTION_PENDING == 0
                     && expected.durable_present && self.saved.same_checkpoint(&record.progress())
                     && record.reader_view() == Some(self.settings) && home.preferences.view_restored
                     && retained.is_some() && self.selection.selection_verified(&mut || self.session.is_none())
@@ -160,7 +188,7 @@ impl Runtime {
             })
         };
         let mut consumed = SleepRecord::default();
-        let report = home.restore_retained_boot(boot, &mut consumed, &mut ui.app,
+        let report = home.restore_retained_boot(&boot, &mut consumed, &mut ui.app,
             Some(&mut self.saved), expected);
         if durable && !report.restored {
             ui.app.screen = Screen::EpubReading;

@@ -103,6 +103,7 @@ impl Runtime {
             self.observe_destination(retained.resume_screen == Screen::EpubReading as u32, destination);
         }
         retained.recovery |= self.saves.retained();
+        if self.selection.commit_pending() { retained.recovery |= SleepRecord::SELECTION_PENDING; }
         retained.checksum = retained.checksum();
         self.saves.set_fold_owed(self.statistics.fold_owed);
         let notice = self.saves.publish();

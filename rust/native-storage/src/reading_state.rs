@@ -46,6 +46,20 @@ pub use listing::MAX_LISTING_ENTRIES;
 
 // The original's `char file[80]` and its `sizeof file+16` side names.
 type FileName = Text<80>;
+
+/// The card file holding namespace `name`.
+fn file_name<N: Native, M: StateMedium<N>>(name: &str) -> Option<FileName> {
+    let mut file = FileName::empty();
+    let written = file
+        .write_str(if stats_namespace(name) { M::STATS } else { M::STATE })
+        .is_ok()
+        && file.write_char('/').is_ok()
+        && name
+            .chars()
+            .all(|c| file.write_char(if c == '_' { '-' } else { c }).is_ok())
+        && file.write_str(".nrs").is_ok();
+    written.then_some(file)
+}
 type SideName = Text<96>;
 const KEYS: [&str; 3] = ["digest", SLOT_KEYS[0], SLOT_KEYS[1]];
 const ATTEMPTS: u32 = 32;
@@ -197,18 +211,9 @@ impl Record {
 
     fn path<N: Native, M: StateMedium<N>>(&mut self, name: &str) -> bool {
         self.stats = stats_namespace(name);
-        let mut file = FileName::empty();
-        if file
-            .write_str(if self.stats { M::STATS } else { M::STATE })
-            .is_err()
-            || file.write_char('/').is_err()
-            || name
-                .chars()
-                .any(|c| file.write_char(if c == '_' { '-' } else { c }).is_err())
-            || file.write_str(".nrs").is_err()
-        {
+        let Some(file) = file_name::<N, M>(name) else {
             return false;
-        }
+        };
         self.file = file;
         true
     }
@@ -770,6 +775,28 @@ impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
         }
     }
 
+    /// True only when a mounted card answers that `name` has no file. A
+    /// damaged file, which a read-only open reports as Missing, is not absent.
+    fn absent(&mut self, name: &str) -> bool {
+        file_name::<N, M>(name).is_some_and(|file| self.file_at(&file) == Some(false))
+    }
+
+    /// A mounted card's answer whether a regular file is at `path`. No card,
+    /// or a failed read, gives no answer.
+    fn file_at(&mut self, path: &str) -> Option<bool> {
+        if !self.mounted() {
+            return None;
+        }
+        match self.io.call(|n| n.stat(path, false)) {
+            Ok(info) => Some(info.kind == Kind::Regular),
+            Err(Error::Missing) => Some(false),
+            Err(_) => {
+                self.facts.note(self.io.errno);
+                None
+            }
+        }
+    }
+
     fn readback_durable(&self) -> bool {
         self.active.as_ref().is_none_or(|slot| !slot.buffered)
     }
@@ -874,6 +901,20 @@ impl<'s, L: Backend, N: Native, M: StateMedium<N>> ReadingStateRouter<'s, L, N, 
     pub fn state_folder(&mut self) -> StorageOpen {
         self.end();
         self.state.state_folder()
+    }
+
+    /// Whether a mounted card answers that reading-state `namespace` has no
+    /// file. Load reports a damaged file as Empty too; this tells them apart.
+    pub fn absent(&mut self, namespace: &str) -> bool {
+        self.end();
+        reading_state_namespace(namespace) && self.state.absent(namespace)
+    }
+
+    /// A mounted card's answer whether a regular file, such as a book, is at
+    /// card `path`. No card, or a failed read, gives no answer.
+    pub fn file_at(&mut self, path: &str) -> Option<bool> {
+        self.end();
+        self.state.file_at(path)
     }
 }
 

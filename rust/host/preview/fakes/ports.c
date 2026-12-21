@@ -642,7 +642,10 @@ void nb_delay_ms(uint32_t ms) {
         step_painted = 0;
         if (card_out && (long)script_next == preview_conf_long("card.return.press", -1)) {
             card_out = 0, card_returned = 1;
-            if (unlink(preview_path("card")) != 0 || rename(preview_path("removed-card"), preview_path("card")) != 0)
+            /* "card.return.from=DIR" inserts that folder instead: another card. */
+            const char *from = preview_conf("card.return.from");
+            if (unlink(preview_path("card")) != 0
+                || rename(preview_path(from && *from ? from : "removed-card"), preview_path("card")) != 0)
                 fixture_unexpected("card return");
         }
 #ifdef NEWT_PREVIEW_A4
