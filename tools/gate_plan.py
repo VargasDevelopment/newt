@@ -37,6 +37,7 @@ FULL_FLAGS = frozenset(("--full",))
 UNIT_TESTS = (("sd_shared_bus_test.cpp", "sd-shared-bus-tests"),)
 
 INSTALLER_PARTS = ("1/2", "2/2")
+A4_STATS_PARTS = ("1/2", "2/2")
 
 # The quick development pre-gate (tools/check.py --suite quick): tooling and
 # policy tests, build boundaries, generator checks, the native unit binary and
@@ -46,7 +47,9 @@ QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "
          *(f"installer_test.py --controls-only --part={part}" for part in INSTALLER_PARTS),
          "wordmark_stop_test.py", "clean_export_test.py", "history_fixtures_test.py", "repo_files_test.py", "crt_bundle_test.py", "update_publish_test.py", "update_targets_test.py", "release_publish_test.py --negative-controls", "nightly_test.py --negative-controls", "catalog_test.py --negative-controls", "ota_rollout_journey_test.py --negative-controls", "release_tag_test.py", "release_prepare_test.py", "nvs_namespaces_test.py", "reader_startup_test.py", "reader_recovery_test.py", "salamander_board_leaves_test.py", "a4_image_test.py", "a4_i2c_test.py --negative-controls", "a4_power_test.py --negative-controls", "a4_battery_test.py --negative-controls", "a4_sweep_gate_test.py --negative-controls", "wifi_tx_cap_test.py --negative-controls", "a4_display_test.py", "a4_wake_trace_test.py", "a4_touch_journey_test.py --negative-controls", "a4_confirm_row_test.py --negative-controls", "a4_wifi_keyboard_test.py --negative-controls",
          *(f"{script} --negative-controls" for script in gate_tier.A4_REPAINT_TESTS),
-         "a4_books_paging_test.py --negative-controls", "a4_stats_touch_test.py --negative-controls", "a4_add_books_touch_test.py --negative-controls", "a4_developer_unlock_test.py --negative-controls",
+         "a4_books_paging_test.py --negative-controls", "a4_stats_touch_test.py --cases-only",
+         *(f"a4_stats_touch_test.py --controls-only --part={part}" for part in A4_STATS_PARTS),
+         "a4_add_books_touch_test.py --negative-controls", "a4_developer_unlock_test.py --negative-controls",
          f"{gate_tier.A4_ACCEPTANCE} --negative-controls", f"{gate_tier.A4_READER_APP} --negative-controls",
          "preview_a4_png_test.py", "a4_vcom_test.py", "a4_reading_wake_test.py", "a4_frontlight_restore_test.py", "a4_frontlight_drawer_test.py", "a4_first_breath_test.py", "a4_clock_update_test.py", "salamander_update_https_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
          "code_health_resources_test.py", "code_health_capacity_test.py", "code_health_lent_test.py", "code_health_procedure_cache_test.py",
@@ -216,7 +219,11 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     for script in gate_tier.A4_REPAINT_TESTS:
         test(script, "--negative-controls", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_books_paging_test.py", "--negative-controls", uses=(ROOT / ".build/rust-preview/a4",))
-    test("a4_stats_touch_test.py", "--negative-controls", uses=(ROOT / ".build/rust-preview/a4",))
+    # The 34 isolated A4 statistics controls together exceed one phase's 360s CPU budget.
+    test("a4_stats_touch_test.py", "--cases-only", uses=(ROOT / ".build/rust-preview/a4",))
+    for part in A4_STATS_PARTS:
+        test("a4_stats_touch_test.py", "--controls-only", f"--part={part}",
+             full_only=True, uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_add_books_touch_test.py", "--negative-controls", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_developer_unlock_test.py", "--negative-controls", uses=(ROOT / ".build/rust-preview/a4",))
     # Keep all journeys together for the inventory. The eight isolated mutations exceed one phase's CPU budget.

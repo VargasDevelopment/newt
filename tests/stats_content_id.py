@@ -32,11 +32,17 @@ def repack(*, text=None, missing=False):
     return out.getvalue()
 
 
-def read(firmware, world):
+def turn_page(firmware, world):
     preview.fresh(world)
     preview.write_conf(world, {"script.next-press-ms": "8000"})
     rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, preview.DOWN, preview.BACK])
-    path, = (world / "card/Newt/Stats").glob("st*.nrs")
+
+
+def read(firmware, world):
+    turn_page(firmware, world)
+    paths = list((world / "card/Newt/Stats").glob("st*.nrs"))
+    assert paths, "Missing verified label"
+    path, = paths
     return path
 
 
@@ -49,6 +55,12 @@ def newest(path):
     return value
 
 
+def check_label(record, data):
+    assert record[12:44] == hashlib.sha256(data).digest()
+    assert record[80:80 + record[45]] == b"The Small Lantern"
+    assert record[176:176 + record[46]] == b"Newt"
+
+
 def capture(firmware, data):
     with host_common.native_fixture_root() as world:
         preview.first_boots(firmware, world, [preview.QUICK_START["portrait"]])
@@ -56,7 +68,7 @@ def capture(firmware, data):
         books.mkdir(exist_ok=True)
         (books / "Book.epub").write_bytes(data)
         record = newest(read(firmware, world))
-        assert record[12:44] == hashlib.sha256(data).digest()
+        check_label(record, data)
         return record[44], record[48:80]
 
 
@@ -88,7 +100,7 @@ def legacy(record):
         record[248:252] = fnv(record[20:248]).to_bytes(4, "little")
 
 
-def mark_finished(firmware, keys):
+def batch_book():
     # Repeat a resolved member across the 16-entry batch boundary.
     out = io.BytesIO()
     with zipfile.ZipFile(preview.SAMPLE) as original, zipfile.ZipFile(out, "w") as copy:
@@ -98,33 +110,75 @@ def mark_finished(firmware, keys):
                 first = b'<itemref idref="one"/>'
                 body = body.replace(first, first * 16)
             copy.writestr(name, body)
-    expected = bytes.fromhex("a4f145b64a0caff244b5ba8018b288d2322e46eddf0114522aab7155376bd5aa")
+    return out.getvalue()
+
+
+def mark_world(firmware, world, data):
+    preview.world(firmware, world, preview.parse(["--library-fixture", "empty"]))
+    books = world / "card/Newt/Books"
+    books.mkdir(exist_ok=True, parents=True)
+    (books / "Book.epub").write_bytes(data)
+    preview.write_conf(world, {"script.next-press-ms": 300, "add-books.battery": 14,
+                               "add-books.charging": "off", "telemetry": "sample"})
+
+
+def stale_label(firmware, keys):
     with host_common.native_fixture_root() as world:
-        preview.world(firmware, world, preview.parse(["--library-fixture", "empty"]))
-        books = world / "card/Newt/Books"
-        books.mkdir(exist_ok=True, parents=True)
-        (books / "Book.epub").write_bytes(out.getvalue())
-        preview.write_conf(world, {"script.next-press-ms": 300, "add-books.battery": 14,
-                                  "add-books.charging": "off", "telemetry": "sample"})
+        mark_world(firmware, world, batch_book())
+        # Change a ZIP timestamp in the block containing the OPF. The XML
+        # and CRC remain valid, so only revision verification can reject it.
+        preview.write_conf(world, {"card.edit": "/newt-sd/Newt/Books/Book.epub",
+                                   "card.edit.on": "/Books/", "card.edit.offset": 10,
+                                   "card.edit.after_press": len(keys), "card.trace": "/Books/"})
+        rust_preview.run(firmware, world, keys)
+        assert "edit " in (world / "card-trace.txt").read_text()
+        if list((world / "card/Newt/Stats").glob("st*.nrs")):
+            return "Saved a label from a changed revision"
+
+
+def mark_finished(firmware, keys):
+    expected = bytes.fromhex("a4f145b64a0caff244b5ba8018b288d2322e46eddf0114522aab7155376bd5aa")
+    data = batch_book()
+    with host_common.native_fixture_root() as world:
+        mark_world(firmware, world, data)
         rust_preview.run(firmware, world, keys)
         path, = (world / "card/Newt/Stats").glob("st*.nrs")
         title = newest(path)
-        if title[44] != 2 or title[48:80] != expected:
-            return "Mark finished missed the second batch"
+        check_label(title, data)
+        assert title[44] == 0 and title[48:80] == bytes(32), "Mark waited for identity"
+        after = newest(read(firmware, world))
+        assert after[80:228] == title[80:228], "Cold backfill replaced the label"
+        assert after[44] == 2 and after[48:80] == expected, "Idle backfill missed the second batch"
 
-        # A legacy label skips OPF parsing. Stall a block read in the identity
-        # pass, then close the menu and turn through an uncached chapter.
-        preview.reseal_records(path, legacy)
-        saved = path.read_bytes()
-        preview.fresh(world)
+    # Stall a verified metadata block, then turn through an uncached chapter.
+    with host_common.native_fixture_root() as world:
+        mark_world(firmware, world, data)
         preview.write_conf(world, {"card.slow": "/Books/", "card.slow.press": len(keys),
                                    "card.slow.skip": 3, "card.trace": "/Books/", "card.trace.time": 1})
         rust_preview.run(firmware, world, (*keys, preview.BACK, *([preview.RIGHT] * 12)))
         assert "stall " in (world / "card-trace.txt").read_text()
-        assert path.read_bytes() == saved, "Committed an interrupted identity"
+        assert not list((world / "card/Newt/Stats").glob("st*.nrs")), "Saved an interrupted label"
         log = (world / "receipt.txt").read_text()
         if "reader_open=1" not in log or "actual_spine=0 " in log:
-            return "A stopped identity pass broke the next chapter"
+            return "A stopped metadata pass broke the next chapter"
+
+
+def interrupted_identity(firmware):
+    with host_common.native_fixture_root() as world:
+        data = batch_book()
+        mark_world(firmware, world, data)
+        # Only the identity pass uses the spine index after the page turn.
+        preview.write_conf(world, {"card.slow": ".IDX", "card.slow.press": 3,
+                                   "card.trace": "/Newt/", "card.trace.calls": 1})
+        turn_page(firmware, world)
+        before, stall, after = (world / "card-trace.txt").read_text().partition("stall ")
+        assert stall and ".IDX" in after.splitlines()[0], "Missed the identity pass"
+        if "card-sync /newt-sd/Newt/Stats/st" not in before:
+            return "Identity ran before the label was saved"
+        path, = (world / "card/Newt/Stats").glob("st*.nrs")
+        title = newest(path)
+        check_label(title, data)
+        assert title[44] == 0 and title[48:80] == bytes(32), "Committed an interrupted identity"
 
 
 def backfill(firmware):
@@ -161,7 +215,7 @@ def controls():
                 raise AssertionError(f"{name} control survived")
             print(f"PASS Stats identity negative control: {name}", flush=True)
     for name, old, new, check, expected in (
-        ("receipt lost", "revision.producer_receipt_live()", "false", compatible_copies, "Wrong Model 2 identity"),
+        ("receipt lost", "revision.producer_receipt_live()", "false", compatible_copies, "Missing verified label"),
         ("legacy ignored", "if !title.has_identity()", "if false", backfill, "Skipped identity backfill"),
     ):
         broken = rust_preview.control([("reader_stats_title.rs", old, new)], a4=True, optimize=False)

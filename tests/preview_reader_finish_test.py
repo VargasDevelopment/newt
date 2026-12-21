@@ -581,12 +581,18 @@ def cancelled_and_error_notices_stay_honest(binary):
             return 'explicit MarkFinished on the reopened replacement did not mark it finished'
 
 
+def stale_label(binary):
+    return stats_content_id.stale_label(binary, (CONFIRM, CONFIRM, *QUEUED_MENU_MARK))
+
+
 def mark_identity(binary):
     return stats_content_id.mark_finished(binary, (CONFIRM, CONFIRM, *QUEUED_MENU_MARK))
 
 
 CASES = (
+    stale_label,
     mark_identity,
+    stats_content_id.interrupted_identity,
     mark_finished_immediately_across_open_paths,
     last_page_fast_open_preserves_requested_mark,
     books_no_nb_commits_progress_and_destination,
@@ -597,8 +603,16 @@ CASES = (
 )
 
 CONTROLS = (
+    (stale_label, 'reader_stats_title.rs',
+     'read(revision) && revision.producer_receipt_live()', 'revision.with_held_source(read).unwrap_or(false)'),
     (mark_identity, 'reader_image_action.rs',
      'self.receipt_reload_owed |= events.control.cancelled();', ''),
+    # Couple a new label to the spine walk again. The index stall must
+    # expose the missing save before any identity can be committed.
+    (stats_content_id.interrupted_identity, 'reader_stats_title.rs',
+     '&& title.has_title();',
+     '&& title.has_title() && compute_id(source, digest, resources.pages, &mut resources.parser, '
+     '&stop, None, scratch).is_some();'),
     (mark_finished_immediately_across_open_paths, 'reader_image_action.rs',
      '        if needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {',
      '        if false && needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {'),

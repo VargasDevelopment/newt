@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Reader operations within a short image loan.
 use super::*;
+use stats_title::TitleWork;
 use newt_core::tracker::TitleCapture;
 
 #[inline(never)]
@@ -133,9 +134,9 @@ where
                         },
                     );
                     if ui.notice == ReaderUiNotice::None && owner.tracker.title != TitleCapture::Checked
-                        && checkpoint.retain_title(io, card, resources, revision, opened_digest, request, reader.on_yield)
                     {
-                        owner.tracker.title = TitleCapture::Checked;
+                        owner.tracker.title = checkpoint.retain_title(
+                            io, card, resources, revision, opened_digest, request, TitleWork::Label);
                     }
                     break Some(ReaderUiIntent::Repaint);
                 }
@@ -286,9 +287,8 @@ where
                         // A blocked or interrupted producer still owns this quiet turn.
                         // A failed capture waits for another verified checkpoint.
                         if production.is_none() && owner.tracker.title == TitleCapture::Pending {
-                            owner.tracker.title = if checkpoint.retain_title(
-                                io, card, resources, revision, opened_digest, request, reader.on_yield)
-                            { TitleCapture::Checked } else { TitleCapture::Settled };
+                            owner.tracker.title = checkpoint.retain_title(
+                                io, card, resources, revision, opened_digest, request, TitleWork::Backfill(reader.on_yield));
                             idle_quiet_from = Some(now());
                             continue;
                         }

@@ -235,6 +235,43 @@ class ControlSelectionTests(unittest.TestCase):
                 installer.main(flags)
             self.assertEqual(error.exception.code, 2)
 
+    def test_a4_stats_shards_cover_all_controls_once(self):
+        import a4_stats_touch_test as a4_stats
+
+        root = gate_plan.ROOT
+        script = 'a4_stats_touch_test.py'
+        owners = gate_tier.changed_tests(root, ['tests/stats_content_id.py'])
+        self.assertIn(script, owners)
+        cases = f'{script} --cases-only'
+        controls = [f'{script} --controls-only --part={part}' for part in ('1/2', '2/2')]
+        for included, expected in (('all', [cases, *controls]), (','.join(owners), [cases, *controls]),
+                                   ('', [cases]), ('other_test.py', [cases])):
+            with self.subTest(included=included):
+                phases = [(index, phase) for index in range(7)
+                          for phase in gate_plan.host_phases(root, 'linux', False, included, (index, 7))[0]
+                          if phase.name.split()[0] == script]
+                self.assertCountEqual([phase.name for _, phase in phases], expected)
+
+        quick = [p for p in gate_plan.quick('linux', False) if p.name.split()[0] == script]
+        self.assertCountEqual([p.name for p in quick], [cases, *controls])
+        with patch.object(a4_stats, 'run_controls') as run:
+            for phase in quick:
+                if '--controls-only' in phase.command:
+                    a4_stats.main(phase.command[3:])
+            prefixes = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(prefixes.count(True), 1)
+            selected = [name for call in run.call_args_list for name in call.args[1]]
+            expected_names = [name for name, *_ in a4_stats.STATS_CONTROLS]
+            self.assertEqual(len(set(expected_names)), len(expected_names))
+            self.assertCountEqual(selected, expected_names)
+
+        for flags in (['--part=1/2'], ['--cases-only', '--part=1/2'], ['--negative-controls', '--part=1/2'],
+                      ['--controls-only', '--part=1/3'], ['--controls-only', '--part=1/2', '--part=2/2'],
+                      ['--cases-only', '--controls-only']):
+            with self.subTest(flags=flags), patch('sys.stderr'), self.assertRaises(SystemExit) as error:
+                a4_stats.main(flags)
+            self.assertEqual(error.exception.code, 2)
+
     def test_slot_vector_shards_match_standalone_selection(self):
         import slot_vectors_test as slots
 

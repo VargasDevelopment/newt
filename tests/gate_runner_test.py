@@ -565,7 +565,8 @@ class PlanTests(unittest.TestCase):
         control_renamed -= standalone_controls
         fat_controls = 'reading_state_fat_test.py --controls-only'
         split_controls = {f'{script} --controls-only --part={part}/{count}'
-                          for script, count in (('installer_test.py', 2), ('preview_reader_save_timeout_test.py', 2),
+                          for script, count in (('a4_stats_touch_test.py', 2), ('installer_test.py', 2),
+                                                ('preview_reader_save_timeout_test.py', 2),
                                                 ('slot_vectors_test.py', 3))
                           for part in range(1, count + 1)}
         for chosen in ((), ('bench_flash_test.py', 'installer_test.py')):

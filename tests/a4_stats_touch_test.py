@@ -692,25 +692,17 @@ def clear_history(firmware):
         assert list((root / "State").glob("nb*.nrs")), "Clearing history removed progress"
 
 
-def controls():
-    stats_content_id.controls()
-    misplaced = rust_preview.control([], a4=True, optimize=False, dependencies=[
-        ("native-storage/src/reading_state.rs", "self.stats = stats_namespace(name);",
-         'self.stats = stats_namespace(name) && !name.starts_with("st");')])
-    try:
-        clear_history(misplaced)
-    except AssertionError as error:
-        assert "Clearing history left private titles behind" in str(error), error
-    else:
-        raise AssertionError("misrouted history title control survived")
-    print("PASS A4 Statistics negative control: title outside Stats", flush=True)
-    # The preview board cannot swap cards mid-visit. Change the generation
-    # seen on the second view without changing a single ledger byte.
-    swap = ("home_startup/statistics.rs", "let mut stats = StatsStore::new(store);",
-            "let mount = mount + u16::from(visit.view == HistoryView::TimeOfDay);\n"
-            "    let mut stats = StatsStore::new(store);")
-    remount(rust_preview.control([swap], a4=True, optimize=False))
-    for name, edit, journey, message in (
+CONTROL_PARTS = ("1/2", "2/2")
+PART1_STATS_COUNT = 11
+
+REMOUNT_SWAP = (
+    "home_startup/statistics.rs",
+    "let mut stats = StatsStore::new(store);",
+    "let mount = mount + u16::from(visit.view == HistoryView::TimeOfDay);\n"
+    "    let mut stats = StatsStore::new(store);",
+)
+
+STATS_CONTROLS = (
         ("skip durable titles", ("reader_book_titles.rs", "if titles.missing(i) {",
                                 "if queue.pending() && titles.missing(i) {"),
          "titles", "Durable title and author missing"),
@@ -873,8 +865,40 @@ def controls():
                           "        }\n"
                           "        if visit.counting() {"),
          "system", "Reading history mutated NVS"),
-    ):
-        edits = [swap, edit] if journey == "remount" else [edit]
+)
+
+
+def control_selection(part=None):
+    if part is None:
+        return True, tuple(name for name, *_ in STATS_CONTROLS)
+    if part == "1/2":
+        return True, tuple(name for name, *_ in STATS_CONTROLS[:PART1_STATS_COUNT])
+    if part == "2/2":
+        return False, tuple(name for name, *_ in STATS_CONTROLS[PART1_STATS_COUNT:])
+    raise ValueError(f"unknown control part: {part!r}")
+
+
+def run_controls(include_prefix, selected_names):
+    if include_prefix:
+        stats_content_id.controls()
+        misplaced = rust_preview.control([], a4=True, optimize=False, dependencies=[
+            ("native-storage/src/reading_state.rs", "self.stats = stats_namespace(name);",
+             'self.stats = stats_namespace(name) && !name.starts_with("st");')])
+        try:
+            clear_history(misplaced)
+        except AssertionError as error:
+            assert "Clearing history left private titles behind" in str(error), error
+        else:
+            raise AssertionError("misrouted history title control survived")
+        print("PASS A4 Statistics negative control: title outside Stats", flush=True)
+        # The preview board cannot swap cards mid-visit. Change the generation
+        # seen on the second view without changing a single ledger byte.
+        remount(rust_preview.control([REMOUNT_SWAP], a4=True, optimize=False))
+    wanted = set(selected_names)
+    for name, edit, journey, message in STATS_CONTROLS:
+        if name not in wanted:
+            continue
+        edits = [REMOUNT_SWAP, edit] if journey == "remount" else [edit]
         broken = rust_preview.control(edits, a4=True, optimize=False)
         try:
             if journey == "first":
@@ -908,10 +932,12 @@ def controls():
         print(f"PASS A4 Statistics negative control: {name}", flush=True)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--negative-controls", action="store_true")
-    args = parser.parse_args()
+def controls(part=None):
+    include_prefix, selected = control_selection(part)
+    run_controls(include_prefix, selected)
+
+
+def run_cases():
     firmware = rust_preview.build(a4=True)
     check(firmware, False, "landscape-ccw")
     print("PASS portrait system Reading history and archive reads", flush=True)
@@ -940,5 +966,23 @@ if __name__ == "__main__":
     for orientation in preview.QUICK_START:
         check(firmware, True, orientation)
         print(f"PASS book Statistics in {orientation}", flush=True)
-    if args.negative_controls:
-        controls()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--negative-controls", action="store_true")
+    mode.add_argument("--cases-only", action="store_true")
+    mode.add_argument("--controls-only", action="store_true")
+    parser.add_argument("--part", choices=CONTROL_PARTS, action="append")
+    args = parser.parse_args(argv)
+    if args.part and (not args.controls_only or len(args.part) != 1):
+        parser.error("--part requires --controls-only and may appear only once")
+    if not args.controls_only:
+        run_cases()
+    if args.negative_controls or args.controls_only:
+        controls(args.part[0] if args.part else None)
+
+
+if __name__ == "__main__":
+    main()
