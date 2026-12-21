@@ -10,7 +10,7 @@ import type { NewtOffer } from './offer.ts';
 import type { Problem, Screen, Survey } from './session.ts';
 import { TaskFeedback, taskStage } from './task-feedback.ts';
 import { settings } from './settings-contract.ts';
-import { changeHref, type Choices, type Ending, pageHash, type Results, type Saved, type SetupScreen, sent } from './setup.ts';
+import { changeHref, chooserHash, type Choices, type Ending, pageHash, type Results, type Saved, type SetupScreen, sent } from './setup.ts';
 import { type SlotImage, UNKNOWN_FIRMWARE } from './slots.ts';
 // Cut from the approved brand source by tools/make-install-wordmark.py.
 import wordmark from './newt-wordmark.png';
@@ -755,9 +755,9 @@ function chooserPage(devices: readonly TargetProfile[], pick: (device: TargetPro
 
 // The chooser in the page's frame, before any install renders. It counts
 // nothing: counting starts with a device. `optOut`: countsOptOut's query;
-// `hash`: the chooser's checked fragment (setup.ts chooserHash).
+// `hash`: the page's link, which the footer link keeps only as chooserHash checks it.
 export function renderChooser(root: HTMLElement, devices: readonly TargetProfile[], pick: (device: TargetProfile) => void, optOut?: string, hash = ''): void {
-  root.replaceChildren(...frame(null, chooserPage(devices, pick), optOut && `${optOut}${hash}`));
+  root.replaceChildren(...frame(null, chooserPage(devices, pick), optOut && `${optOut}${chooserHash(hash, devices)}`));
 }
 
 // The page around a screen: the wordmark, the screen, and the footer.

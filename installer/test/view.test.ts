@@ -146,7 +146,7 @@ describe('the count opt-out link', () => {
     vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
     const root = new Element('main');
     const page = root as unknown as HTMLElement;
-    renderChooser(page, [X3, A4], () => {}, '?nocount', '#orientation=portrait');
+    renderChooser(page, [X3, A4], () => {}, '?nocount', '#device=xteink-x4&orientation=portrait&password=x');
     expect(optOutHref(root)).toBe('?nocount#orientation=portrait');
     const concierge = { choices: readChoices('#orientation=portrait', A4), device: A4.id };
     const view = { device: A4, others: [X3], concierge, screen: { kind: 'start' } } as const;

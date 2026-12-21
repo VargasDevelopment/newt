@@ -9,7 +9,7 @@ import { checkFile, checkNewt, type Firmware } from './image.ts';
 import { createNewtOffer, revokeNewtOfferOnPageHide } from './offer.ts';
 import { Session } from './session.ts';
 import { usbLink } from './setup-usb.ts';
-import { chooserHash, debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, wantsSend } from './setup.ts';
+import { debugWhere, hasChoices, readChoices, readyHref, Setup, SETUP_FROM_COMPUTER, wantsSend } from './setup.ts';
 import { type Concierge, desktopLinux, type NewtOffer, render, renderChooser, stopFeedback } from './view.ts';
 
 // The page's own copy of Newt (GitHub Release downloads send no CORS header),
@@ -215,5 +215,5 @@ else {
   renderChooser(root, offered, (device) => {
     history.replaceState(null, '', deviceHash(location.hash, device.id));
     install(device);
-  }, countsOptOut(), SETUP_FROM_COMPUTER ? chooserHash(location.hash, offered) : '');
+  }, countsOptOut(), SETUP_FROM_COMPUTER ? location.hash : '');
 }
