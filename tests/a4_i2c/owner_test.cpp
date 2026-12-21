@@ -532,7 +532,7 @@ void clients_test() {
     assert(read_clock(clock) == ESP_OK && "a client failed against the touch upload");
     assert(!loader_live && firmware_writes == Upload + 4 && "a client passed the touch upload barrier");
     assert(touch_released);
-    np_a4_panel_publish(7, 0, 0, 0);
+    np_a4_panel_publish(7, 0, 0, 0, 0, 0, 0, 0);
 
     assert(clock_registers[ClockClkoutReg] == 0x80);
     assert(begin_clock() == ESP_OK && clock_registers[ClockClkoutReg] == 0x00 && "CLKOUT stayed enabled");
@@ -764,7 +764,7 @@ void clients_test() {
 
     touch_frame[0] = 1;
     np_a4_panel_poll(916);
-    np_a4_panel_publish(8, 1, 0, 0);
+    np_a4_panel_publish(8, 1, 0, 0, 0, 0, 0, 0);
     np_a4_panel_poll(1620);
     touch_frame[0] = 0;
     np_a4_panel_poll(1628);
@@ -792,7 +792,7 @@ void clients_test() {
     empty();
     touch_frame[0] = 0;
     np_a4_panel_poll(2528);
-    np_a4_panel_publish(9, 1, 0, 0);
+    np_a4_panel_publish(9, 1, 0, 0, 0, 0, 0, 0);
     touch_frame[0] = 1;
     np_a4_panel_poll(2536);
     touch_frame[0] = 0;
@@ -800,13 +800,13 @@ void clients_test() {
     expect(A4PanelKind::HomeTap, 9);
 
     touch_frame = {1, 0, 0, 0, 0, 0, 1};
-    during_operation = [] { np_a4_panel_publish(10, 1, 0, 0); };
+    during_operation = [] { np_a4_panel_publish(10, 1, 0, 0, 0, 0, 0, 0); };
     np_a4_panel_poll(2552);
     touch_frame[0] = 0;
     np_a4_panel_poll(2560);
     empty();
 
-    np_a4_panel_publish(11, 1, 0, 0);
+    np_a4_panel_publish(11, 1, 0, 0, 0, 0, 0, 0);
     touch_frame = {1, 0, 0, 0, 0xad, 0x02, 0x9e, 0x03};
     np_a4_panel_poll(2568);
     empty();
@@ -894,16 +894,101 @@ void clients_test() {
              std::tuple{11u, 12u, 1u, false, A4PanelKind::Up},
              std::tuple{12u, 13u, 1u, true, A4PanelKind::Cancel},
              std::tuple{14u, 15u, 2u, false, A4PanelKind::Cancel}}) {
-        np_a4_panel_publish(g0, 1, 0, 0);
+        np_a4_panel_publish(g0, 1, 0, 0, 0, 0, 0, 0);
         touch_frame = {1, 0, 0, 0, 0, 0, 1}; np_a4_panel_poll(now += 8); expect(A4PanelKind::Down, g0);
-        np_a4_panel_publish(g1, o1, g0, 1); if (twice) np_a4_panel_publish(g1 + 1, o1, g1, 1);
+        np_a4_panel_publish(g1, o1, g0, 1, 0, 0, 0, 0); if (twice) np_a4_panel_publish(g1 + 1, o1, g1, 1, 0, 0, 0, 0);
         touch_frame[0] = 0; np_a4_panel_poll(now += 8); expect(want, g0); empty();
     }
-    np_a4_panel_publish(16, 1, 0, 0); touch_frame = {1, 0, 0, 0, 0x20, 0, 0xa0, 3}; np_a4_panel_poll(now += 8);
-    np_a4_panel_publish(17, 1, 16, 1); touch_frame[0] = 0; np_a4_panel_poll(now += 8); empty();
-    touch_frame = {1, 0, 0, 0, 0, 0, 1}; during_operation = [] { np_a4_panel_publish(18, 1, 17, 1); };
+    np_a4_panel_publish(16, 1, 0, 0, 0, 0, 0, 0); touch_frame = {1, 0, 0, 0, 0x20, 0, 0xa0, 3}; np_a4_panel_poll(now += 8);
+    np_a4_panel_publish(17, 1, 16, 1, 0, 0, 0, 0); touch_frame[0] = 0; np_a4_panel_poll(now += 8); empty();
+    touch_frame = {1, 0, 0, 0, 0, 0, 1}; during_operation = [] { np_a4_panel_publish(18, 1, 17, 1, 0, 0, 0, 0); };
     np_a4_panel_poll(now += 8); expect(A4PanelKind::Down, 17);
     touch_frame[0] = 0; np_a4_panel_poll(now += 8); expect(A4PanelKind::Up, 17); empty();
+
+    // Armed frame capture: switches epoch and orientation at exact from_ms,
+    // survives completed() publishing the same generation, and cancels old
+    // contacts crossing from_ms (unless partially preserved).
+    const auto expect_orient = [](A4PanelKind kind, uint32_t gen, uint8_t orient) {
+        A4PanelEvent event{};
+        assert(np_a4_panel_receive(&event) && "expected an armed panel event");
+        assert(event.kind == kind && event.generation == gen && event.orientation == orient && "wrong armed panel event");
+    };
+    const uint32_t from = now + 24;
+    np_a4_panel_publish(20, 0, 0, 0, 21, from, 2, 1);
+    // Before from_ms (now == from - 1): captures old epoch/orientation.
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
+    np_a4_panel_poll(from - 1);
+    expect_orient(A4PanelKind::Down, 20, 0);
+    // Old-epoch contact crossing from_ms cancels cleanly and requires clean lift.
+    np_a4_panel_poll(from + 8);
+    expect_orient(A4PanelKind::Cancel, 20, 0);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(from + 16);
+    empty();
+
+    // Contact down at exact from_ms captures armed generation and armed orientation.
+    now = from + 32;
+    const uint32_t from2 = now + 16;
+    np_a4_panel_publish(22, 0, 0, 0, 23, from2, 2, 1);
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
+    np_a4_panel_poll(from2);
+    expect_orient(A4PanelKind::Down, 23, 2);
+    // Armed contact survives completed() publishing the same generation & orientation.
+    np_a4_panel_publish(23, 2, 0, 0, 0, 0, 0, 0);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(from2 + 8);
+    expect_orient(A4PanelKind::Up, 23, 2);
+    empty();
+
+    // Armed contact overlapping completed() mid-poll also continues cleanly.
+    const uint32_t from3 = from2 + 24;
+    np_a4_panel_publish(24, 0, 0, 0, 25, from3, 1, 1);
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
+    during_operation = [] { np_a4_panel_publish(25, 1, 0, 0, 0, 0, 0, 0); };
+    np_a4_panel_poll(from3);
+    expect_orient(A4PanelKind::Down, 25, 1);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(from3 + 8);
+    expect_orient(A4PanelKind::Up, 25, 1);
+    empty();
+
+    // Partial-layout armed contact: pre-from_ms contact survives crossing from_ms and completed().
+    const uint32_t from4 = from3 + 24;
+    np_a4_panel_publish(26, 0, 26, 1, 27, from4, 0, 1);
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
+    np_a4_panel_poll(from4 - 8);
+    expect_orient(A4PanelKind::Down, 26, 0);
+    np_a4_panel_poll(from4);
+    empty();
+    np_a4_panel_publish(27, 0, 26, 1, 0, 0, 0, 0);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(from4 + 8);
+    expect_orient(A4PanelKind::Up, 26, 0);
+    empty();
+
+    // Wraparound across UINT32_MAX: now < from_ms before wrap, now >= from_ms at wrap target.
+    const uint32_t wrap_from = 0x00000010u;
+    np_a4_panel_publish(28, 0, 0, 0, 29, wrap_from, 2, 1);
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
+    np_a4_panel_poll(0xFFFFFFF8u);
+    expect_orient(A4PanelKind::Down, 28, 0);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(0x00000000u);
+    expect_orient(A4PanelKind::Up, 28, 0);
+    // One tick before wrap_from is still pre-armed; crossing wrap_from cancels old contact.
+    touch_frame[0] = 1;
+    np_a4_panel_poll(0x0000000Fu);
+    expect_orient(A4PanelKind::Down, 28, 0);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(0x00000017u);
+    expect_orient(A4PanelKind::Cancel, 28, 0);
+    touch_frame[0] = 1;
+    np_a4_panel_poll(0x00000020u);
+    expect_orient(A4PanelKind::Down, 29, 2);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(0x00000028u);
+    expect_orient(A4PanelKind::Up, 29, 2);
+    empty();
 }
 
 }  // namespace

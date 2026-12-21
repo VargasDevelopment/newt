@@ -24,7 +24,9 @@ uint8_t np_a4_panel_ready();
 void np_a4_panel_poll(uint32_t now);
 // Sole consumer.
 void np_a4_panel_publish(uint32_t generation, uint8_t orientation,
-                         uint32_t preserved_generation, uint8_t has_preserved);
+                         uint32_t preserved_generation, uint8_t has_preserved,
+                         uint32_t armed_generation, uint32_t armed_from_ms,
+                         uint8_t armed_orientation, uint8_t has_armed);
 uint8_t np_a4_panel_pending();
 uint8_t np_a4_panel_receive(A4PanelEvent* event);
 }

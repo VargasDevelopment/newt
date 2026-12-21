@@ -180,8 +180,10 @@ pub(crate) struct PageLayout {
     pub title_centre: Option<i32>,
     pub body_top: i32,
     pub bottom: i32,
-    /// Back in the title band, only where no rail labels a Back button.
+    /// Back in the title band, only where no rail labels a Back button (as drawn).
     pub back: Option<Card>,
+    /// Back touch band reaching the top-left screen corner (zero pixel change).
+    pub back_hit: Option<Card>,
 }
 
 impl PageLayout {
@@ -196,6 +198,15 @@ impl PageLayout {
             Some(Card { x: safe_left, y: shell.bar_bottom, width: BACK_TARGET_WIDTH, height: BACK_TARGET_HEIGHT })
         } else {
             None
+        };
+        let back_hit = match back {
+            Some(back) => Some(Card {
+                x: 0,
+                y: 0,
+                width: back.x + back.width,
+                height: back.y + back.height,
+            }),
+            None => None,
         };
         let (title_left, title_width, title_centre) = match back {
             Some(back) => {
@@ -220,6 +231,7 @@ impl PageLayout {
             body_top: shell.bar_bottom + band,
             bottom: max(shell.bar_bottom + band, shell.footer_top - PAGE_BOTTOM_GAP),
             back,
+            back_hit,
         }
     }
 }
@@ -360,6 +372,7 @@ mod tests {
         assert_eq!((page.left, page.width, page.body_top, page.bottom), (36, 480, 152, 736));
         assert_eq!(page.clip, Card { x: 24, y: 88, width: 504, height: 672 });
         assert_eq!(page.back, Some(Card { x: 24, y: 88, width: 104, height: 64 }));
+        assert_eq!(page.back_hit, Some(Card { x: 0, y: 0, width: 128, height: 152 }));
         assert_eq!((page.title_left, page.title_width, page.title_top, page.title_centre), (136, 380, 93, Some(276)));
     }
 

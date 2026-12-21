@@ -283,6 +283,12 @@ def main():
                  "", "lost swipe under load"),
                 (3, "burst", "Capacity - (3 + 2 * 4 + 1)", "Capacity / 2", "burst displaced Home"),
                 (3, "hold", "HomeHoldMs = 700", "HomeHoldMs = 690", "phantom panel event"),
+                (3, "armed-wrap", "return (now - from_ms) < 0x80000000u;", "return now >= from_ms;",
+                 "wrong armed panel event"),
+                (3, "armed-orient", "published.armed_orientation,", "published.orientation,",
+                 "wrong armed panel event"),
+                (3, "armed-gate", "if (published.has_armed && reached(now, published.armed_from_ms))",
+                 "if (published.has_armed && (reached(now, published.armed_from_ms) || true))", "wrong armed panel event"),
             ):
                 candidate = CLIENTS[index].read_text()
                 assert candidate.count(before) == 1, name

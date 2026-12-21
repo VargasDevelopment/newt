@@ -223,7 +223,7 @@ fn draw_primary_title(
     has_back: bool,
     targets: &mut impl HitTargetSink,
 ) {
-    if let (Some(back), true) = (page.back, has_back) {
+    if let (Some(back), Some(back_hit), true) = (page.back, page.back_hit, has_back) {
         let (x, y) = (back.x + PAGE_BACK_CHEVRON_X, back.y + PAGE_BACK_CHEVRON_MIDDLE);
         let half = PAGE_BACK_CHEVRON_HALF;
         canvas.line(x + half, y - half, x, y, 2, true);
@@ -231,7 +231,7 @@ fn draw_primary_title(
         let top = back.y + PAGE_BACK_BASELINE - BACK_FONT as i32;
         let label_width = back.width - PAGE_BACK_LABEL_X;
         canvas.text(back.x + PAGE_BACK_LABEL_X, top, Some(b"Back"), BACK_FONT, false, label_width, true);
-        targets.record(page.clip, back, Action::Back, None);
+        targets.record(back_hit, back_hit, Action::Back, None);
     }
     let fits = atlas::text_width(title, PAGE_TITLE_PIXELS, true).min(page.title_width);
     let left = match page.title_centre {
@@ -299,5 +299,40 @@ mod tests {
         let settings = PageList::new(PAGE_BODY_TOP, rows, None);
         assert!(settings.row_top(1) - settings.row_top(0) > LIST_MIN_PITCH);
         assert!(settings.note_top(rows) + 30 + 26 <= PAGE_BOTTOM);
+    }
+
+    #[test]
+    fn primary_back_hit_covers_top_left_corner_without_overlapping_frontlight_grabber() {
+        use crate::test_device::{A4, A4_CAPS};
+        use newt_core::frame::{Insets, Screen};
+        let a4 = Screen { safe: Insets { top: 24, right: 24, bottom: 8, left: 24 }, ..A4 };
+        let shell = layout::ShellLayout::new(a4, A4_CAPS);
+        let page = layout::PageLayout::new(shell, a4);
+        let mut targets = HitTargets::<4>::new(a4);
+        let mut frame = [0; FRAME_BYTES];
+        let mut canvas = UiCanvas::new(Some(&mut frame), i32::from(a4.width), (FRAME_BYTES * 8 / usize::from(a4.width)) as i32);
+        canvas.clip(page.clip.x, page.clip.y, page.clip.width, page.clip.height);
+        draw_primary_title(&mut canvas, &page, Some(b"Settings"), true, &mut targets);
+        assert_eq!(
+            targets.as_slice(),
+            &[HitTarget::new(LayoutRect { left: 0, top: 0, right: 128, bottom: 152 }, Action::Back, None)]
+        );
+        // Zero overlap with A4 frontlight grabber (x 196..356, y 0..48) or body (y >= 152).
+        let back = targets.as_slice()[0].rect;
+        assert!(back.right <= 196, "Back hit overlapped frontlight grabber");
+        assert_eq!(back.bottom as i32, page.body_top);
+        // Drawing pixels remain strictly inside the drawn Back region (x 24..128, y 88..152) and title.
+        let width = usize::from(a4.width);
+        let ink = |x: usize, y: usize| frame[(y * width + x) / 8] & (0x80 >> (x % 8)) != 0;
+        for y in 0..88usize {
+            for x in 0..128usize {
+                assert!(!ink(x, y), "unexpected ink in header corner ({x}, {y})");
+            }
+        }
+        for y in 88..152usize {
+            for x in 0..24usize {
+                assert!(!ink(x, y), "unexpected ink in left bezel strip ({x}, {y})");
+            }
+        }
     }
 }

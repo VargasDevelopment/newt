@@ -293,12 +293,14 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 (action, physical, Some(button), None)
             } else if INPUT_CAPS.touch.is_some() && let Some(panel) = {
                 #[cfg(feature = "a4")]
-                { ui.take_panel(home, events, &mut changed) }
+                { ui.take_panel(home, events, &mut changed, home_painted) }
                 #[cfg(not(feature = "a4"))]
                 { ui.displayed.touch.get().and_then(|touch| touch.take(|| events.queue.try_receive_panel())) }
             } {
-                // Saving is the one setup phase with nothing to tap.
-                if ui.home_unseen || ui.visit.setup_phase() == Phase::Saving { continue; }
+                // Saving is the one setup phase with nothing to tap. Once Home has
+                // painted after a timeout, panel events are already generation-checked
+                // against Home's confirmed visibility epoch (unlike physical buttons).
+                if (ui.home_unseen && !home_painted) || ui.visit.setup_phase() == Phase::Saving { continue; }
                 #[cfg(feature = "dev-usb")]
                 ui.bridge.physical_input();
                 let PanelAction::Tap(tap) = panel else {
@@ -449,7 +451,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 if let (Some(super::touch_selection::Page::Drawer(before)), Some(drawer)) =
                     (shown_page, &mut ui.displayed.frontlight)
                 {
-                    drawer.note_painted(before, home.bus.board.millis());
+                    drawer.note_painted(before, ui.displayed.visible_at_ms.wrapping_sub(1));
                 }
             }
         } else if !touching_drawer && background_ready(ui) && home.bus.board.millis().wrapping_sub(ui.last_battery_read) >= 60_000 {

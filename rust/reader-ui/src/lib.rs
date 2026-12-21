@@ -102,9 +102,17 @@ impl OverlayGeometry {
         let extra = if matches!(panel, ReaderPanel::Settings) { SETTINGS_EXTRA_HEIGHT } else { 0 };
         Self { height: self.height + extra, ..self }
     }
-    /// Row `slot` from the top, as drawn and as tapped.
+    /// Row `slot` from the top, as drawn.
     pub(crate) const fn row(self, slot: i32) -> OverlayRow {
         OverlayRow { x: self.x + 18, y: self.y + ROW_TOP + slot * ROW_PITCH, width: self.width - 40 }
+    }
+    /// Touch band for row `slot`: full card width × full row pitch, with the
+    /// bottom row extending to the card's bottom edge (drawing is unchanged).
+    pub(crate) fn row_band(self, slot: i32, last: bool, screen: Screen) -> LayoutRect {
+        let top = self.y + ROW_TOP + slot * ROW_PITCH;
+        let card_bottom = self.y + self.height;
+        let bottom = if last { card_bottom } else { (top + ROW_PITCH).min(card_bottom) };
+        rect_in(screen, self.x, top, self.x + self.width, bottom)
     }
     pub(crate) fn rect_in(self, screen: Screen) -> LayoutRect {
         rect_in(screen, self.x, self.y, self.x + self.width, self.y + self.height)
@@ -118,6 +126,7 @@ pub(crate) struct OverlayRow {
     pub width: i32,
 }
 impl OverlayRow {
+    #[cfg(test)]
     pub(crate) fn rect_in(self, screen: Screen) -> LayoutRect {
         rect_in(screen, self.x, self.y, self.x + self.width, self.y + ROW_HEIGHT)
     }

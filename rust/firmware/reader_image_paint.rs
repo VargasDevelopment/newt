@@ -112,19 +112,31 @@ impl Runtime {
             .then(|| newt_core::resume_picture::Record::crc(logical));
         let covered = check == newt_core::resume_picture::Check::Covered;
         if !covered {
-            let _display = events.action.scope(crate::reader_action::ActionStage::BlockingDisplay);
-            wake_role!(Page);
-            if inverse { display::drive_from_inverse(&mut home.bus.board)?; }
-            let refresh = if full && !inverse { Refresh::Full } else { Refresh::Fast };
+            let kickoff = {
+                let _display = events.action.scope(crate::reader_action::ActionStage::BlockingDisplay);
+                wake_role!(Page);
+                if inverse { display::drive_from_inverse(&mut home.bus.board)?; }
+                let refresh = if full && !inverse { Refresh::Full } else { Refresh::Fast };
+                #[cfg(feature = "a4")]
+                let refresh = if ui.displayed.matches_wake(page)
+                    && check == newt_core::resume_picture::Check::None && self.exact_reading_wake()
+                { Refresh::ReadingWake } else { refresh };
+                #[cfg(feature = "dev-usb")]
+                let panels = Some(&mut *ui.panels);
+                #[cfg(not(feature = "dev-usb"))]
+                let panels = None;
+                ui.displayed.run_refresh(&mut home.bus.board, events.control, orientation, refresh, |b| b.millis(), |board| {
+                    display::blocking_binary(board, panels, refresh, "reader")
+                })?
+            };
             #[cfg(feature = "a4")]
-            let refresh = if ui.displayed.matches_wake(page)
-                && check == newt_core::resume_picture::Check::None && self.exact_reading_wake()
-            { Refresh::ReadingWake } else { refresh };
-            panel_binary(home, ui, refresh, "reader")?;
+            ui.collect_page_turn(events);
+            ui.displayed.completed(&mut home.bus.board, false, false, started, events.control, kickoff);
+        } else {
+            #[cfg(feature = "a4")]
+            ui.collect_page_turn(events);
+            ui.displayed.completed_covered(&mut home.bus.board, orientation, started, events.control);
         }
-        #[cfg(feature = "a4")]
-        ui.collect_page_turn(events);
-        ui.displayed.completed(&mut home.bus.board, orientation, false, false, started, events.control);
         #[cfg(feature = "a4")]
         if let Some(crc) = page { ui.displayed.reading_frame = display::ReadingFrame::Page(crc); }
         self.reader_ui.note_page_painted(self.opened(), millis());
@@ -167,7 +179,7 @@ impl Runtime {
         // Before the panel starts: the lookup reads the card.
         self.resolve_home(home);
         let started = display::refresh_start(&mut home.bus.board);
-        let mut gray = false;
+        let mut kickoff = None;
         if home.bus.board.gray_encoding(GrayMode::Direct)? == GrayEncoding::AbsolutePlanes
             && home.bus.board.gray_base(GrayMode::Direct, false, Refresh::Full, false)? {
             let book_painted = self.opened()
@@ -179,21 +191,32 @@ impl Runtime {
                 self.sleep_plane(home, ui, logical, events, &extras, HomePlane::Msb)?;
                 if !book_painted || self.opened() {
                     frame::to_native_selectors(logical, home.bus.board.frame()?.try_into().map_err(|_| Error::Length)?, orientation);
-                    if display::allow_gray_io(home.bus.board.gray_copy_frame(GrayPlane::Msb))?
-                        && display::allow_gray_io(home.bus.board.gray_display())? {
-                        gray = true;
+                    if display::allow_gray_io(home.bus.board.gray_copy_frame(GrayPlane::Msb))? {
+                        kickoff = ui.displayed.try_refresh(
+                            &mut home.bus.board, events.control, orientation, Refresh::Full, |b| b.millis(),
+                            |_, board| display::allow_gray_io(board.gray_display()),
+                        )?;
                     }
                 }
             }
         }
-        if !gray {
-            self.sleep_plane(home, ui, logical, events, &extras, HomePlane::Monochrome)?;
-            let orientation = self.sleep_orientation(ui);
-            frame::to_native_frame(logical, home.bus.board.frame()?.try_into().map_err(|_| Error::Length)?, orientation);
-            panel_binary(home, ui, Refresh::Full, "sleep-fallback")?;
-        }
-        let orientation = self.sleep_orientation(ui);
-        ui.displayed.completed(&mut home.bus.board, orientation, gray, false, started, events.control);
+        let gray = kickoff.is_some();
+        let kickoff = match kickoff {
+            Some(k) => k,
+            None => {
+                self.sleep_plane(home, ui, logical, events, &extras, HomePlane::Monochrome)?;
+                let orientation = self.sleep_orientation(ui);
+                frame::to_native_frame(logical, home.bus.board.frame()?.try_into().map_err(|_| Error::Length)?, orientation);
+                #[cfg(feature = "dev-usb")]
+                let panels = Some(&mut *ui.panels);
+                #[cfg(not(feature = "dev-usb"))]
+                let panels = None;
+                ui.displayed.run_refresh(&mut home.bus.board, events.control, orientation, Refresh::Full, |b| b.millis(), |board| {
+                    display::blocking_binary(board, panels, Refresh::Full, "sleep-fallback")
+                })?
+            }
+        };
+        ui.displayed.completed(&mut home.bus.board, gray, false, started, events.control, kickoff);
         #[cfg(feature = "a4")]
         if gray && self.opened() && ui.app.resume_screen == Screen::EpubReading
             && let display::ReadingFrame::Page(crc) = previous
@@ -305,16 +328,4 @@ impl Runtime {
         }
         extras
     }
-}
-
-fn panel_binary(home: &mut Home<'_>, ui: &mut Application<'_>, refresh: Refresh, reason: &str) -> Result<(), Error> {
-    #[cfg(feature = "dev-usb")]
-    let token = ui.panels.begin(home.bus.board.millis(), if refresh.is_full() { "full" } else { "fast" }, reason);
-    let result = home.bus.board.update(refresh, false);
-    #[cfg(feature = "dev-usb")]
-    ui.panels.finish(token, home.bus.board.millis(), if result.is_ok() {
-        crate::dev_usb::PanelOutcome::Accepted } else { crate::dev_usb::PanelOutcome::Rejected });
-    #[cfg(not(feature = "dev-usb"))]
-    let _ = (ui, reason);
-    result
 }

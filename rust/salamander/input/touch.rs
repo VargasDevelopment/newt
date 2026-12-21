@@ -50,6 +50,14 @@ pub struct TouchSample {
     pub generation: u32,
 }
 
+/// Staged frame armed at refresh kickoff, capturing new contacts from `from_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArmedFrame {
+    pub generation: u32,
+    pub orientation: Orientation,
+    pub from_ms: u32,
+}
+
 /// Orientation and generation supplied together to the panel input source.
 /// Queued events retain the stamp at capture, including while refresh blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +67,8 @@ pub struct TouchFrame {
     /// Immediately preceding generation whose in-flight panel contact may still
     /// complete across a partial-layout held repaint.
     pub preserved_generation: Option<u32>,
+    /// Next frame armed at refresh kickoff, taking effect once `now >= from_ms`.
+    pub armed: Option<ArmedFrame>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,30 +87,27 @@ pub enum TouchOutcome {
     Tap(Point),
     Swipe(Direction),
     LeftEdgeBack,
-    LongPress(Point),
 }
 
-/// Pixel and time thresholds for later calibration on physical hardware.
+/// Pixel thresholds for gesture recognition.
 #[derive(Clone, Copy, Debug)]
 pub struct TouchThresholds {
-    /// Maximum displacement on either axis for a tap or long press.
+    /// Maximum displacement on either axis for a tap.
     pub tap_slop: u16,
     /// Minimum displacement on the dominant axis, beyond tap slop.
     pub swipe_distance: u16,
     /// Width of the left-edge strip for a rightward Back gesture.
     pub left_edge_width: u16,
-    pub long_press_ms: u32,
 }
 
 impl Default for TouchThresholds {
     fn default() -> Self {
-        Self { tap_slop: 32, swipe_distance: 64, left_edge_width: 24, long_press_ms: 650 }
+        Self { tap_slop: 32, swipe_distance: 64, left_edge_width: 24 }
     }
 }
 
 struct Contact {
     start: Point,
-    started_at_ms: u32,
     generation: u32,
     moved: bool,
 }
@@ -146,7 +153,6 @@ impl TouchTracker {
                 if !accept_start(point) { return TouchOutcome::None; }
                 self.state = State::Tracking(Contact {
                     start: point,
-                    started_at_ms: sample.at_ms,
                     generation: sample.generation,
                     moved: false,
                 });
@@ -160,25 +166,15 @@ impl TouchTracker {
                     if travel >= u32::from(self.thresholds.swipe_distance) {
                         return self.swipe(contact.start, dx, dy);
                     }
-                } else if !contact.moved && self.hold_elapsed(&contact, sample.at_ms) {
-                    return TouchOutcome::LongPress(contact.start);
                 }
                 self.state = State::Tracking(contact);
             }
             (State::Tracking(contact), None) if !contact.moved => {
-                return if self.hold_elapsed(&contact, sample.at_ms) {
-                    TouchOutcome::LongPress(contact.start)
-                } else {
-                    TouchOutcome::Tap(contact.start)
-                };
+                return TouchOutcome::Tap(contact.start);
             }
             _ => {}
         }
         TouchOutcome::None
-    }
-
-    fn hold_elapsed(&self, contact: &Contact, at_ms: u32) -> bool {
-        at_ms.wrapping_sub(contact.started_at_ms) >= self.thresholds.long_press_ms
     }
 
     fn swipe(&self, start: Point, dx: i32, dy: i32) -> TouchOutcome {

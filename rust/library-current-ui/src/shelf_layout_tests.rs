@@ -114,7 +114,7 @@ fn render_replaces_targets_for_short_pages_and_statuses() {
         assert_eq!(targets.generation(), generation);
         if INPUT_CAPS.has_touch() {
             assert_eq!(targets.as_slice()[0], HitTarget::new(
-                LayoutRect { left: 24, top: 88, right: 128, bottom: 152 },
+                LayoutRect { left: 0, top: 0, right: 128, bottom: 152 },
                 crate::Action::Back, None,
             ));
         }

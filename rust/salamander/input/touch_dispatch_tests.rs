@@ -29,27 +29,125 @@ fn stage(touch: &mut TouchDispatch) {
 }
 
 #[test]
-fn prepaint_transition_and_refresh_epochs_cannot_activate() {
+fn armed_transition_accepts_contacts_from_visibility() {
     let mut touch = TouchDispatch::default();
     let prepaint = touch.capture_frame().generation;
+    assert_eq!(touch.capture_frame().armed, None);
     stage(&mut touch);
     touch.completed(Orientation::Portrait);
     assert_eq!(tap(&mut touch, prepaint, ROW_POINT), None);
 
+    // Transition: old published -> suspend -> stage -> arm(LandscapeCcw, 1_160) -> completed.
     let before = touch.capture_frame().generation;
     assert_eq!(sample(&mut touch, before, Some(ROW_POINT)), None);
+    // An in-flight contact from the old screen is cancelled by the native panel at suspend().
     touch.suspend();
     let transition = touch.capture_frame().generation;
+    assert_eq!(touch.resolve(PanelEvent::Cancel), None);
     stage(&mut touch);
     let blocking = touch.capture_frame().generation;
+    assert!(touch.arm(Orientation::LandscapeCcw, 1_160));
+    let armed_frame = touch.capture_frame();
+    let armed = armed_frame.armed.expect("staged transition must arm");
+    assert_eq!(armed.orientation, Orientation::LandscapeCcw);
+    assert_eq!(armed.from_ms, 1_160);
+    assert_ne!(armed.generation, blocking);
+    assert_eq!(armed_frame.generation, blocking);
+    assert!(touch.deferring());
+
+    // Nothing resolves while Armed; queued armed contacts stay in the transport until completed().
+    let mut queued = [
+        PanelEvent::Touch(TouchSample { at_ms: 1_160, generation: armed.generation, point: Some(ROW_POINT) }),
+        PanelEvent::Touch(TouchSample { at_ms: 1_180, generation: armed.generation, point: None }),
+    ].into_iter().peekable();
+    assert_eq!(touch.take(|| queued.next()), None);
+    assert!(queued.peek().is_some(), "armed frame must leave contacts queued for completion");
+    assert!(!touch.accepts(armed.generation));
+
+    // Direct resolve() while Armed never activates either; an uncancelled stale contact cannot lift into armed.
+    let mut while_armed = TouchDispatch::default();
+    stage(&mut while_armed);
+    while_armed.completed(Orientation::Portrait);
+    let prior = while_armed.capture_frame().generation;
+    assert_eq!(sample(&mut while_armed, prior, Some(ROW_POINT)), None);
+    while_armed.suspend();
+    stage(&mut while_armed);
+    assert!(while_armed.arm(Orientation::Portrait, 500));
+    let armed_gen = while_armed.capture_frame().armed.unwrap().generation;
+    assert_eq!(tap(&mut while_armed, armed_gen, ROW_POINT), None);
+    while_armed.completed(Orientation::Portrait);
+    assert_eq!(sample(&mut while_armed, armed_gen, None), None, "lift from previous frame");
+
+    // Completion confirms S without bumping it, and the queued lift-before-completed tap resolves.
     touch.completed(Orientation::LandscapeCcw);
     let after = touch.capture_frame();
+    assert_eq!(after.generation, armed.generation);
     assert_eq!(after.orientation, Orientation::LandscapeCcw);
-    assert_eq!(sample(&mut touch, after.generation, None), None, "lift from previous frame");
+    assert_eq!(after.armed, None);
+    assert!(!touch.deferring());
+    assert_eq!(
+        touch.take(|| queued.next()),
+        Some(PanelAction::Tap(ResolvedTap { action: Action::Activate, index: Some(2) })),
+        "down >= from_ms lifting before completed must resolve after completed"
+    );
+
+    // Contact down >= from_ms lifting after completed also resolves cleanly.
+    assert_eq!(sample(&mut touch, after.generation, Some(ROW_POINT)), None);
+    assert_eq!(sample(&mut touch, after.generation, None), Some(ResolvedTap { action: Action::Activate, index: Some(2) }));
+
+    // Contacts from queued-behind-press, suspended, and pre-from_ms blocking epochs all reject.
     for stale in [before, transition, blocking] {
         assert_eq!(tap(&mut touch, stale, ROW_POINT), None, "stale epoch {stale}");
     }
-    assert_eq!(tap(&mut touch, after.generation, ROW_POINT), Some(ResolvedTap { action: Action::Activate, index: Some(2) }));
+
+    // Failed refresh / re-stage / suspend / invalidate / disarm without completion retires S.
+    for fail in [0u8, 1, 2, 3, 4] {
+        let mut t = TouchDispatch::default();
+        stage(&mut t);
+        assert!(t.arm(Orientation::Portrait, 200));
+        let failed_s = t.capture_frame().armed.unwrap().generation;
+        match fail {
+            0 => { stage(&mut t); }
+            1 => { t.invalidate(); }
+            2 => { t.suspend(); }
+            3 => { t.resume(); }
+            _ => { assert!(t.disarm()); }
+        }
+        assert_eq!(t.capture_frame().armed, None);
+        if fail == 0 || fail == 4 {
+            assert!(t.arm(Orientation::Portrait, 400));
+            let next_s = t.capture_frame().armed.unwrap().generation;
+            assert_ne!(next_s, failed_s, "retired armed generation must never be reused (fail={fail})");
+            t.completed(Orientation::Portrait);
+        } else {
+            t.completed(Orientation::Portrait);
+        }
+        assert_eq!(tap(&mut t, failed_s, ROW_POINT), None, "failed armed epoch must reject (fail={fail})");
+    }
+
+    // Partial-layout held repaint: arm preserves pre-from_ms unchanged targets AND confirms S.
+    let other_rect = LayoutRect { left: 10, top: 10, right: 40, bottom: 30 };
+    let other_a = HitTarget::new(other_rect, Action::Activate, Some(1));
+    let other_b = HitTarget::new(other_rect, Action::Activate, Some(3));
+    let mut partial = TouchDispatch::default();
+    let s = partial.stage(SCREEN);
+    assert!(s.push(ACTIVATE) && s.push(other_a));
+    partial.completed(Orientation::Portrait);
+    let g0 = partial.capture_frame().generation;
+    partial.hold();
+    let s = partial.stage(SCREEN);
+    assert!(s.push(ACTIVATE) && s.push(other_b));
+    assert!(partial.arm(Orientation::Portrait, 500));
+    let armed_partial = partial.capture_frame();
+    assert_eq!(armed_partial.generation, g0);
+    assert_eq!(armed_partial.preserved_generation, Some(g0));
+    let s_gen = armed_partial.armed.unwrap().generation;
+    partial.completed(Orientation::Portrait);
+    assert_eq!(partial.capture_frame().generation, s_gen);
+    assert_eq!(partial.capture_frame().preserved_generation, Some(g0));
+    assert_eq!(tap(&mut partial, g0, ROW_POINT), Some(ResolvedTap { action: Action::Activate, index: Some(2) }));
+    assert_eq!(tap(&mut partial, g0, Point { x: 20, y: 20 }), None);
+    assert_eq!(tap(&mut partial, s_gen, Point { x: 20, y: 20 }), Some(ResolvedTap { action: Action::Activate, index: Some(3) }));
 }
 
 #[test]
@@ -442,7 +540,7 @@ fn turns_coalesce_while_refreshing_and_home_wins_in_either_order() {
     for (xs, expected) in [
         (&[250, -1][..], Some(Action::Next)),
         (&[250, -1, 250, -1, 50, -1], Some(Action::Next)),
-        (&[150, -1], None),
+        (&[250, -1, 150, -1], Some(Action::Next)),
         (&[150, 214, -1], Some(Action::Previous)),
         (&[150, 86, -1], Some(Action::Next)),
     ] {
@@ -458,6 +556,31 @@ fn turns_coalesce_while_refreshing_and_home_wins_in_either_order() {
         let home = PanelEvent::HomeKey { hold: false, generation };
         let (down, up) = (page_event(generation, Some(50)), page_event(generation, None));
         let mut events = if first { [home, down, up] } else { [down, up, home] }.into_iter();
+        touch.collect_turn(|| events.next(), |_| true);
+        touch.completed(Orientation::Portrait);
+        assert_eq!(touch.take_pending(), Some(PanelAction::Home));
+        assert_eq!(touch.take_pending(), None);
+    }
+}
+
+#[test]
+fn menu_tap_during_turn_refresh_dispatches_after_it() {
+    let (mut touch, generation) = turning_page();
+    let mut events = [page_event(generation, Some(150)), page_event(generation, None)].into_iter();
+    touch.collect_turn(|| events.next(), |_| true);
+    touch.completed(Orientation::Portrait);
+    assert_eq!(
+        touch.take_pending(),
+        Some(PanelAction::Tap(ResolvedTap { action: Action::Activate, index: None }))
+    );
+    assert_eq!(touch.take_pending(), None);
+
+    // Home outranks a menu tap in either capture order.
+    for home_first in [true, false] {
+        let (mut touch, generation) = turning_page();
+        let home = PanelEvent::HomeKey { hold: false, generation };
+        let (down, up) = (page_event(generation, Some(150)), page_event(generation, None));
+        let mut events = if home_first { [home, down, up] } else { [down, up, home] }.into_iter();
         touch.collect_turn(|| events.next(), |_| true);
         touch.completed(Orientation::Portrait);
         assert_eq!(touch.take_pending(), Some(PanelAction::Home));

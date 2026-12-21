@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Capture epochs and targets for the last completed interactive paint.
 use newt_core::{app::Action, frame::{INPUT_CAPS, InteractionModality, LayoutRect, RuntimeModality, SCREEN, Screen}, hit_target::{HitTargets, Point}, preferences::Orientation};
-use crate::{ResolvedTap, resolve, touch::{Direction, PanelEvent, TouchFrame, TouchOutcome,
+use crate::{ResolvedTap, resolve, touch::{ArmedFrame, Direction, PanelEvent, TouchFrame, TouchOutcome,
     TouchThresholds, TouchTracker}};
 
 /// Room for the densest page: the Wi-Fi password keyboard's 41 keys and Back.
@@ -114,11 +114,12 @@ pub struct TouchDispatch {
 
 /// A press holds the published frame (`Held`); its repaint restages the targets
 /// under the same generation (`Restaged`). If the repaint redraws the exact
-/// same target list, the generation stays live. If `Surface::Other` targets
-/// partially change, the generation advances while the prior generation remains
-/// valid solely for taps on semantically identical, unoccluded targets.
+/// same target list, the generation stays live. Otherwise `arm` pre-publishes
+/// the next generation from visibility time (`Armed`), keeping any partial
+/// `preserved_generation` for pre-visibility contacts on unchanged targets, and
+/// `completed` confirms that generation once the refresh returns OK.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase { Invalid, Published, Suspended, Staged, Held, Restaged }
+enum Phase { Invalid, Published, Suspended, Staged, Held, Restaged, Armed(ArmedFrame) }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Surface { Other, Shelf, Page }
@@ -151,16 +152,72 @@ impl TouchDispatch {
             generation: self.generation,
             orientation: self.orientation,
             preserved_generation: self.preserved_generation,
+            armed: match self.phase {
+                Phase::Armed(armed) => Some(armed),
+                _ => None,
+            },
         }
     }
 
     /// Retire the current epoch before a transition or transient paint.
     pub fn invalidate(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
+        let base = match self.phase {
+            Phase::Armed(armed) => armed.generation,
+            _ => self.generation,
+        };
+        self.generation = base.wrapping_add(1);
         self.preserved_generation = None;
         self.phase = Phase::Invalid;
         self.surface = Surface::Other;
         self.pending = None;
+    }
+
+    /// Arm a staged or changed restaged frame at refresh kickoff so contacts
+    /// starting at or after `from_ms` capture under its generation `S` and
+    /// `orientation`. Same-layout held repaints already keep their live
+    /// generation and stay in `Restaged`. Returns true when capture state changed.
+    pub fn arm(&mut self, orientation: Orientation, from_ms: u32) -> bool {
+        if matches!(self.phase, Phase::Armed(_)) {
+            self.disarm();
+        }
+        if self.repainting() && self.orientation == orientation && !self.targets.as_slice().is_empty() {
+            return false;
+        }
+        if !matches!(self.phase, Phase::Staged | Phase::Restaged)
+            || self.targets.overflowed()
+            || self.targets.as_slice().is_empty()
+        {
+            return false;
+        }
+        self.preserved_generation = self.partial_preserved(orientation);
+        let generation = self.generation.wrapping_add(1);
+        self.targets.retag(generation);
+        self.phase = Phase::Armed(ArmedFrame { generation, orientation, from_ms });
+        true
+    }
+
+    /// Retire an armed generation after a recoverable failed pass while
+    /// keeping the staged targets for a fallback refresh.
+    pub fn disarm(&mut self) -> bool {
+        let Phase::Armed(armed) = self.phase else { return false; };
+        self.generation = armed.generation.wrapping_add(1);
+        self.preserved_generation = None;
+        self.phase = Phase::Staged;
+        true
+    }
+
+    fn partial_preserved(&self, orientation: Orientation) -> Option<u32> {
+        let partial = self.phase == Phase::Restaged
+            && self.surface == Surface::Other
+            && self.orientation == orientation
+            && !self.prior.overflowed()
+            && !self.prior.as_slice().is_empty()
+            && self.targets.screen() == self.prior.screen();
+        if partial && has_shared_target(&self.prior, &self.targets) {
+            Some(self.generation)
+        } else {
+            None
+        }
     }
 
     /// Record the next frame's targets. A held frame keeps its generation
@@ -214,26 +271,31 @@ impl TouchDispatch {
         self.stage_on(screen, Surface::Page)
     }
 
-    /// Publish what the completed paint staged. A held repaint that drew
-    /// exactly the same targets in the same orientation keeps its generation,
-    /// so contacts made during its refresh still land. A held `Surface::Other`
-    /// repaint with partial target changes advances the generation while
-    /// preserving the immediately preceding generation solely for taps on
-    /// semantically identical, unoccluded targets. Anything else retires all
-    /// contacts captured before completion. Transient paints publish no targets.
+    /// Publish what the completed paint staged. An armed paint confirms its
+    /// pre-published generation `S` without bumping it. A held repaint that
+    /// drew exactly the same targets in the same orientation keeps its
+    /// generation, so contacts made during its refresh still land. A held
+    /// `Surface::Other` repaint with partial target changes preserves the
+    /// immediately preceding generation solely for taps on semantically
+    /// identical, unoccluded targets. Transient paints publish no targets.
     pub fn completed(&mut self, orientation: Orientation) {
+        if let Phase::Armed(armed) = self.phase {
+            if armed.orientation == orientation {
+                self.generation = armed.generation;
+                self.orientation = armed.orientation;
+                self.phase = Phase::Published;
+                self.pending = None;
+                return;
+            }
+            self.generation = armed.generation;
+            self.phase = Phase::Staged;
+        }
         if self.repainting() && self.orientation == orientation && !self.targets.as_slice().is_empty() {
             self.preserved_generation = None;
             self.phase = Phase::Published;
             return;
         }
-        let prior_generation = self.generation;
-        let partial = self.phase == Phase::Restaged
-            && self.surface == Surface::Other
-            && self.orientation == orientation
-            && !self.prior.overflowed()
-            && !self.prior.as_slice().is_empty()
-            && self.targets.screen() == self.prior.screen();
+        let preserved = self.partial_preserved(orientation);
         let staged = matches!(self.phase, Phase::Staged | Phase::Restaged);
         let surface = self.surface;
         self.invalidate();
@@ -242,9 +304,7 @@ impl TouchDispatch {
             self.targets.retag(self.generation);
             self.phase = Phase::Published;
             self.surface = surface;
-            if partial && has_shared_target(&self.prior, &self.targets) {
-                self.preserved_generation = Some(prior_generation);
-            }
+            self.preserved_generation = preserved;
         }
     }
 
@@ -263,17 +323,17 @@ impl TouchDispatch {
                 self.generation = self.generation.wrapping_add(1);
                 self.phase = Phase::Suspended;
             }
-            Phase::Restaged => self.invalidate(),
+            Phase::Restaged | Phase::Armed(_) => self.invalidate(),
             Phase::Invalid | Phase::Suspended | Phase::Staged => {}
         }
     }
 
     /// A no-op action or paint may keep the last completed frame. A repaint
-    /// that staged but never completed leaves the panel unknown, so it retires.
+    /// that staged or armed but never completed leaves the panel unknown, so it retires.
     pub fn resume(&mut self) {
         match self.phase {
             Phase::Held => self.phase = Phase::Published,
-            Phase::Restaged => self.invalidate(),
+            Phase::Restaged | Phase::Armed(_) => self.invalidate(),
             Phase::Suspended => {
                 self.phase = Phase::Staged;
                 self.completed(self.orientation);
@@ -285,11 +345,14 @@ impl TouchDispatch {
     /// Between a press and the end of its repaint: no further tap dispatches.
     pub fn held(&self) -> bool { matches!(self.phase, Phase::Held | Phase::Restaged) }
 
+    /// Queued contacts must wait in the transport while a frame is held or armed.
+    pub fn deferring(&self) -> bool { matches!(self.phase, Phase::Held | Phase::Restaged | Phase::Armed(_)) }
+
     fn repainting(&self) -> bool { self.phase == Phase::Restaged && self.targets.repeats() }
 
     /// Drain the producer's existing queue at the end of a page turn's
-    /// blocking refresh. Coalesce turns, give Home priority and never replay
-    /// a menu tap.
+    /// blocking refresh. Coalesce turns, give Home priority, and keep a menu
+    /// tap when no turn is pending.
     pub fn collect_turn(&mut self, mut receive: impl FnMut() -> Option<PanelEvent>,
         page_start: impl Fn(Point) -> bool,
     ) {
@@ -297,7 +360,7 @@ impl TouchDispatch {
         while let Some(event) = receive() {
             match self.gesture(event, &page_start) {
                 Some(PanelAction::Home) => self.pending = Some(PanelAction::Home),
-                Some(action @ PanelAction::Tap(ResolvedTap { action: Action::Next | Action::Previous, .. })) => {
+                Some(action @ PanelAction::Tap(ResolvedTap { action: Action::Next | Action::Previous | Action::Activate, .. })) => {
                     self.pending.get_or_insert(action);
                 }
                 _ => {}
@@ -314,10 +377,10 @@ impl TouchDispatch {
         if self.phase == Phase::Published { self.pending.take() } else { None }
     }
 
-    /// The next action, if the frame is not held: a held frame's contacts
-    /// wait in the queue for its repaint to finish.
+    /// The next action, if the frame is not held or armed: a held or armed
+    /// frame's contacts wait in the queue for its repaint to finish.
     pub fn take(&mut self, mut receive: impl FnMut() -> Option<PanelEvent>) -> Option<PanelAction> {
-        if self.held() { return None; }
+        if self.deferring() { return None; }
         // Rejected contacts still need to consume their lift.
         while let Some(event) = receive() {
             if let Some(action) = self.resolve(event) { return Some(action); }

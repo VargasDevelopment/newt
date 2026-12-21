@@ -78,16 +78,27 @@ fn swipe_or_left_edge_back_commits_once_and_suppresses_tap_and_hold() {
 }
 
 #[test]
-fn long_press_commits_across_clock_wrap_and_suppresses_swipe_and_tap() {
-    for point_at_threshold in [Some(START), None] {
-        let mut tracker = TouchTracker::new(TouchThresholds::default());
-        assert_eq!(sample(&mut tracker, u32::MAX - 649, Some(START)), TouchOutcome::None);
-        assert_eq!(sample(&mut tracker, u32::MAX, Some(START)), TouchOutcome::None);
-        assert_eq!(sample(&mut tracker, 0, point_at_threshold), TouchOutcome::LongPress(START));
-        if point_at_threshold.is_some() {
-            assert_eq!(sample(&mut tracker, 10, Some(Point { x: 200, y: 100 })), TouchOutcome::None);
+fn stationary_press_of_any_length_is_a_tap() {
+    for hold_ms in [100u32, 649, 650, 2_000] {
+        for start_ms in [0u32, u32::MAX - 500] {
+            let mut tracker = TouchTracker::new(TouchThresholds::default());
+            assert_eq!(sample(&mut tracker, start_ms, Some(START)), TouchOutcome::None);
+            assert_eq!(
+                sample(&mut tracker, start_ms.wrapping_add(hold_ms / 2), Some(START)),
+                TouchOutcome::None,
+                "hold_ms={hold_ms} start_ms={start_ms}"
+            );
+            assert_eq!(
+                sample(&mut tracker, start_ms.wrapping_add(hold_ms), Some(START)),
+                TouchOutcome::None,
+                "hold_ms={hold_ms} start_ms={start_ms}"
+            );
+            assert_eq!(
+                sample(&mut tracker, start_ms.wrapping_add(hold_ms).wrapping_add(16), None),
+                TouchOutcome::Tap(START),
+                "hold_ms={hold_ms} start_ms={start_ms}"
+            );
         }
-        assert_eq!(sample(&mut tracker, 20, None), TouchOutcome::None);
     }
 }
 
