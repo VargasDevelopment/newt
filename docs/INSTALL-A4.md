@@ -41,6 +41,13 @@ It adds a **Save debug log** button. Put the error message in your issue
 and keep the log in case we ask for it. Don't post the log publicly: it
 holds your A4's hardware address.
 
+## While reading
+
+While reading, tap the left side of the page to go back a page or the right
+side to go forward. You can also turn pages with the two side buttons. Tap the
+center of the page to open the Reading menu, then tap **Reading settings** to
+change the font, text size, or orientation.
+
 ## Back up your A4
 
 A backup is a copy of everything in your A4's memory (16 MB). Make it before
