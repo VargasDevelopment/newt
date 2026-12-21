@@ -76,8 +76,9 @@ def main(argv=None, tool_root=None):
     sources=output/'sources'; sources.mkdir()
     copied=sources/'rust'
     support.copy_workspace(ROOT/'rust',copied)
-    # Existing unrelated Core integration tests need their canonical PNG fixtures.
+    # Existing unrelated Core integration tests need their canonical fixtures.
     shutil.copytree(ROOT/'rust/tests/png_decoder/tests/fixtures',copied/'tests/png_decoder/tests/fixtures')
+    shutil.copytree(ROOT/'rust/tests/crosspoint-2.1',copied/'tests/crosspoint-2.1')
     bridge=sources/'expat_bridge.c'
     shutil.copyfile(ROOT/'rust/target-expat/native/expat_bridge.c',bridge)
     closures={sources:support.SourceSeal(sources), ROOT/'rust':root_seal}
