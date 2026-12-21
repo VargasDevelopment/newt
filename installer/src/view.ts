@@ -754,10 +754,16 @@ function chooserPage(devices: readonly TargetProfile[], pick: (device: TargetPro
 }
 
 // The chooser in the page's frame, before any install renders. It counts
-// nothing: counting starts with a device. `optOut`: countsOptOut's query;
-// `hash`: the page's link, which the footer link keeps only as chooserHash checks it.
-export function renderChooser(root: HTMLElement, devices: readonly TargetProfile[], pick: (device: TargetProfile) => void, optOut?: string, hash = ''): void {
-  root.replaceChildren(...frame(null, chooserPage(devices, pick), optOut && `${optOut}${chooserHash(hash, devices)}`));
+// nothing: counting starts with a device. `link.optOut`: countsOptOut's query;
+// `link.hash`: the page's fragment, which the footer keeps only as chooserHash
+// checks it. Both are required, so no caller can drop the fragment by omission.
+export function renderChooser(
+  root: HTMLElement,
+  devices: readonly TargetProfile[],
+  pick: (device: TargetProfile) => void,
+  link: { readonly optOut: string | undefined; readonly hash: string },
+): void {
+  root.replaceChildren(...frame(null, chooserPage(devices, pick), link.optOut && `${link.optOut}${chooserHash(link.hash, devices)}`));
 }
 
 // The page around a screen: the wordmark, the screen, and the footer.

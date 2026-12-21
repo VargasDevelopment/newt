@@ -146,7 +146,7 @@ describe('the count opt-out link', () => {
     vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
     const root = new Element('main');
     const page = root as unknown as HTMLElement;
-    renderChooser(page, [X3, A4], () => {}, '?nocount', '#device=xteink-x4&orientation=portrait&password=x');
+    renderChooser(page, [X3, A4], () => {}, { optOut: '?nocount', hash: '#device=xteink-x4&orientation=portrait&password=x' });
     expect(optOutHref(root)).toBe('?nocount#orientation=portrait');
     const concierge = { choices: readChoices('#orientation=portrait', A4), device: A4.id };
     const view = { device: A4, others: [X3], concierge, screen: { kind: 'start' } } as const;
@@ -488,7 +488,7 @@ describe('a page for more than one device', () => {
     vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
     const root = new Element('main');
     const picked: string[] = [];
-    renderChooser(root as unknown as HTMLElement, [X3, A4], (device) => picked.push(device.id));
+    renderChooser(root as unknown as HTMLElement, [X3, A4], (device) => picked.push(device.id), { optOut: undefined, hash: '' });
     const readers = all(root, 'button').filter((node) => node.className === 'reader');
     // Literal copy: each hint names what sets that reader apart at a glance.
     expect(readers.map((node) => node.textContent)).toEqual([`${X3.name}Buttons along the bottom edge`, `${A4.name}Touch screen with a Home button`]);
@@ -504,7 +504,7 @@ describe('a page for more than one device', () => {
   it('offers the count opt-out on the chooser, before any count', () => {
     vi.stubGlobal('document', { createElement: (tag: string) => new Element(tag) });
     const root = new Element('main');
-    renderChooser(root as unknown as HTMLElement, [X3, A4], () => {}, '?nocount');
+    renderChooser(root as unknown as HTMLElement, [X3, A4], () => {}, { optOut: '?nocount', hash: '' });
     expect(optOutHref(root)).toBe('?nocount');
   });
 

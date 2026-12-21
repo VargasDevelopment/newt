@@ -215,5 +215,5 @@ else {
   renderChooser(root, offered, (device) => {
     history.replaceState(null, '', deviceHash(location.hash, device.id));
     install(device);
-  }, countsOptOut(), SETUP_FROM_COMPUTER ? location.hash : '');
+  }, { optOut: countsOptOut(), hash: SETUP_FROM_COMPUTER ? location.hash : '' });
 }
