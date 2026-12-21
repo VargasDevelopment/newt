@@ -16,7 +16,8 @@ pub const FIRMWARE_FILES: usize = 3;
 pub const OFFERS: usize = 4;
 pub const PATH_BYTES: usize = DIRECTORY.to_bytes_with_nul().len() + FILE_BYTES;
 pub const WINDOW_BYTES: usize = 4096;
-pub const APP_SLOT_BYTES: u32 = CURRENT.slots.bytes;
+/// Read-only offer limit. SlotInstaller enforces the actual slot and Newt's reserve before erase.
+pub const APP_SLOT_BYTES: u32 = CURRENT.largest_slot_bytes();
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]

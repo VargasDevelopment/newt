@@ -47,8 +47,7 @@ function harness(device: FakeX3, newt: Promise<Firmware | null>, options: { port
 }
 
 // Everything outside the spare slot's image and the one selection sector.
-function untouched(before: Uint8Array, after: Uint8Array, firmware: Firmware, target: 0 | 1, sector: number): boolean {
-  const slot = X3_LAYOUT.slots[target].offset;
+function untouched(before: Uint8Array, after: Uint8Array, firmware: Firmware, slot: number, sector: number): boolean {
   const changed = (at: number) => (at >= slot && at < slot + Math.ceil(firmware.image.length / SECTOR) * SECTOR) || (at >= sector && at < sector + SECTOR);
   for (let at = 0; at < before.length; at += SECTOR)
     if (!changed(at) && !before.subarray(at, at + SECTOR).every((byte, i) => byte === after[at + i])) return false;
@@ -67,24 +66,97 @@ function problem(h: Harness): Problem | null {
   return screen.kind === 'error' ? screen.problem : null;
 }
 
-describe('factory A4', () => {
+describe('A4 layouts', () => {
   async function release(image: Uint8Array) {
     const manifest = writeManifest({ target: A4.id, ...NEWT.newt!, size: image.length, sha256: await sha256Hex(image) });
     return checkNewt(manifest, image, A4);
   }
 
+  const crosspoint = A4.alternateLayouts[0];
+  const crosspointImage = () => appImage({ ...CROSSPOINT, version: '2.1.0', extra: 5_350_400 - 639 }, A4);
+
+  function a4Session(device: FakeX3, newt: Promise<Firmware | null>): Session<'port'> {
+    device.chip = romChip(A4);
+    return new Session<'port'>({ requestPort: async () => 'port', open: async () => device, newt, wait: async () => {} }, true, A4);
+  }
+
+  it.each([
+    { running: 0, from: 0x10000, target: 1, to: 0x650000 },
+    { running: 1, from: 0x650000, target: 0, to: 0x10000 },
+  ])('preserves CrossPoint 2.1.0 in app$running and selects Newt in app$target', async ({ running, from, target, to }) => {
+    const device = new FakeX3();
+    device.flash.set(tableBytes(crosspoint.partitions), TABLE_OFFSET);
+    device.flash.set(otadata([running + 1, Valid], null), 0xe000);
+    const kept = await crosspointImage();
+    expect(kept.length).toBe(5_350_400);
+    device.flash.set(kept, from);
+    const before = device.flash.slice();
+    const image = await appImage(NEWT, A4);
+    const firmware = await release(image);
+    if (!firmware) throw new Error('invalid A4 fixture');
+    const session = a4Session(device, Promise.resolve(firmware));
+    await session.installNewt();
+    expect(session.screen).toMatchObject({ kind: 'summary', survey: { plan: {
+      running, target, layout: { otadata: 0xe000, slots: [{ offset: 0x10000, size: 0x640000 }, { offset: 0x650000, size: 0x640000 }] },
+    } } });
+    expect(device.writes).toEqual([]);
+    session.next();
+    await session.install();
+    expect(session.screen.kind).toBe('done');
+    expect(device.writes).toEqual([[to, image.length], [0xf000, SECTOR]]);
+    expect(device.flash.slice(to, to + image.length)).toEqual(image);
+    expect(bootSlot(readRecords(device.ota()))).toBe(target);
+    expect(untouched(before, device.flash, firmware, to, 0xf000)).toBe(true);
+  });
+
+  it.each([
+    { layout: A4, outcome: 'error' },
+    { layout: crosspoint, outcome: 'summary' },
+  ])('checks another chosen image against the connected slot ($outcome)', async ({ layout, outcome }) => {
+    const { device, session } = await factoryA4(Promise.resolve(null));
+    device.flash.set(tableBytes(layout.partitions), TABLE_OFFSET);
+    session.chooseOther();
+    session.chosen(await checkFile(await crosspointImage(), A4));
+    expect(session.screen.kind).toBe('choose');
+    await session.installChosen();
+    expect(session.screen.kind).toBe(outcome);
+    if (outcome === 'error') expect(session.screen).toMatchObject({ problem: { code: 'bad-file', problem: 'too-large' } });
+    expect(device.writes).toEqual([]);
+  });
+
+  it('refuses the same oversized running image on factory A4', async () => {
+    const { device, session } = await factoryA4(release(await appImage(NEWT, A4)));
+    device.flash.set(await crosspointImage(), 0x10000);
+    await session.installNewt();
+    expect(session.screen).toMatchObject({ kind: 'error', problem: { code: 'refused', reason: 'kept-damaged' } });
+    expect(device.writes).toEqual([]);
+  });
+
+  const mutated = tableBytes(crosspoint.partitions);
+  mutated[mutated.length - 1] = 0xfe;
+  it.each([
+    ['one changed tail byte', mutated],
+    ['X3', tableBytes(X3.partitions)],
+    ['custom with a valid MD5', tableBytes(crosspoint.partitions.map(p => p.label === 'spiffs' ? { ...p, label: 'custom' } : p))],
+  ] as const)('refuses %s before reading slots or writing', async (_, table) => {
+    const device = new FakeX3();
+    device.flash.set(table, TABLE_OFFSET);
+    const session = a4Session(device, release(await appImage(NEWT, A4)));
+    await session.installNewt();
+    expect(session.screen).toMatchObject({ kind: 'error', problem: { code: 'refused', reason: 'unknown-layout' } });
+    expect(device.reads).toBe(1);
+    expect(device.writes).toEqual([]);
+  });
+
   it('preserves stock in app0 and writes only app1 and the first selection sector', async () => {
     const device = new FakeX3();
-    device.chip = romChip(A4);
     const table = tableBytes(A4.partitions);
     expect(toHex(table.subarray(240, 256))).toBe('0f2a0cc907fcda503e18d4969a7f193b');
     device.flash.set(table, TABLE_OFFSET);
     const stock = await appImage({ project: 'eegoread_firmware', version: 'V1.1.7' }, A4);
     device.flash.set(stock, 0x10000);
     const image = await appImage(NEWT, A4);
-    const session = new Session({
-      requestPort: async () => 'port', open: async () => device, newt: release(image), wait: async () => {},
-    }, true, A4);
+    const session = a4Session(device, release(image));
     await session.installNewt();
     session.next();
     await session.install();
@@ -106,10 +178,9 @@ describe('factory A4', () => {
   // cases stop at consent and leave the size-blind writes to the cases above.
   async function factoryA4(newt: Promise<Firmware | null>): Promise<{ device: FakeX3; session: Session<'port'> }> {
     const device = new FakeX3();
-    device.chip = romChip(A4);
     device.flash.set(tableBytes(A4.partitions), TABLE_OFFSET);
     device.flash.set(await appImage({ project: 'eegoread_firmware', version: 'V1.1.7' }, A4), 0x10000);
-    return { device, session: new Session<'port'>({ requestPort: async () => 'port', open: async () => device, newt, wait: async () => {} }, true, A4) };
+    return { device, session: a4Session(device, newt) };
   }
   const consentToApp1 = { kind: 'consent', survey: { plan: { target: 1 } } };
 
@@ -175,7 +246,7 @@ describe('installing', () => {
     expect(device.events).toEqual([`write 0x${X3_LAYOUT.slots[target].offset.toString(16)}`, `write 0x${sector.toString(16)}`, 'reset', 'close']);
     expect(md5Hex(device.flash.subarray(X3_LAYOUT.slots[target].offset, X3_LAYOUT.slots[target].offset + firmware.image.length))).toBe(md5Hex(firmware.image));
     expect(bootSlot(readRecords(device.ota()))).toBe(target);
-    expect(untouched(before, device.flash, firmware, target, sector)).toBe(true);
+    expect(untouched(before, device.flash, firmware, X3_LAYOUT.slots[target].offset, sector)).toBe(true);
     // The port stays open through the confirmation window, counted down to the user.
     expect(h.waits).toEqual(new Array(CONFIRM_SECONDS).fill(1000));
     expect(h.screens.filter((s) => s.kind === 'starting').map((s) => s.kind === 'starting' && s.secondsLeft)).toEqual(

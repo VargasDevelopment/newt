@@ -1,7 +1,5 @@
-// The device's partition table, read from 0x8000, and each registered
-// device's own table. The page installs only on a table that is exactly its
-// device's (identify.ts) and takes every address it writes from that profile;
-// it never writes the table itself.
+// The page reads the device's partition table at 0x8000 and never writes it.
+// Each verified table owns its own slot addresses and physical capacity.
 import { fromHex, md5Hex, toHex } from './digest.ts';
 import type { SlotLayout } from './slots.ts';
 import type { TargetProfile } from './device-registry.ts';
@@ -51,15 +49,22 @@ export function parseTable(bytes: Uint8Array): Partition[] | null {
   return null;
 }
 
-// Whether `bytes` is exactly the table `profile` ships with.
-export function isProfileTable(bytes: Uint8Array, profile: TargetProfile): boolean {
-  const expected = tableBytes(profile.partitions);
-  return bytes.length === expected.length && expected.every((byte, i) => byte === bytes[i]);
+export function profileLayouts(profile: TargetProfile) {
+  return [profile, ...profile.alternateLayouts] as const;
 }
 
-// The slots and otadata of `profile`'s table.
-export function slotLayout(profile: TargetProfile): SlotLayout {
-  const { otadata, bytes: size, offsets: [app0, app1] } = profile.slots;
+// Match the entire table, including label padding, the MD5 entry and erased tail.
+// Only the matched registry entry supplies addresses, never the device bytes.
+export function matchProfileLayout(bytes: Uint8Array, profile: TargetProfile): SlotLayout | null {
+  if (bytes.length !== TABLE_BYTES) return null;
+  for (const layout of profileLayouts(profile)) {
+    if (tableBytes(layout.partitions).every((byte, i) => byte === bytes[i])) return slotLayout(layout);
+  }
+  return null;
+}
+
+export function slotLayout(layout: ReturnType<typeof profileLayouts>[number]): SlotLayout {
+  const { otadata, bytes: size, offsets: [app0, app1] } = layout.slots;
   return { otadata, slots: [{ offset: app0, size }, { offset: app1, size }] };
 }
 

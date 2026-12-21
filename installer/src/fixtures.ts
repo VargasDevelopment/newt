@@ -12,6 +12,7 @@ export interface AppSpec {
   readonly project: string;
   readonly version: string;
   readonly newt?: { readonly version: string; readonly build: string };
+  readonly elfSha256?: string;
   readonly extra?: number; // payload bytes, to make bigger images
 }
 
@@ -24,6 +25,7 @@ export async function appImage(spec: AppSpec, profile: TargetProfile = X3): Prom
   new DataView(descriptor.buffer).setUint32(0, 0xabcd5432, true);
   descriptor.set(ascii(spec.version), 16);
   descriptor.set(ascii(spec.project), 48);
+  if (spec.elfSha256) descriptor.set(fromHex(spec.elfSha256), 144);
   const mark = new Uint8Array(56);
   if (spec.newt) {
     const identityAt = profile.mark.length + 4; // after the mark's 4-byte format

@@ -64,12 +64,14 @@ function slotRow(label: string, name: string, note?: string): HTMLElement {
   return h('div', { class: 'slot' }, h('div', { class: 'slot-label' }, label), h('div', { class: 'slot-name' }, name), note ? h('div', { class: 'slot-note' }, note) : null);
 }
 
-// A slot's image, with the device's factory firmware named by its
-// presentation (Presentation.factoryFirmware).
+// Display names never determine the layout or the slot that boots.
 function slotImage({ firmware, plan }: Survey, slot: 0 | 1): SlotImage {
   const image = plan.images[slot];
-  const factory = presentations[firmware.target].factoryFirmware;
-  return image.kind === 'other' && image.project === factory?.project ? { ...image, name: factory.name } : image;
+  if (image.kind !== 'other') return image;
+  const { factoryFirmware, firmwareBuilds } = presentations[firmware.target];
+  if (image.project === factoryFirmware?.project) return { ...image, name: factoryFirmware.name };
+  const build = firmwareBuilds[image.elfSha256];
+  return build ? { ...image, ...build } : image;
 }
 
 const runningName = (survey: Survey) => firmwareName(slotImage(survey, survey.plan.running));

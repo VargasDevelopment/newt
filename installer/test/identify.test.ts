@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { deviceRegistry } from '../src/device-registry.ts';
 import { A4, romChip, X3 } from '../src/devices.ts';
 import { identifyTarget } from '../src/identify.ts';
-import { tableBytes } from '../src/partitions.ts';
+import { profileLayouts, tableBytes } from '../src/partitions.ts';
 
 const X3_TABLE = tableBytes(X3.partitions);
 const A4_TABLE = tableBytes(A4.partitions);
@@ -11,8 +11,8 @@ const S3 = romChip(A4);
 
 describe('identifyTarget', () => {
   it('names the device every reading agrees on', () => {
-    expect(identifyTarget(C3, X3.flashBytes, X3_TABLE)).toBe('xteink-x3');
-    expect(identifyTarget(S3, A4.flashBytes, A4_TABLE)).toBe('eego-a4');
+    expect(identifyTarget(C3, X3.flashBytes, X3_TABLE)).toMatchObject({ id: 'xteink-x3' });
+    expect(identifyTarget(S3, A4.flashBytes, A4_TABLE)).toMatchObject({ id: 'eego-a4' });
   });
 
   it.each([
@@ -24,7 +24,7 @@ describe('identifyTarget', () => {
     ['an erased table', C3, X3.flashBytes, new Uint8Array(X3_TABLE.length).fill(0xff)],
     ['a short table read', C3, X3.flashBytes, X3_TABLE.subarray(1)],
   ])('is unknown for %s', (_name, chip, flash, table) => {
-    expect(identifyTarget(chip, flash, table)).toBe('unknown');
+    expect(identifyTarget(chip, flash, table)).toBeNull();
   });
 
   it('is unknown when two registered devices match', async () => {
@@ -35,7 +35,7 @@ describe('identifyTarget', () => {
     });
     try {
       const { identifyTarget: twinIdentify } = await import('../src/identify.ts');
-      expect(twinIdentify(C3, X3.flashBytes, X3_TABLE)).toBe('unknown');
+      expect(twinIdentify(C3, X3.flashBytes, X3_TABLE)).toBeNull();
     } finally {
       vi.doUnmock('../src/device-registry.ts');
       vi.resetModules();
@@ -44,7 +44,8 @@ describe('identifyTarget', () => {
 
   // Otherwise a device could match two profiles, and identifyTarget would refuse it.
   it('no two registered devices share a chip, flash size and table', () => {
-    const keys = deviceRegistry.devices.map((profile) => `${romChip(profile)} ${profile.flashBytes} ${tableBytes(profile.partitions).join(',')}`);
+    const keys = deviceRegistry.devices.flatMap((profile) =>
+      profileLayouts(profile).map((layout) => `${romChip(profile)} ${profile.flashBytes} ${layout.partitionTableSha256}`));
     expect(new Set(keys).size).toBe(keys.length);
   });
 });

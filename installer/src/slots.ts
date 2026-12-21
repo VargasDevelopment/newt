@@ -12,6 +12,7 @@
 // running firmware, so it always writes the slot that does not boot, and it
 // handles blank otadata (a unit whose first slot has never been switched).
 
+import { toHex } from './digest.ts';
 import { deviceRegistry, type TargetProfile } from './device-registry.ts';
 
 export const SECTOR = 4096;
@@ -27,8 +28,7 @@ const NEWT_BUILD_BYTES = 16;
 // Another firmware's name as Newt's Settings shows it ("Restart into <name>"),
 // by its descriptor's exact project: x3_slots.FIRMWARE_NAMES and
 // kFirmwareTitles. Stock reports the same project Newt's older builds did.
-// A device's own factory firmware is named by its presentation instead
-// (Presentation.factoryFirmware).
+// Device-specific factory and build names come from the presentation.
 const FIRMWARE_NAMES: ReadonlyMap<string, string> = new Map([
   ['CrossInk', 'CrossInk'],
   ['crosspoint-reader', 'CrossPoint'],
@@ -151,6 +151,7 @@ export interface SlotImage {
   readonly kind: SlotKind;
   readonly name: string; // another firmware's name for people; empty for any other kind
   readonly project: string;
+  readonly elfSha256: string; // ESP app descriptor, for display only
   readonly version: string; // the ESP-IDF descriptor's version text
   readonly newtVersion: string; // Newt's identity block; empty when absent or unterminated
   readonly newtBuild: string;
@@ -165,7 +166,7 @@ function text(bytes: Uint8Array): string {
 // A foreign Newt mark must never fall through to another firmware.
 export function classify(head: Uint8Array, profile: TargetProfile): SlotImage {
   if (head.length < HEAD_BYTES) throw new Error('Incomplete slot header read');
-  const none = { name: '', project: '', version: '', newtVersion: '', newtBuild: '' };
+  const none = { name: '', project: '', elfSha256: '', version: '', newtVersion: '', newtBuild: '' };
   if (head.subarray(0, HEAD_BYTES).every((byte) => byte === 0xff)) return { kind: 'empty', ...none };
   if (head[0] !== APP_MAGIC || view(head).getUint32(DESC_AT, true) !== DESC_MAGIC) return { kind: 'invalid', ...none };
   const project = text(head.subarray(DESC_AT + 48, DESC_AT + 80));
@@ -176,7 +177,8 @@ export function classify(head: Uint8Array, profile: TargetProfile): SlotImage {
     const label = text(tail);
     if (tail.includes(0) && label.length > 'NEWT--APP'.length && label.startsWith('NEWT-') && label.endsWith('-APP'))
       return { kind: 'wrong-device', ...none, project, version };
-    return { kind: 'other', ...none, name: FIRMWARE_NAMES.get(project) ?? UNKNOWN_FIRMWARE, project, version };
+    const elfSha256 = toHex(head.subarray(DESC_AT + 144, DESC_AT + 176));
+    return { kind: 'other', ...none, name: FIRMWARE_NAMES.get(project) ?? UNKNOWN_FIRMWARE, project, version, elfSha256 };
   }
   if (view(tail).getUint32(profile.mark.length, true) !== deviceRegistry.markFormat) return { kind: 'invalid', ...none };
   // As readNewtIdentity: both fields must end in NUL. Older Newt images carry other bytes here.
@@ -186,7 +188,7 @@ export function classify(head: Uint8Array, profile: TargetProfile): SlotImage {
   const identified = versionField.at(-1) === 0 && buildField.at(-1) === 0;
   return {
     kind: 'newt',
-    name: '',
+    ...none,
     project,
     version,
     newtVersion: identified ? text(versionField) : '',

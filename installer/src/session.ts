@@ -6,7 +6,7 @@ import { deviceRegistry, type TargetId, type TargetProfile } from './device-regi
 import { romChip } from './devices.ts';
 import { identifyTarget } from './identify.ts';
 import { type FileProblem, type Firmware, imageCeiling, slotImageIntact } from './image.ts';
-import { slotLayout, TABLE_BYTES, TABLE_OFFSET } from './partitions.ts';
+import { TABLE_BYTES, TABLE_OFFSET } from './partitions.ts';
 import { applied, guardWrite, HEAD_BYTES, OTADATA_BYTES, plan, type Plan, Refused, type RefusalReason, SECTOR } from './slots.ts';
 
 // Newt confirms its new slot at its first finished screen. Closing the port
@@ -95,14 +95,15 @@ async function survey(device: Device, firmware: Firmware, status: (screen: Scree
   status({ kind: 'connecting', stage: 'layout' });
   const table = await device.read(TABLE_OFFSET, TABLE_BYTES);
   // The running slot's mark is the plan's to judge: it refuses another device's Newt.
-  if (identifyTarget(device.chip, device.flashBytes, table) !== profile.id)
+  const matched = identifyTarget(device.chip, device.flashBytes, table);
+  if (matched?.id !== profile.id)
     throw new Refused('unknown-layout', `The partition table is not a known ${profile.shortName} table`);
-  const layout = slotLayout(profile);
+  const { layout } = matched;
   status({ kind: 'connecting', stage: 'records' });
   const ota = await device.read(layout.otadata, OTADATA_BYTES);
   const heads = [await device.read(layout.slots[0].offset, HEAD_BYTES), await device.read(layout.slots[1].offset, HEAD_BYTES)] as const;
   const found = plan(layout, ota, heads, profile);
-  if (firmware.image.length > imageCeiling(firmware.identity, profile)) return { code: 'bad-file', problem: 'too-large' };
+  if (firmware.image.length > imageCeiling(firmware.identity, profile, layout.slots[found.target].size)) return { code: 'bad-file', problem: 'too-large' };
   status({ kind: 'checking' });
   const kept = layout.slots[found.running];
   if (!(await slotImageIntact((offset, length) => device.read(offset, length), kept, heads[found.running], profile)))

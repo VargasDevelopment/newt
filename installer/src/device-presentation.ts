@@ -26,6 +26,8 @@ export interface Presentation {
   // page names it. Kept here, not in slots.ts, so public builds strip the name
   // with an unreleased device.
   readonly factoryFirmware: { readonly project: string; readonly name: string } | null;
+  // Releases with a generic project name, identified by the descriptor's ELF digest.
+  readonly firmwareBuilds: Readonly<Record<string, { readonly name: string; readonly version: string }>>;
   // What a first install over the firmware the device runs promises, when the
   // page does not keep that firmware as a spare: Newt writes the inactive slot
   // as on any device, but its updates use both slots, so the page makes no
@@ -56,10 +58,10 @@ export const presentations: Record<TargetId, Presentation> = {
       { name: 'CrossInk', url: 'https://github.com/uxjulia/CrossInk/releases' },
     ],
     factoryFirmware: null,
+    firmwareBuilds: {},
     firstInstall: null,
     cardPath: x3CardPath,
   },
-  // Installs into the factory layout's inactive 5 MiB slot.
   'eego-a4': {
     released: true,
     looks: 'Touch screen with a Home button',
@@ -69,12 +71,16 @@ export const presentations: Record<TargetId, Presentation> = {
     guide: 'https://github.com/VargasDevelopment/newt/blob/main/docs/INSTALL-A4.md',
     otherFirmware: [],
     factoryFirmware: { project: 'eegoread_firmware', name: "EEGO's firmware" },
+    firmwareBuilds: {
+      // crosspoint-2.1.0-eego_a4.bin reports arduino-lib-builder / ee57070.
+      d249e84207b334f5d72b74b7b99a703844027b52fa6757ac3adb38ad7b82f26c: { name: 'CrossPoint', version: '2.1.0' },
+    },
     firstInstall: {
-      replaces: "This replaces EEGO's firmware on your A4.",
+      replaces: "This replaces the firmware on your A4.",
       stays: 'Its storage layout, identity, calibration and power settings stay as they are.',
       replaced: "Newt starts in its place, and Newt's first update writes over it.",
       backup: {
-        text: "Want to keep a copy of EEGO's firmware? Back it up before you install.",
+        text: "Want to keep a copy of what's on your A4? Back it up before you install.",
         href: 'https://github.com/VargasDevelopment/newt/blob/main/docs/INSTALL-A4.md#back-up-your-a4',
       },
     },

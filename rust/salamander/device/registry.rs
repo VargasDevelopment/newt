@@ -71,17 +71,17 @@ impl Target {
                 screen: x3::SCREEN,
                 input: x3::INPUT_CAPS,
                 capabilities: Capabilities { frontlight: false, rtc: true, wifi_update: true, ota: true },
-                slots: SlotGeometry {
+                usable_bytes: 7_016_448,
+                layouts: &[PartitionLayout {
                     offsets: [0x10000, 0x780000],
                     bytes: 0x770000,
-                    usable_bytes: 7_016_448,
                     otadata: 0xe000,
-                },
-                partition_csv: "rust/firmware/x3_existing_partitions.csv",
-                partition_table_sha256: [
-                    0x33, 0x4c, 0x95, 0x53, 0xe2, 0x79, 0x91, 0x07, 0xed, 0x33, 0xeb, 0x90, 0x57, 0xf8, 0x66, 0x1c,
-                    0x6d, 0xd7, 0x57, 0xc6, 0x62, 0xa6, 0x61, 0xed, 0xac, 0x6c, 0x73, 0xbb, 0x99, 0xae, 0x7d, 0x5e,
-                ],
+                    partition_csv: "rust/firmware/x3_existing_partitions.csv",
+                    partition_table_sha256: [
+                        0x33, 0x4c, 0x95, 0x53, 0xe2, 0x79, 0x91, 0x07, 0xed, 0x33, 0xeb, 0x90, 0x57, 0xf8, 0x66, 0x1c,
+                        0x6d, 0xd7, 0x57, 0xc6, 0x62, 0xa6, 0x61, 0xed, 0xac, 0x6c, 0x73, 0xbb, 0x99, 0xae, 0x7d, 0x5e,
+                    ],
+                }],
                 legacy_release_alias: true,
             },
             Self::A4 => TargetProfile {
@@ -93,17 +93,26 @@ impl Target {
                 screen: a4::SCREEN,
                 input: a4::INPUT_CAPS,
                 capabilities: Capabilities { frontlight: true, rtc: false, wifi_update: true, ota: true },
-                slots: SlotGeometry {
+                usable_bytes: 4_718_592,
+                layouts: &[PartitionLayout {
                     offsets: [0x10000, 0x510000],
                     bytes: 0x500000,
-                    usable_bytes: 4_718_592,
                     otadata: 0xe000,
-                },
-                partition_csv: "rust/firmware/a4_partitions.csv",
-                partition_table_sha256: [
-                    0x71, 0xf9, 0xca, 0x09, 0x80, 0x94, 0x77, 0xff, 0xaf, 0x57, 0xc3, 0xb5, 0x1c, 0xc2, 0xdd, 0xce,
-                    0x1f, 0x0c, 0x1e, 0x00, 0x91, 0x98, 0x88, 0x32, 0x38, 0x3d, 0xa8, 0x68, 0xa3, 0xbc, 0xf9, 0x94,
-                ],
+                    partition_csv: "rust/firmware/a4_partitions.csv",
+                    partition_table_sha256: [
+                        0x71, 0xf9, 0xca, 0x09, 0x80, 0x94, 0x77, 0xff, 0xaf, 0x57, 0xc3, 0xb5, 0x1c, 0xc2, 0xdd, 0xce,
+                        0x1f, 0x0c, 0x1e, 0x00, 0x91, 0x98, 0x88, 0x32, 0x38, 0x3d, 0xa8, 0x68, 0xa3, 0xbc, 0xf9, 0x94,
+                    ],
+                }, PartitionLayout {
+                    offsets: [0x10000, 0x650000],
+                    bytes: 0x640000,
+                    otadata: 0xe000,
+                    partition_csv: "rust/firmware/a4_crosspoint_partitions.csv",
+                    partition_table_sha256: [
+                        0xbd, 0x0f, 0x79, 0x54, 0xac, 0xa2, 0xef, 0x7d, 0x92, 0x5e, 0xe2, 0x1a, 0xaa, 0x1f, 0x3d, 0xc8,
+                        0x82, 0x2d, 0x1d, 0x6c, 0xe5, 0xcb, 0xbd, 0x26, 0xa1, 0x35, 0xe5, 0x88, 0x6b, 0xff, 0xf6, 0xce,
+                    ],
+                }],
                 legacy_release_alias: false,
             },
         }
@@ -119,16 +128,25 @@ pub struct TargetProfile {
     pub screen: Screen,
     pub input: InputCaps,
     pub capabilities: Capabilities,
-    pub slots: SlotGeometry,
-    pub partition_csv: &'static str,
-    /// SHA-256 of the whole 0xC00-byte table `partition_csv` builds (entries,
-    /// MD5 entry, erased tail), as the bootloader reads it at 0x8000.
-    /// tests/device_registry_test.py pins it to the CSV.
-    pub partition_table_sha256: [u8; 32],
+    /// One Newt image budget for every verified layout of this target.
+    pub usable_bytes: u32,
+    /// The build layout first, followed by verified in-place install layouts.
+    pub layouts: &'static [PartitionLayout],
     pub legacy_release_alias: bool,
 }
 
 impl TargetProfile {
+    /// Card scans can happen before the install checks the actual table.
+    pub const fn largest_slot_bytes(&self) -> u32 {
+        let mut largest = 0;
+        let mut layouts = self.layouts;
+        while let [layout, rest @ ..] = layouts {
+            if layout.bytes > largest { largest = layout.bytes; }
+            layouts = rest;
+        }
+        largest
+    }
+
     pub const fn has(&self, capability: Capability) -> bool {
         let caps = &self.capabilities;
         match capability {
@@ -175,11 +193,15 @@ pub struct Capabilities {
     pub ota: bool,
 }
 
-pub struct SlotGeometry {
+pub struct PartitionLayout {
     pub offsets: [u32; 2],
     pub bytes: u32,
-    pub usable_bytes: u32,
     pub otadata: u32,
+    pub partition_csv: &'static str,
+    /// SHA-256 of the whole 0xC00-byte table `partition_csv` builds (entries,
+    /// MD5 entry, erased tail), as the bootloader reads it at 0x8000.
+    /// tests/device_registry_test.py pins it to the CSV.
+    pub partition_table_sha256: [u8; 32],
 }
 
 #[cfg(feature = "a4")]

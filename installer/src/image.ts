@@ -3,6 +3,7 @@
 // pass, and Newt's own release pair, newt.bin and newt.manifest.
 import { sha256Hex, toHex } from './digest.ts';
 import type { TargetProfile } from './device-registry.ts';
+import { profileLayouts } from './partitions.ts';
 import { manifestMatches, parseManifest } from './manifest.ts';
 export { parseManifest } from './manifest.ts';
 import { classify, HEAD_BYTES, type SlotImage, UNKNOWN_FIRMWARE } from './slots.ts';
@@ -156,8 +157,8 @@ export function firmwareName(image: SlotImage): string {
 // The most of a slot an image may fill. Newt keeps its build's reserve
 // (usableBytes) however it arrives; another firmware may fill the slot, as its
 // own updater would.
-export function imageCeiling(identity: SlotImage, profile: TargetProfile): number {
-  return identity.kind === 'newt' ? profile.slots.usableBytes : profile.slots.bytes;
+export function imageCeiling(identity: SlotImage, profile: TargetProfile, slotBytes: number): number {
+  return identity.kind === 'newt' ? profile.slots.usableBytes : slotBytes;
 }
 
 export type FileProblem = 'not-firmware' | 'damaged' | 'too-large' | 'extra-data' | 'other-device-newt';
@@ -173,7 +174,9 @@ export async function checkFile(data: Uint8Array, profile: TargetProfile): Promi
   if (identity.kind === 'empty' || identity.kind === 'invalid') return { ok: false, problem: 'not-firmware' };
   const length = imageLength(data, profile);
   if (length === null) return { ok: false, problem: 'not-firmware' };
-  if (length > imageCeiling(identity, profile)) return { ok: false, problem: 'too-large' };
+  // A file is chosen before connection. Survey enforces the actual destination.
+  const largest = Math.max(...profileLayouts(profile).map((layout) => layout.slots.bytes));
+  if (length > imageCeiling(identity, profile, largest)) return { ok: false, problem: 'too-large' };
   if (hasNonErasedTail(data, length)) return { ok: false, problem: 'extra-data' };
   const image = data.subarray(0, length);
   if (!(await imageIntact(image, length, profile))) return { ok: false, problem: 'damaged' };

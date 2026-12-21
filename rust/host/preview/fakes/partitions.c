@@ -4,6 +4,7 @@
  * NEWT_PREVIEW_DIR/partitions/{app0,app1,otadata}.bin. Bytes past a file's
  * end read as erased flash (0xff), so a missing file is an empty slot.
  *   slot.running  0 (default) | 1: the slot this image runs from
+ *   slot.bytes    SDK size of each app slot (default: the build layout)
  *   image.state   the SDK OTA state of the running image (default 2, valid),
  *                 or "unreadable"; partitions/state, once written, wins
  *   image.version the running version in place of NEWT_FIRMWARE_VERSION,
@@ -42,8 +43,13 @@ static int faulted(const char *key, const struct partition *part, const char *op
     snprintf(name, sizeof name, op ? "%s-%s" : "%s", part->name, op ? op : "");
     return strstr(list, name) != NULL;
 }
+static uint32_t partition_bytes(const struct partition *part) {
+    return part == &partitions[2] ? part->bytes : (uint32_t)preview_conf_long("slot.bytes", part->bytes);
+}
 static int valid(const struct partition *part, uint32_t at, size_t bytes) {
-    return part && at <= part->bytes && bytes <= part->bytes - at;
+    if (!part) return 0;
+    uint32_t size = partition_bytes(part);
+    return at <= size && bytes <= size - at;
 }
 /* Write `bytes` at `at`, creating the file and leaving any gap erased. */
 static int store(const struct partition *part, uint32_t at, const uint8_t *input, uint8_t fill, size_t bytes) {
@@ -83,7 +89,7 @@ const void *nb_image_ota_partition(void) { return &partitions[2]; }
 const void *nb_image_running_partition(void) { return &partitions[running_slot()]; }
 int32_t nb_image_partition_bytes(const void *partition, uint32_t *out) {
     if (!partition || !out) return ESP_ERR_INVALID_ARG;
-    *out = ((const struct partition *)partition)->bytes;
+    *out = partition_bytes(partition);
     return 0;
 }
 int32_t nb_image_partition_read(const void *partition, uint32_t at, uint8_t *out, size_t bytes) {

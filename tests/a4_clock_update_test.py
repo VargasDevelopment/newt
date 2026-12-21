@@ -7,7 +7,7 @@ fakes. Covers PCF8563 CLKOUT disable, calendar read/write, VL/STOP/TEST/BCD
 refusal, UTC/12h/24h/timezone/day-boundary display, A4 Update mode entry,
 wrong-target X3 refusal (card and online format-1/format-2), valid A4 format-2
 download/install, HTTP Date -> PCF8563 write/read-back/recovery, clean
-cancel/return to Reading, and the factory table's install limits: a Newt image
+cancel/return to Reading, and both verified tables' install limits: a Newt image
 of exactly the usable bytes installs; one byte or one image block over, or any
 other partition table, is refused before a write.
 
@@ -65,8 +65,10 @@ CONTROLS = (
 # Each breaks one install limit, so only check_install_limits reruns:
 # (name, firmware edits, dependency edits under rust/).
 LIMIT_CONTROLS = (
-    ("table-guard", [("update_install.rs", "        if !self.partitions.table_is_current() { return 0; }\n", "")], []),
-    # Without the Newt cap only the 5 MiB slot limits a card offer.
+    ("table-guard", [("update_install.rs", "        if !self.partitions.table_is_current(bytes) { return 0; }\n", "")], []),
+    ("factory-only-scan", [], [("core/src/update_card.rs", "CURRENT.largest_slot_bytes()", "CURRENT.layouts[0].bytes")]),
+    ("slot-geometry", [], [("salamander/board/image.rs", "layout.bytes == slot_bytes", "slot_bytes > 0")]),
+    # Without the Newt cap only the physical slot limits a card offer.
     ("usable-cap", [], [("core/src/slot_installer.rs",
                          "if (newt && manifest.size > USABLE_SLOT_BYTES) || manifest.size > slot_bytes",
                          "if manifest.size > slot_bytes")]),
@@ -74,15 +76,16 @@ LIMIT_CONTROLS = (
 
 
 def target_image(profile, version, project="Newt", total=None):
-    """Valid ESP app image carrying `profile`'s chip ID and Newt mark: small,
+    """Valid ESP app image with the target chip and, for Newt, its mark: small,
     or exactly `total` bytes (whole images end on 16-byte boundaries)."""
     data = bytearray(512 if total is None else total - 72)
     data[0:4] = struct.pack("<I", 0xabcd5432)
     data[16:16 + len(version)] = version.encode()
     data[48:48 + len(project)] = project.encode()
-    data[256:272] = profile.mark
-    data[272:272 + len(version)] = version.encode()
-    data[296:308] = update_fixtures.BUILD.encode()
+    if project == "Newt":
+        data[256:272] = profile.mark
+        data[272:272 + len(version)] = version.encode()
+        data[296:308] = update_fixtures.BUILD.encode()
     header = (bytes([0xe9, 1, 2, 0x20]) + struct.pack("<I", 0x42000000) + bytes(4)
               + struct.pack("<H", profile.chip_id) + bytes(9) + b"\x01")
     body = header + struct.pack("<II", 0x3c000020, len(data)) + bytes(data)
@@ -413,7 +416,7 @@ def check_update_mode_and_network_clock(binary):
 
 
 def foreign_tables():
-    """Tables that are not the factory one. The first three keep its app0,
+    """Unverified tables. The first three keep the factory app0,
     app1 and otadata, so only the whole-table rule refuses them."""
     factory = next(device["partitions"] for device in REGISTRY["devices"] if device["id"] == A4.id)
     nvs, otadata, *_, coredump = factory
@@ -429,44 +432,64 @@ def foreign_tables():
     }
 
 
-def card_install(binary, payload, manifest, table=None):
+def card_install(binary, payload, manifest, table=None, slot_bytes=None):
     """Offer `payload` on the card and press Install, with `table` at 0x8000
     (default: the profile's); None when it installed whole into app1,
     otherwise why not. A refusal must leave flash as it was."""
     with tempfile.TemporaryDirectory(prefix="a4-card-limit-") as scratch:
         world = Path(scratch)
-        write_a4_world(world, binary=binary)
+        write_a4_world(world, binary=binary, extra_conf={"slot.bytes": slot_bytes or A4.slot_bytes})
         if table is not None:
             (world / "partitions/table.bin").write_bytes(table)
-        (world / "card/Newt/Update/newt.bin").write_bytes(payload)
-        (world / "card/Newt/Update/newt.manifest").write_bytes(manifest)
-        before_ota = (world / "partitions/otadata.bin").read_bytes()
-        _, log = rust_preview.run(binary, world, [*OPEN_UPDATE, CONFIRM])
+        card = world / "card/Newt/Update"
+        if manifest is None:
+            (card / "other.bin").write_bytes(payload)
+            actions = [CONFIRM, CONFIRM]
+            destination = "the other firmware"
+        else:
+            (card / "newt.bin").write_bytes(payload)
+            (card / "newt.manifest").write_bytes(manifest)
+            actions = [CONFIRM]
+            destination = "the new Newt"
+        before = partition_bytes(world)
+        _, log = rust_preview.run(binary, world, [*OPEN_UPDATE, *actions])
         app1 = world / "partitions/app1.bin"
-        if "Newt restarting into the new Newt" in log:
+        if f"Newt restarting into {destination}" in log:
             installed = app1.read_bytes()[:len(payload)] == payload and rust_preview.other_slot_selected(world)
             return None if installed else "installed something other than the offer"
-        if app1.exists() or (world / "partitions/otadata.bin").read_bytes() != before_ota:
+        if partition_bytes(world) != before:
             return "a refused install modified flash"
         return "refused"
 
 
 def check_install_limits(binary):
-    """The factory A4's usable slot and table, through the real install adapter."""
+    """Both A4 layouts share one Newt ceiling through the real install adapter."""
+    profile = next(device for device in REGISTRY["devices"] if device["id"] == A4.id)
+    crosspoint, = profile["alternateLayouts"]
+    alternate = partition_table(crosspoint["partitions"])
     usable = A4.usable_bytes
     exact = target_image(A4, update_fixtures.NEWER, total=usable)
-    # The factory table as the bootloader reads it, hashed by the firmware.
-    if card_install(binary, exact, target_manifest(A4, update_fixtures.NEWER, exact), A4.partition_table) is not None:
-        return f"A4 did not install a Newt image of exactly its usable {usable} bytes"
-    # The first whole image past the usable bytes, still well inside the 5 MiB slot.
     over = target_image(A4, update_fixtures.NEWER, total=usable + 16)
-    if card_install(binary, over, target_manifest(A4, update_fixtures.NEWER, over)) != "refused":
-        return f"A4 installed a {usable + 16}-byte Newt image into its reserve"
+    for table, size in ((A4.partition_table, A4.slot_bytes), (alternate, 0x640000)):
+        if card_install(binary, exact, target_manifest(A4, update_fixtures.NEWER, exact), table, size) is not None:
+            return f"A4 did not install at the usable limit in {size}-byte slots"
+        if card_install(binary, over, target_manifest(A4, update_fixtures.NEWER, over), table, size) != "refused":
+            return f"A4 used the Newt reserve in {size}-byte slots"
+    other = target_image(A4, "ee57070", project="arduino-lib-builder", total=5_350_400)
+    if card_install(binary, other, None, alternate, 0x640000) is not None:
+        return "A4 refused a fitting third-party app on the larger layout"
+    if card_install(binary, other, None, A4.partition_table, A4.slot_bytes) != "refused":
+        return "A4 installed a third-party app larger than its factory slot"
     odd = exact + b"\xff"
     if card_install(binary, odd, target_manifest(A4, update_fixtures.NEWER, odd)) != "refused":
         return f"A4 installed a {usable + 1}-byte Newt offer"
     small = target_image(A4, update_fixtures.NEWER)
     manifest = target_manifest(A4, update_fixtures.NEWER, small)
+    for table in (alternate[:-1] + b"\0", alternate[:200], X3.partition_table):
+        if card_install(binary, small, manifest, table, 0x640000) != "refused":
+            return "A4 installed under a damaged, unreadable or foreign table"
+    if card_install(binary, small, manifest, alternate, A4.slot_bytes) != "refused":
+        return "A4 installed with SDK slots that disagree with the table"
     for name, table in foreign_tables().items():
         if card_install(binary, small, manifest, table) != "refused":
             return f"A4 installed under {name}"

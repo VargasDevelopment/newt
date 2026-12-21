@@ -510,12 +510,25 @@ describe("the A4's first install", () => {
 
   it('says what it replaces before the reader connects, and offers no other firmware', () => {
     const a4 = renderView({ device: A4, screen: { kind: 'start' } });
-    expect(a4.textContent).toContain("This replaces EEGO's firmware on your A4. Its storage layout, identity, calibration and power settings stay as they are.");
+    expect(a4.textContent).toContain("This replaces the firmware on your A4. Its storage layout, identity, calibration and power settings stay as they are.");
     expect(all(a4, 'button').map((node) => node.textContent)).toEqual(['Install Newt']);
     expect(all(a4, 'a').map((node) => node.attributes.get('href'))).toContain(`${presentations[A4.id].guide}#back-up-your-a4`);
     const x3 = renderView({ device: X3, screen: { kind: 'start' } });
     expect(x3.textContent).toContain('which stays on your X3');
     expect(all(x3, 'button').map((node) => node.textContent)).toContain('Install another firmware');
+  });
+
+  it('names CrossPoint through consent without assuming factory firmware or a permanent spare', async () => {
+    const descriptor = { project: 'arduino-lib-builder', version: 'ee57070' };
+    const survey = await a4Survey({ ...descriptor, elfSha256: 'd249e84207b334f5d72b74b7b99a703844027b52fa6757ac3adb38ad7b82f26c' });
+    const unknown = await a4Survey(descriptor);
+    expect(renderView({ device: A4, screen: { kind: 'summary', survey: unknown } }).textContent).toContain('Another firmware');
+    for (const kind of ['summary', 'consent'] as const) {
+      const text = renderView({ device: A4, screen: { kind, survey } }).textContent;
+      expect(text).toContain('CrossPoint 2.1.0');
+      expect(text).toContain("Newt's first update writes over it");
+      expect(text).not.toMatch(/EEGO's firmware|\bHub\b/);
+    }
   });
 
   it("names EEGO's firmware as replaced, and promises no spare", async () => {

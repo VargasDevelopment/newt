@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../src/digest.ts';
 import { A4, X3 } from '../src/devices.ts';
-import { isProfileTable, parseTable, type Partition, slotLayout, TABLE_BYTES, tableBytes } from '../src/partitions.ts';
+import { matchProfileLayout, parseTable, type Partition, slotLayout, TABLE_BYTES, tableBytes } from '../src/partitions.ts';
 
 const X3_TABLE: readonly Partition[] = X3.partitions;
-const known = (bytes: Uint8Array) => isProfileTable(bytes, X3);
+const known = (bytes: Uint8Array) => matchProfileLayout(bytes, X3) !== null;
 
 describe('partition tables', () => {
   it("builds the firmware's partitions.bin byte for byte", async () => {
@@ -14,7 +14,7 @@ describe('partition tables', () => {
   });
 
   it('takes slots and otadata from the X3 table', () => {
-    expect(isProfileTable(tableBytes(X3_TABLE), X3)).toBe(true);
+    expect(matchProfileLayout(tableBytes(X3_TABLE), X3)).toEqual(slotLayout(X3));
     expect(slotLayout(X3)).toEqual({
       otadata: 0xe000,
       slots: [
@@ -39,9 +39,9 @@ describe('partition tables', () => {
   ])('refuses %s', (_name, bytes) => expect(known(bytes)).toBe(false));
 
   it("knows each device's table only as that device's", () => {
-    expect(isProfileTable(tableBytes(A4.partitions), A4)).toBe(true);
-    expect(isProfileTable(tableBytes(A4.partitions), X3)).toBe(false);
-    expect(isProfileTable(tableBytes(X3_TABLE), A4)).toBe(false);
+    expect(matchProfileLayout(tableBytes(A4.partitions), A4)).toEqual(slotLayout(A4));
+    expect(matchProfileLayout(tableBytes(A4.partitions), X3)).toBeNull();
+    expect(matchProfileLayout(tableBytes(X3_TABLE), A4)).toBeNull();
   });
 
   it('refuses damaged or incomplete table bytes', () => {
