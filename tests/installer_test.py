@@ -61,6 +61,8 @@ CONTROLS = {
         ('src/session.ts', 'if (firmware.target !== profile.id) return', 'if (false && firmware.target !== profile.id) return'),
     "another device's chip reaches the install survey":
         ('src/session.ts', 'if (device.chip !== romChip(profile)) return', 'if (false && device.chip !== romChip(profile)) return'),
+    'the survey ignores the identified device':
+        ('src/session.ts', 'if (matched?.id !== profile.id)', 'if (false)'),
     "the install writes at the X3's addresses whatever its device":
         ('src/partitions.ts', 'const { otadata, bytes: size, offsets: [app0, app1] } = layout.slots;',
          'const [otadata, size, app0, app1] = [0xe000, 0x770000, 0x10000, 0x780000];'),
