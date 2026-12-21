@@ -73,9 +73,10 @@ class TargetRelease:
         failures, upgrade = receipt_refusals(label, self.simulator, previous_version, journey)
         if refusals or failures:
             return refusals + failures
+        # Older receipts omit status; an explicit one must say PASS.
+        if any(record.get('status', 'PASS') != 'PASS' for record in (install, upgrade)):
+            refusals.append(f'Both {self.profile.id} receipts must pass')
         if a4:
-            if any(record.get('status', 'PASS') != 'PASS' for record in (install, upgrade)):
-                refusals.append('Both eego-a4 receipts must pass')
             if upgrade.get('kind') not in ('physical-ota', 'simulator'):
                 refusals.append('The eego-a4 journey requires kind physical-ota or simulator')
             if previous_version is None:
