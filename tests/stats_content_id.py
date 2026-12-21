@@ -32,10 +32,14 @@ def repack(*, text=None, missing=False):
     return out.getvalue()
 
 
-def read(firmware, world):
+def turn_page(firmware, world):
     preview.fresh(world)
     preview.write_conf(world, {"script.next-press-ms": "8000"})
     rust_preview.run(firmware, world, [preview.CONFIRM, preview.CONFIRM, preview.DOWN, preview.BACK])
+
+
+def read(firmware, world):
+    turn_page(firmware, world)
     paths = list((world / "card/Newt/Stats").glob("st*.nrs"))
     assert paths, "Missing verified label"
     path, = paths
@@ -153,6 +157,7 @@ def mark_finished(firmware, keys):
                                    "card.slow.skip": 3, "card.trace": "/Books/", "card.trace.time": 1})
         rust_preview.run(firmware, world, (*keys, preview.BACK, *([preview.RIGHT] * 12)))
         assert "stall " in (world / "card-trace.txt").read_text()
+        assert not list((world / "card/Newt/Stats").glob("st*.nrs")), "Saved an interrupted label"
         log = (world / "receipt.txt").read_text()
         if "reader_open=1" not in log or "actual_spine=0 " in log:
             return "A stopped metadata pass broke the next chapter"
@@ -163,10 +168,14 @@ def interrupted_identity(firmware):
         data = batch_book()
         mark_world(firmware, world, data)
         # Only the identity pass uses the spine index after the page turn.
-        preview.write_conf(world, {"card.slow": ".IDX", "card.slow.press": 3, "card.trace": "/Newt/"})
-        path = read(firmware, world)
-        trace = (world / "card-trace.txt").read_text()
-        assert trace.index(path.name) < trace.index("stall "), "Identity ran before the label was saved"
+        preview.write_conf(world, {"card.slow": ".IDX", "card.slow.press": 3,
+                                   "card.trace": "/Newt/", "card.trace.calls": 1})
+        turn_page(firmware, world)
+        before, stall, after = (world / "card-trace.txt").read_text().partition("stall ")
+        assert stall and ".IDX" in after.splitlines()[0], "Missed the identity pass"
+        if "card-sync /newt-sd/Newt/Stats/st" not in before:
+            return "Identity ran before the label was saved"
+        path, = (world / "card/Newt/Stats").glob("st*.nrs")
         title = newest(path)
         check_label(title, data)
         assert title[44] == 0 and title[48:80] == bytes(32), "Committed an interrupted identity"
