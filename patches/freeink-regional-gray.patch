@@ -1891,7 +1891,7 @@ index ff5ecb2093496c4ad5e149123a8e274f9949999a..1d61092c33f6228ff514cadfacfa4099
  
  }  // namespace freeink
 diff --git a/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.cpp b/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.cpp
-index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b36b51ab70 100644
+index 698d788301a3c002a917e0bd6d441d9e9ac5848a..e414b0b1013daf5ae848951cf7ebf65e15780a8b 100644
 --- a/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.cpp
 +++ b/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.cpp
 @@ -46,13 +46,24 @@ PanelGeometry Uc8279cA4Driver::geometry() const {
@@ -1959,17 +1959,43 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
  }
 
  void Uc8279cA4Driver::loadFullLut(EpdBus& bus) {
-@@ -143,35 +163,23 @@ void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack) {
-       if (i == 4) record[1] = static_cast<uint8_t>((record[1] & 0xc0) | A4_UC8279C_FAST_DARK_HELD_BLACK_FRAMES);
-       if (i == 3) record[2] = static_cast<uint8_t>(0x80 | A4_UC8279C_FAST_DARK_END_WHITE_FRAMES);
-     }
-+    // Keep the active source pulses and fill the rest of VCOM's group with
-+    // ground phases. In particular, do not lengthen the stationary-black pulse.
-+    if (i != 0) {
-+      const uint8_t frames = A4_UC8279C_FAST_LUT_20[1] +
-+                             (longToBlack ? A4_UC8279C_FAST_AFTER_UI_EXTRA_FRAMES : 0);
+@@ -128,50 +148,39 @@ void Uc8279cA4Driver::loadHalfFullLut(EpdBus& bus) {
+   }
+ }
+
+-void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack) {
++void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool holdBlack) {
++  const uint8_t extra = !holdBlack && _uiShown ? A4_UC8279C_FAST_AFTER_UI_EXTRA_FRAMES : 0;
++  const uint8_t tail = _darkBackground ? A4_UC8279C_FAST_DARK_END_WHITE_FRAMES : 0;
++  // Only the reader path extends the black drive. Held UI rows need
++  // just the transition time, including the dark background's white tail.
++  const uint8_t frames = holdBlack ? 36 + tail : A4_UC8279C_FAST_LUT_20[1] + extra;
+   const uint8_t* const lut[] = {A4_UC8279C_FAST_LUT_20, A4_UC8279C_FAST_LUT_21, A4_UC8279C_FAST_LUT_22,
+-                                A4_UC8279C_FAST_LUT_23, A4_UC8279C_FAST_LUT_24};
++                                A4_UC8279C_FAST_LUT_23, holdBlack ? A4_UC8279C_FAST_LUT_21 : A4_UC8279C_FAST_LUT_24};
+   for (uint8_t i = 0; i < 5; ++i) {
+     uint8_t record[A4_UC8279C_LUT_LENGTH];
+     memcpy(record, lut[i], sizeof(record));
+-    // The to-black record (0x23) and the VCOM record gain the extra frames.
+-    if (longToBlack && (i == 0 || i == 3)) record[1] = static_cast<uint8_t>(record[1] + A4_UC8279C_FAST_AFTER_UI_EXTRA_FRAMES);
+-    if (_darkBackground) {
+-      // Dark page: black that stays black gets a short black drive in place
+-      // of the full one, and a pixel turning black ends with a short white
+-      // phase.
+-      if (i == 4) record[1] = static_cast<uint8_t>((record[1] & 0xc0) | A4_UC8279C_FAST_DARK_HELD_BLACK_FRAMES);
+-      if (i == 3) record[2] = static_cast<uint8_t>(0x80 | A4_UC8279C_FAST_DARK_END_WHITE_FRAMES);
++    if (i == 0) {
++      record[1] = frames;
++    } else {
++      if (i == 3) {
++        record[1] += extra;
++        if (tail) record[2] = 0x80 | tail;
++      }
++      if (i == 4 && !holdBlack && _darkBackground)
++        record[1] = 0x40 | A4_UC8279C_FAST_DARK_HELD_BLACK_FRAMES;
++      // Pad with ground to the same duration we sent to VCOM.
 +      record[3] = frames - (record[1] & 0x3f) - (record[2] & 0x3f);
-+    }
+     }
      bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + i), record, sizeof(record));
    }
  }
@@ -2006,7 +2032,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    }
  }
  
-@@ -200,6 +208,7 @@ void Uc8279cA4Driver::fillControllerRam(EpdBus& bus, const uint8_t command, cons
+@@ -200,6 +209,7 @@ void Uc8279cA4Driver::fillControllerRam(EpdBus& bus, const uint8_t command, cons
 
  void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool runIdleHook) {
    ensurePowerOn(bus);
@@ -2014,7 +2040,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    bus.cmd(CMD_DISPLAY_REFRESH);
    bool refreshDone = false;
    if (runIdleHook && _idleHook) {
-@@ -220,7 +229,7 @@ void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool
+@@ -220,7 +230,7 @@ void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool
        refreshDone = !bus.isBusy();
      }
    }
@@ -2023,7 +2049,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    _lastRefreshMs = millis();
    // The next differential update diffs against this baseline.
    if (bwBaseline) writeFrame(bus, CMD_DTM1, bwBaseline);
-@@ -235,34 +244,36 @@ void Uc8279cA4Driver::begin(EpdBus& bus) {
+@@ -235,34 +245,36 @@ void Uc8279cA4Driver::begin(EpdBus& bus) {
    _gray3Session = false;
    _basePending = false;
    hardwareReset(bus);
@@ -2077,7 +2103,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    _overlayPass = true;  // a B/W paint ends an announced absolute pass
    displayBw(bus, fb, mode);
    // A B/W refresh never runs the idle hook; it must not outlive this call.
-@@ -270,6 +281,11 @@ void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* pre
+@@ -270,6 +282,11 @@ void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* pre
  }
 
  void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMode mode) {
@@ -2089,7 +2115,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    // The Gray3 history, while valid, is what the panel shows.
    const bool afterGray3 = _gray3HistoryValid && _gray3Code;
    // Any B/W refresh replaces what a Gray3 transition would start from.
-@@ -279,14 +295,18 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
+@@ -279,56 +296,43 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
    // Restore B/W controller registers after a grayscale pass.
    if (_grayControllerMode) {
      hardwareReset(bus);
@@ -2097,23 +2123,28 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
      initController(bus, Session::Bw);
    }
    ensurePowerOn(bus);
-+  if (_fault) return;
-   // The first book page after a menu or other screen: its fast paint drives
-   // pixels turning black for longer, with no flash.
-   const bool pageAfterUi = _readerRefresh && _uiShown;
-   _uiShown = !_readerRefresh;
+-  // The first book page after a menu or other screen: its fast paint drives
+-  // pixels turning black for longer, with no flash.
+-  const bool pageAfterUi = _readerRefresh && _uiShown;
+-  _uiShown = !_readerRefresh;
 -  const bool fast = mode == RefreshMode::Fast && !_firstRefreshPending;
++  if (_fault) return;
 +  const bool fast = mode == RefreshMode::Fast && !_firstRefreshPending &&
 +                    !_redriveAfterGray && !afterGray3 && _consecutiveFast < MAX_CONSECUTIVE_FAST;
 +  _consecutiveFast = fast ? _consecutiveFast + 1 : 0;
    const uint8_t interval = fast ? 0xd7 : 0x97;
    bus.cmdData(CMD_VCOM_DATA_INTERVAL, &interval, 1);
    if (fast) {
-@@ -297,38 +317,25 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
+-    // Stock's production fast (DU) waveform.
+-    loadFastLut(bus, pageAfterUi);
++    loadFastLut(bus, !_readerRefresh);
+   } else {
+     // HALF is CrossPoint's periodic ghost-cleanup cadence on this target.
      // Treat it as a complete refresh.
      loadFullLut(bus);
    }
 -  if (_firstRefreshPending) {
++  _uiShown = !_readerRefresh;
 +  if (_firstRefreshPending && !single) {
      // One full pass leaves the image held through sleep ghosting through the
      // first frame. Drive every pixel to the inverse first, then to the target.
@@ -2156,7 +2187,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    if (_grayBase && _grayBase != fb) memcpy(_grayBase, fb, static_cast<size_t>(_widthBytes) * _height);
    _redriveAfterGray = false;
  }
-@@ -342,6 +349,7 @@ uint8_t* Uc8279cA4Driver::allocateGrayBuffer() {
+@@ -342,6 +346,7 @@ uint8_t* Uc8279cA4Driver::allocateGrayBuffer() {
  
  void Uc8279cA4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, const GrayscaleMode mode,
                                       const RefreshMode fallback, const bool turnOff) {
@@ -2164,7 +2195,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    _overlayPass = mode == GrayscaleMode::Overlay;
    if (!_overlayPass) return;  // absolute planes carry every pixel: no base pass
    // Gray3 sends the base with its grays in one refresh: stash it undisplayed.
-@@ -499,10 +507,12 @@ void Uc8279cA4Driver::loadGray3LightenLut(EpdBus& bus) {
+@@ -499,10 +504,12 @@ void Uc8279cA4Driver::loadGray3LightenLut(EpdBus& bus) {
  void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool twoGrays) {
    if (!_gray3Session) {
      hardwareReset(bus);
@@ -2177,7 +2208,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    Gray3Use use;
    writeGray3Page(bus, inverted, twoGrays, use);
    sendGray3Plane(bus, false, _gray3Code);
-@@ -511,11 +521,13 @@ void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool two
+@@ -511,11 +518,13 @@ void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool two
    loadGray3Lut(bus, use.black, use.whiteClear);
    // The idle hook runs during this refresh; the short one below is a plain wait.
    refresh(bus, nullptr, /*runIdleHook=*/true);
@@ -2191,7 +2222,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    }
    _gray3HistoryValid = true;
    _gray3Session = true;
-@@ -537,6 +549,7 @@ bool Uc8279cA4Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, con
+@@ -537,6 +546,7 @@ bool Uc8279cA4Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, con
    const auto tailMask = static_cast<uint8_t>(0xff << (7 - right % 8));
    uint8_t anyBlack = 0, anyWhite = 0;
    ensurePowerOn(bus);
@@ -2199,7 +2230,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    bus.cmd(CMD_DTM1);
    {
      auto txn = bus.beginTxn();
-@@ -575,7 +588,7 @@ bool Uc8279cA4Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, con
+@@ -575,7 +585,7 @@ bool Uc8279cA4Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, con
      loadGray3Lut(bus, anyBlack != 0, anyWhite != 0);
      refresh(bus);
    }
@@ -2208,7 +2239,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
  }
 
  void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool turnOff, const unsigned char* lut,
-@@ -592,6 +605,7 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
+@@ -592,6 +602,7 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
    } idleHookScope{*this};
    // Allocation failure means the already-painted BW page remains visible;
    // never substitute the last rendered bit-plane as a black/white frame.
@@ -2216,7 +2247,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    const bool overlay = _overlayPass;
    _overlayPass = true;  // overlay unless the next pass is begun as absolute
    if (overlay) {
-@@ -631,7 +645,10 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
+@@ -631,7 +642,10 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
      _cleanupPage = false;
      return;
    }
@@ -2228,7 +2259,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    _gray3HistoryValid = false;
    _gray3Session = false;
  
-@@ -640,18 +657,22 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
+@@ -640,18 +654,22 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
    // GC waveform.
    if (_grayControllerMode) {
      hardwareReset(bus);
@@ -2252,7 +2283,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    initController(bus, Session::FourGray);
    // Stock wire order: MSB -> DTM1 (0x10), LSB -> DTM2 (0x13), uninverted, so
    // black/dark/light/white = 00/01/10/11 in (DTM1, DTM2).
-@@ -661,13 +682,12 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
+@@ -661,13 +679,12 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
    _firstRefreshPending = false;
    loadGrayLut(bus);
    ensurePowerOn(bus);
@@ -2269,7 +2300,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    _redriveAfterGray = true;
  }
  
-@@ -689,17 +709,12 @@ void Uc8279cA4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
+@@ -689,17 +706,12 @@ void Uc8279cA4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
  void Uc8279cA4Driver::controllerIdle(EpdBus& bus) {
    constexpr unsigned long IDLE_POWER_OFF_MS = 500;
    if (!_screenOn || _basePending || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
@@ -2291,7 +2322,7 @@ index 698d788301a3c002a917e0bd6d441d9e9ac5848a..df735e481d22e8d3acc2eeacad1d18b3
    bus.cmdData(CMD_DEEP_SLEEP, &check, 1);
  }
 diff --git a/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.h b/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.h
-index caaf5c96e81833f6b861c7721c2df849529c7427..f8efa368b326092ed10500739fa16f184a7ad02b 100644
+index caaf5c96e81833f6b861c7721c2df849529c7427..47be311a6752eeec61b2fb00e460d86c51413a7f 100644
 --- a/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.h
 +++ b/libs/display/FreeInkDisplay/src/driver/Uc8279cA4Driver.h
 @@ -18,15 +18,10 @@ class Uc8279cA4Driver : public PanelDriver {
@@ -2314,7 +2345,7 @@ index caaf5c96e81833f6b861c7721c2df849529c7427..f8efa368b326092ed10500739fa16f18
    void deepSleep(EpdBus& bus) override;
    void controllerIdle(EpdBus& bus) override;
    void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
-@@ -62,10 +57,18 @@ class Uc8279cA4Driver : public PanelDriver {
+@@ -62,13 +57,21 @@ class Uc8279cA4Driver : public PanelDriver {
    }
  
   private:
@@ -2332,7 +2363,11 @@ index caaf5c96e81833f6b861c7721c2df849529c7427..f8efa368b326092ed10500739fa16f18
 +  void powerOff(EpdBus& bus);
    void loadFullLut(EpdBus& bus);
    void loadHalfFullLut(EpdBus& bus);
-   void loadFastLut(EpdBus& bus, bool longToBlack = false);
+-  void loadFastLut(EpdBus& bus, bool longToBlack = false);
++  void loadFastLut(EpdBus& bus, bool holdBlack);
+   void loadGrayLut(EpdBus& bus);
+   void writeFrame(EpdBus& bus, uint8_t command, const uint8_t* fb, bool invert = false);
+   struct Gray3Use {
 diff --git a/libs/display/FreeInkDisplay/src/driver/UcVcom.cpp b/libs/display/FreeInkDisplay/src/driver/UcVcom.cpp
 index 803c70177b9612d7f7fb06e031ddd0d46c9ce950..012829c9b2876f6150702a2799c886a148d022e3 100644
 --- a/libs/display/FreeInkDisplay/src/driver/UcVcom.cpp

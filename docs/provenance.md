@@ -91,7 +91,11 @@ The firmware composes the regional display and producer policy patches over the
 official FreeInk pin. The display patch retains the qualified X3 waveform bytes
 and the UC8253 split refresh. It uses upstream's equal-plane UC8279d policy on an
 unknown B/W baseline. For UC8279C, it uses the stock Factory B four-gray rows and
-limits consecutive Fast refreshes. A verified A4 Reading wake uses one full
+limits consecutive Fast refreshes. The experimental A4 Fast bank adapts
+FreeInk's MIT-licensed [held black](https://github.com/Free-Ink/freeink-sdk/commit/25c6c6c76f8f391c561b03d4b13eb01046b6fc11),
+[UI selection](https://github.com/Free-Ink/freeink-sdk/commit/cdc110f6055843ea7572eb1d61f773e43583f3fb)
+and [short VCOM](https://github.com/Free-Ink/freeink-sdk/commit/5fd2c45e5e77c8e9fb788b61e103ae937152cf50)
+with Newt's ground padding on each source row. A verified A4 Reading wake uses one full
 equal-plane refresh when the saved page and footer match. Other first B/W
 paints keep the inverse pass. Salamander owns the A4 calibration record,
 idle service, and GPIO6 selection. The standalone cover decoder patch records
