@@ -414,7 +414,8 @@ fn heterogeneous_walk_binds_card_relative_epubs_only_and_freezes_every_source() 
     assert_eq!(card.opens, card.closes);
     assert_eq!(card.directory_opens, card.directory_closes);
     let frozen = store.records.clone();
-    card.failed = Some(b"/card/.crosspoint".to_vec());
+    // Late global discovery still lists .crosspoint. No frozen book should reopen.
+    card.failed = Some(b"/card/.crosspoint/text_9".to_vec());
     assert_eq!(
         run(&mut store, &mut card, &mut factory).result,
         ImportResult::Done
@@ -616,7 +617,8 @@ fn marker_still_checks_global_but_unsupported_streak_stops_before_first_freeze()
         ImportReport::default()
     );
     assert_eq!(store.writes, [CROSS_INK_NAMESPACE]);
-    assert_eq!(card.directory_opens, 0);
+    // Discover qualified globals, but do not repeat the book walk.
+    assert_eq!((card.directory_opens, card.directory_closes), (1, 1));
     let mut store = Medium::default();
     let mut newer = encode_streak(&StatsStreak::default());
     newer[4] = 2;
@@ -631,3 +633,6 @@ fn marker_still_checks_global_but_unsupported_streak_stops_before_first_freeze()
 
 #[path = "crossink_import_fault_tests.rs"]
 mod faults;
+
+#[path = "crossink_v2_tests.rs"]
+mod v2;

@@ -14,6 +14,8 @@ use crate::sleep_stats::StatsStreak;
 
 pub use crate::book_stats_import::cross_ink_import_frozen;
 mod candidates;
+mod daily;
+mod qualified;
 pub(crate) mod io;
 use candidates::{read_global, read_source};
 pub use io::{BookHasher, Entry, EntryKind, Files, HashFactory, IoError};
@@ -129,10 +131,10 @@ impl<B: StatsBackend, F: Files, H: HashFactory> Run<'_, B, F, H> {
             return loaded_outcome(loaded);
         }
         let mut copy = ci::CrossInkGlobalCopy::default();
-        match read_global(self.files, self.root, &mut copy) {
-            Found::Failed => return ImportResult::Unavailable,
-            Found::Missing => return ImportResult::Done,
-            Found::Read => *found = true,
+        match read_global(self.files, self.root, &mut copy, self.cancelled) {
+            Err(error) => return error,
+            Ok(false) => return ImportResult::Done,
+            Ok(true) => *found = true,
         }
         let Some(effects) = StatsStore::<B>::begin_effects(Some(self.cancelled)) else {
             return ImportResult::Cancelled;
@@ -180,10 +182,10 @@ impl<B: StatsBackend, F: Files, H: HashFactory> Run<'_, B, F, H> {
         }
         let mut source = ci::CrossInkSource::default();
         source.name[..name.len()].copy_from_slice(name);
-        match read_source(self.files, self.root, name, &mut source.copy) {
-            Found::Failed => return ImportResult::Unavailable,
-            Found::Missing => return ImportResult::Done,
-            Found::Read => {}
+        match read_source(self.files, self.root, name, &mut source.copy, self.cancelled) {
+            Err(error) => return error,
+            Ok(false) => return ImportResult::Done,
+            Ok(true) => {}
         }
         if let Some(path) = book {
             let mut stopped = false;
@@ -361,10 +363,9 @@ impl<B: StatsBackend, F: Files, H: HashFactory> Run<'_, B, F, H> {
                 result = self.import_source(name, None, &mut frozen);
             } else {
                 let mut copy = ci::CrossInkCopy::default();
-                let read = read_source(self.files, self.root, name, &mut copy);
-                frozen = read == Found::Read;
-                if read == Found::Failed {
-                    result = ImportResult::Unavailable;
+                match read_source(self.files, self.root, name, &mut copy, self.cancelled) {
+                    Ok(found) => frozen = found,
+                    Err(error) => result = error,
                 }
             }
             if frozen {

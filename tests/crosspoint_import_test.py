@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import shutil
 import sys
+import zlib
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,6 +140,69 @@ def expect_failure(name, run, expected):
     print(f"PASS CrossPoint import negative control: {name}")
 
 
+def crossink_v2(firmware, conf=None):
+    """Cold-boot real firmware over a mixed card, then remove both sources."""
+    def slot(seconds, sequence):
+        payload = bytearray(175)
+        payload[0] = 4
+        payload[5:9] = seconds.to_bytes(4, "little")
+        payload[159:] = bytes(range(16))
+        payload.extend(sequence.to_bytes(4, "little"))
+        return payload + zlib.crc32(payload).to_bytes(4, "little")
+
+    with host_common.native_fixture_root() as world:
+        rust_preview.run(firmware, world, SKIP_QUICK_START)
+        folder = world / "card/.crosspoint"
+        backup = world / "card/.crossink-stats-backup"
+        folder.mkdir(parents=True)
+        backup.mkdir()
+        (folder / "reading_sessions.jsonl").write_text(session(7200))
+        (folder / "global_stats.bin").write_bytes(bytes([2]) + bytes(16))
+        primary = "global_stats_crossink-123456789abc.bin"
+        torn = slot(36000, 9)
+        torn[-1] ^= 1
+        (folder / primary).write_bytes(torn)
+        (folder / (primary + ".bak")).write_bytes(slot(18000, 8))
+        (folder / "global_stats_crossink-abcdefabcdef.bin").write_bytes(slot(9000, 42))
+        (backup / "stats_123.bin").write_bytes(slot(42000, 99))
+        before = snapshot(folder), snapshot(backup)
+        frame, rows = play(firmware, world, SCREENS["stats"],
+                           {"card.trace": "/newt-sd/.cross", "card.trace.calls": "1", **(conf or {})})
+        assert before == (snapshot(folder), snapshot(backup)) and not any(row[0] in WRITES for row in rows), \
+            "changed CrossInk files"
+        stats = world / "card/Newt/Stats"
+        record = stats / "newt-stats-ci.nrs"
+        assert record.exists() and (stats / "newt-import.nrs").exists(), "missing durable import"
+        assert (world / RECORD).exists(), "lost CrossPoint import"
+        expected = bytes([3]) + bytes(4) + (18000).to_bytes(4, "little") + bytes(150)
+        assert expected in record.read_bytes(), "wrong CrossInk snapshot"
+        saved = snapshot(stats)
+        play(firmware, world, [preview_driver.WAIT_MINUTE])
+        assert saved == snapshot(stats), "rewrote frozen Stats"
+        folder.rename(world / "removed")
+        backup.rename(world / "removed-backup")
+        cold, _ = play(firmware, world, SCREENS["stats"])
+        assert cold == frame, "cold boot lost mixed history"
+
+
+def crossink_controls(firmware):
+    expect_failure("CrossInk source write", lambda: crossink_v2(firmware, {"card.change": "global_stats_crossink-"}),
+                   "changed CrossInk files")
+    with rust_preview.dependency_control_batch() as build:
+        for name, path, old, new, error in [
+            ("CRC", "qualified.rs", "if crc32(&b[..size + 4]) !=", "if false && crc32(&b[..size + 4]) !=",
+             "wrong CrossInk snapshot"),
+            ("aliases", "qualified.rs", "if let Some(old) = &best {",
+             "if let Some(old) = &best { if old.reader != next.reader { "
+             "let sum = get32(out, 5) + get32(data, 5); crate::wire::put32(out, 5, sum); return Ok(()); }", "wrong CrossInk snapshot"),
+            ("commit", "../crossink_import.rs", "let mut saved = save(effects, store, name, magic, &valid, encoded);",
+             "if name == CROSS_INK_NAMESPACE { return ImportResult::Done; } "
+             "let mut saved = save(effects, store, name, magic, &valid, encoded);", "missing durable import"),
+        ]:
+            control = build([], optimize=False, dependencies=[("core/src/crossink_import/" + path, old, new)])
+            expect_failure("CrossInk " + name, lambda: crossink_v2(control), error)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("preview", nargs="?", help="the gate's newt-preview build folder")
@@ -148,9 +212,12 @@ def main():
     check_both(firmware)
     books_after_import(firmware)
     pending_input(firmware)
+    crossink_v2(firmware)
+    print("PASS CrossInk v2 mixed card, cold boot and source preservation")
     print("PASS CrossPoint import: reads only, survives a cold boot, adds nothing twice, keeps book details")
     if not args.negative_controls:
         return
+    crossink_controls(firmware)
     # The fixture edits the log as Newt reads it: the snapshot must see that.
     expect_failure("CrossPoint folder changed", lambda: check_both(firmware, {"card.change": "reading_sessions.jsonl"}),
                    "changed the CrossPoint folder")

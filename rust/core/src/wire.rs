@@ -51,7 +51,11 @@ fn crc(bytes: &[u8], table: &[u32; 16]) -> u32 {
 }
 
 pub fn fnv1a(bytes: &[u8]) -> u32 {
-    bytes.iter().fold(2_166_136_261u32, |hash, &byte| {
+    fnv1a_seeded(bytes, 2_166_136_261)
+}
+
+pub(crate) fn fnv1a_seeded(bytes: &[u8], seed: u32) -> u32 {
+    bytes.iter().fold(seed, |hash, &byte| {
         (hash ^ u32::from(byte)).wrapping_mul(16_777_619)
     })
 }
