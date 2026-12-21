@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { endingWords } from '../src/view.ts';
-import { changeHref, choicesHash, debugWhere, type MockPlan, mockLink, readChoices, readyHref, Setup, type SetupLink, setupMessage, wantsSend } from '../src/setup.ts';
+import { changeHref, chooserHash, choicesHash, debugWhere, type MockPlan, mockLink, pageHash, readChoices, readyHref, Setup, type SetupLink, setupMessage, wantsSend } from '../src/setup.ts';
 import { A4, supported, X3 } from '../src/devices.ts';
 import { settings } from '../src/settings-contract.ts';
 
@@ -87,12 +87,43 @@ describe('choices in the link', () => {
     expect(changeHref(choices)).toBe('../choose/#orientation=portrait');
   });
 
+  it("writes the page's own fragment from the device, checked choices and Send mode alone", () => {
+    expect(pageHash(readChoices('#device=eego-a4&orientation=portrait&send=1', A4), A4.id, true)).toBe('#device=eego-a4&orientation=portrait&send=1');
+    expect(pageHash({}, X3.id, false)).toBe('#device=xteink-x3');
+    expect(pageHash({}, undefined, false)).toBe('');
+  });
+
+  it('keeps on the chooser the choices and Send mode any offered device takes', async () => {
+    expect(chooserHash('#device=xteink-x4&orientation=portrait&send=1', [X3, A4])).toBe('#orientation=portrait&send=1');
+    // Send alone has nothing to send, as on the install page.
+    expect(chooserHash('#send=1', [X3, A4])).toBe('');
+    expect(chooserHash('', [X3, A4])).toBe('');
+    // A setting only one device offers stays until the pick, which drops it on the other.
+    vi.resetModules();
+    vi.doMock('../src/settings-contract.ts', async (importOriginal) => {
+      const contract = await importOriginal<typeof import('../src/settings-contract.ts')>();
+      return { ...contract, settings: contract.settings.map((setting) => (setting.id === 'orientation' ? { ...setting, requires: 'touch' } : setting)) };
+    });
+    try {
+      const mocked = await import('../src/setup.ts');
+      expect(mocked.chooserHash('#orientation=portrait&time-format=12h', [X3, A4])).toBe('#orientation=portrait&time-format=12h');
+      expect(mocked.chooserHash('#orientation=portrait&time-format=12h', [X3])).toBe('#time-format=12h');
+    } finally {
+      vi.doUnmock('../src/settings-contract.ts');
+      vi.resetModules();
+    }
+  });
+
   it('carries nothing but checked choices into the links it writes and the debug log', () => {
     const choices = readChoices('#orientation=portrait&password=x', X3);
-    const written = [readyHref(choices, true, true), changeHref(choices), debugWhere('https://readnewt.com/install/', choices)];
+    const unsafe = '#orientation=portrait&password=x&device=%22%3E%3Cscript%3E&send=javascript:alert(1)&next=https://example.com/';
+    const written = [
+      readyHref(choices, true, true), changeHref(choices), debugWhere('https://readnewt.com/install/', choices),
+      pageHash(readChoices(unsafe, X3), undefined, wantsSend(unsafe)), chooserHash(unsafe, [X3, A4]),
+    ];
     for (const link of written) {
       expect(link).toContain('orientation=portrait');
-      expect(link).not.toMatch(/password|=x(&|$)/);
+      expect(link).not.toMatch(/password|=x(&|$)|script|send|alert|example\.com|device/);
     }
   });
 });

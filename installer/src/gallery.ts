@@ -157,7 +157,7 @@ function asView(entry: Screen | Shown): View {
 
 // The chooser, which only a page offering more than one device shows.
 function chooser(root: HTMLElement): void {
-  renderChooser(root, deviceRegistry.devices, noop);
+  renderChooser(root, deviceRegistry.devices, noop, { optOut: undefined, hash: '' });
 }
 
 async function main(): Promise<void> {

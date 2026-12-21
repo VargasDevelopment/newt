@@ -76,6 +76,23 @@ export function changeHref(choices: Choices, device?: TargetId): string {
   return `../choose/#${chooseParams(choices, device)}`;
 }
 
+// The install page's own fragment, in the form it reads back: the device,
+// the checked choices and Send mode. Links that return to this page (the
+// counts opt-out) use it, so nothing else from the incoming link travels on.
+export function pageHash(choices: Choices, device: TargetId | undefined, send: boolean): string {
+  const params = chooseParams(choices, device);
+  if (send) params.set('send', '1');
+  const text = params.toString();
+  return text ? `#${text}` : '';
+}
+
+// The chooser's fragment, before a pick: the choices any offered device takes,
+// and Send mode with them. The pick then keeps what that device offers.
+export function chooserHash(hash: string, offered: readonly TargetProfile[]): string {
+  const choices = offered.reduce<Choices>((found, device) => ({ ...found, ...readChoices(hash, device) }), {});
+  return pageHash(choices, undefined, hasChoices(choices) && wantsSend(hash));
+}
+
 // The page's address for the ?debug log: its own path and the checked choices.
 export function debugWhere(page: string, choices: Choices): string {
   const hash = choicesHash(choices);

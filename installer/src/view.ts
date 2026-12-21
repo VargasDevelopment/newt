@@ -10,7 +10,7 @@ import type { NewtOffer } from './offer.ts';
 import type { Problem, Screen, Survey } from './session.ts';
 import { TaskFeedback, taskStage } from './task-feedback.ts';
 import { settings } from './settings-contract.ts';
-import { changeHref, type Choices, type Ending, type Results, type Saved, type SetupScreen, sent } from './setup.ts';
+import { changeHref, chooserHash, type Choices, type Ending, pageHash, type Results, type Saved, type SetupScreen, sent } from './setup.ts';
 import { type SlotImage, UNKNOWN_FIRMWARE } from './slots.ts';
 // Cut from the approved brand source by tools/make-install-wordmark.py.
 import wordmark from './newt-wordmark.png';
@@ -754,9 +754,16 @@ function chooserPage(devices: readonly TargetProfile[], pick: (device: TargetPro
 }
 
 // The chooser in the page's frame, before any install renders. It counts
-// nothing: counting starts with a device.
-export function renderChooser(root: HTMLElement, devices: readonly TargetProfile[], pick: (device: TargetProfile) => void, optOutHref?: string): void {
-  root.replaceChildren(...frame(null, chooserPage(devices, pick), optOutHref));
+// nothing: counting starts with a device. `link.optOut`: countsOptOut's query;
+// `link.hash`: the page's fragment, which the footer keeps only as chooserHash
+// checks it. Both are required, so no caller can drop the fragment by omission.
+export function renderChooser(
+  root: HTMLElement,
+  devices: readonly TargetProfile[],
+  pick: (device: TargetProfile) => void,
+  link: { readonly optOut: string | undefined; readonly hash: string },
+): void {
+  root.replaceChildren(...frame(null, chooserPage(devices, pick), link.optOut && `${link.optOut}${chooserHash(link.hash, devices)}`));
 }
 
 // The page around a screen: the wordmark, the screen, and the footer.
@@ -805,7 +812,9 @@ function frame(device: TargetProfile | null, content: HTMLElement, optOutHref: s
   ];
 }
 
-export function render(root: HTMLElement, view: View, actions: Actions, newt: NewtOffer, optOutHref?: string): void {
+// `optOut`: countsOptOut's query. The footer link adds this screen's own
+// fragment, so opting out keeps the device, the choices and Send mode.
+export function render(root: HTMLElement, view: View, actions: Actions, newt: NewtOffer, optOut?: string): void {
   const { device } = view;
   const stage = view.setup || view.sending ? null : taskStage(view.screen, device);
   // Keep the live status in place during transfer callbacks and unrelated
@@ -850,7 +859,9 @@ export function render(root: HTMLElement, view: View, actions: Actions, newt: Ne
   }
   const status = task.update(stage);
   if (status) content.append(status);
-  host.replaceChildren(...frame(device, content, optOutHref));
+  // The device is named as the page's links name it: only when it offers others.
+  const hash = pageHash(view.concierge?.choices ?? {}, view.others?.length ? device.id : undefined, Boolean(view.sending));
+  host.replaceChildren(...frame(device, content, optOut && `${optOut}${hash}`));
   if (setupAction) {
     const action = host.querySelector<HTMLButtonElement>(`#${setupAction}`) ?? host.querySelector<HTMLButtonElement>('#cancel-setup');
     if (action && !action.disabled) action.focus();
