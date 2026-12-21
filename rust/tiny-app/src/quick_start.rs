@@ -12,6 +12,12 @@ use newt_system_ui::{
 use newt_ui_canvas::{Frame, HomePlane, UiCanvas, paragraph_rows, text_width};
 
 pub const SAVE_NOTE: &[u8] = b"Could not confirm the save. After a restart it may change.";
+#[cfg(feature = "a4")]
+const A4_READING_TURN_NOTE: &[u8] =
+    b"While reading, tap the left or right side of the page to turn pages, or use the side buttons.";
+#[cfg(feature = "a4")]
+const A4_READING_MENU_NOTE: &[u8] =
+    b"Tap the center of the page to open the Reading menu, then tap Reading settings to change font, text size, or orientation.";
 const BOTTOM: i32 = PAGE_BOTTOM;
 const BRAND_WIDTH: i32 = 304;
 const BRAND_HEIGHT: i32 = 416;
@@ -193,10 +199,14 @@ fn step_text(page: &mut SystemPage<'_, impl newt_system_ui::HitTargetSink>, stat
                 next = paragraph(c, next, b"Newt sets the clock when it checks for updates.") + 14;
             }
             #[cfg(feature = "a4")]
-            if facts.frontlight {
-                let mut hint = [0; 64];
-                let name = newt_core::settings_contract::FRONTLIGHT.name;
-                next = paragraph(c, next, parts(&mut hint, &[b"Swipe down from the top edge for ", name.as_bytes(), b"."])) + 14;
+            {
+                next = paragraph(c, next, A4_READING_TURN_NOTE) + 14;
+                next = paragraph(c, next, A4_READING_MENU_NOTE) + 14;
+                if facts.frontlight {
+                    let mut hint = [0; 64];
+                    let name = newt_core::settings_contract::FRONTLIGHT.name;
+                    next = paragraph(c, next, parts(&mut hint, &[b"Swipe down from the top edge for ", name.as_bytes(), b"."])) + 14;
+                }
             }
             next + 6
         }
@@ -318,11 +328,102 @@ mod tests {
 
     #[test]
     fn pages_line_adds_the_device_note_only_when_it_gives_one() {
-        // The X3 names where its buttons end up in each landscape, and says
-        // nothing more about portrait.
-        assert_eq!(Orientation::LandscapeCcw.pages_line(), "Wide pages, buttons right.");
-        assert_eq!(Orientation::LandscapeCw.pages_line(), "Wide pages, buttons left.");
+        // Each device names where its buttons end up in each landscape, and
+        // says nothing more about portrait.
+        #[cfg(feature = "a4")]
+        let (ccw, cw) = ("Wide pages, home button right.", "Wide pages, home button left.");
+        #[cfg(not(feature = "a4"))]
+        let (ccw, cw) = ("Wide pages, buttons right.", "Wide pages, buttons left.");
+        assert_eq!(Orientation::LandscapeCcw.pages_line(), ccw);
+        assert_eq!(Orientation::LandscapeCw.pages_line(), cw);
         assert_eq!(Orientation::Portrait.pages_line(), "Tall pages, held like a book.");
+    }
+
+    #[test]
+    fn done_step_layout_matches_device_guidance_and_fits_save_note() {
+        use newt_core::{frame::SCREEN, hit_target::HitTargets};
+        #[cfg(feature = "a4")]
+        use newt_core::frame::WIDTH as FRAME_WIDTH;
+
+        let bar = SystemBar::default();
+        let render_done = |facts: Facts, notice: Notice| {
+            let state = State { step: Step::Done, notice, ..State::default() };
+            let mut frame = [0; newt_core::frame::FRAME_BYTES];
+            let mut targets = HitTargets::<16>::new(SCREEN);
+            render_to(&state, &facts, &bar, Some(&mut frame), None, &mut targets);
+            (frame, targets)
+        };
+
+        #[cfg(feature = "a4")]
+        {
+            let ink = |frame: &Frame, x: i32, y: i32| {
+                frame[(y as usize * FRAME_WIDTH + x as usize) / 8] & (0x80 >> (x as usize % 8)) != 0
+            };
+            let turn_rows = paragraph_rows(Some(A4_READING_TURN_NOTE), 21, WIDTH);
+            let menu_rows = paragraph_rows(Some(A4_READING_MENU_NOTE), 21, WIDTH);
+            assert!((1..=3).contains(&turn_rows), "unexpected A4 turn guidance row count: {turn_rows}");
+            assert!((1..=3).contains(&menu_rows), "unexpected A4 menu guidance row count: {menu_rows}");
+
+            for wifi_saved in [false, true] {
+                let mut bottoms = [0i32; 2];
+                for (fi, frontlight) in [false, true].into_iter().enumerate() {
+                    let facts = Facts { wifi_saved, frontlight, ..Facts::default() };
+                    let (frame, targets) = render_done(facts, Notice::None);
+                    let home = targets.as_slice().last().expect("Done Go to Home target");
+                    let home_top = i32::from(home.rect.top);
+                    let home_bottom = i32::from(home.rect.bottom);
+                    assert_eq!(home_bottom - home_top, 56, "Done Go to Home compressed (wifi={wifi_saved}, fl={frontlight})");
+                    assert!(home_bottom <= PAGE_BOTTOM);
+                    bottoms[fi] = home_bottom;
+
+                    // Verify SAVE_NOTE fits completely below Go to Home without clipping.
+                    let (with_notice, _) = render_done(facts, Notice::SaveFailed);
+                    let note_rows = paragraph_rows(Some(SAVE_NOTE), 21, WIDTH);
+                    let note_top = home_bottom + 10;
+                    assert!(note_top + note_rows * 30 <= PAGE_BOTTOM,
+                        "Done SAVE_NOTE overflows PAGE_BOTTOM (wifi={wifi_saved}, fl={frontlight})");
+                    for line in 0..note_rows {
+                        let y0 = note_top + line * 30;
+                        let y1 = (y0 + 26).min(PAGE_BOTTOM);
+                        assert!((y0..y1).any(|y| (LEFT..LEFT + WIDTH).any(|x| ink(&with_notice, x, y) && !ink(&frame, x, y))),
+                            "Done SAVE_NOTE line {line} did not render");
+                    }
+                    // Verify reading-controls ink sits between intro/clock and Go to Home.
+                    let controls_top = PAGE_BODY_TOP
+                        + paragraph_rows(Some(b"Home is next. To run this quick start again, open Settings, Quick start."), 21, WIDTH) * 30 + 14
+                        + if wifi_saved { 0 } else {
+                            paragraph_rows(Some(b"Newt sets the clock when it checks for updates."), 21, WIDTH) * 30 + 14
+                        };
+                    let controls_bottom = controls_top + turn_rows * 30 + 14 + menu_rows * 30;
+                    assert!(controls_bottom < home_top, "A4 reading controls overlapped Go to Home");
+                    for line in 0..turn_rows {
+                        let y0 = controls_top + line * 30;
+                        let y1 = (y0 + 26).min(home_top);
+                        assert!((y0..y1).any(|y| (LEFT..LEFT + WIDTH).any(|x| ink(&frame, x, y))),
+                            "missing A4 page-turn guidance ink on line {line} in {y0}..{y1}");
+                    }
+                    let menu_top = controls_top + turn_rows * 30 + 14;
+                    for line in 0..menu_rows {
+                        let y0 = menu_top + line * 30;
+                        let y1 = (y0 + 26).min(home_top);
+                        assert!((y0..y1).any(|y| (LEFT..LEFT + WIDTH).any(|x| ink(&frame, x, y))),
+                            "missing A4 Reading menu guidance ink on line {line} in {y0}..{y1}");
+                    }
+                }
+                // Frontlight hint adds one paragraph above Go to Home when frontlight is present.
+                assert!(bottoms[1] > bottoms[0], "A4 frontlight hint did not render when facts.frontlight=true");
+            }
+        }
+        #[cfg(not(feature = "a4"))]
+        {
+            // X3 Done keeps its exact baseline geometry with zero A4 guidance rows.
+            for (wifi_saved, expected_top) in [(false, PAGE_BODY_TOP + 124), (true, PAGE_BODY_TOP + 80)] {
+                let facts = Facts { wifi_saved, ..Facts::default() };
+                let (_, targets) = render_done(facts, Notice::None);
+                let home = targets.as_slice().last().expect("Done Go to Home target");
+                assert_eq!(i32::from(home.rect.top), expected_top, "X3 Done Go to Home moved (wifi={wifi_saved})");
+            }
+        }
     }
 
     #[test]
