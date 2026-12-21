@@ -11,14 +11,14 @@ fn candidate_order_uses_full_size_and_stops_at_newer_global() {
     );
     card.file(b"/card/.crosspoint/global_stats.bin.bak", &global(2));
     let mut copy = ci::CrossInkGlobalCopy::default();
-    assert_eq!(read_global(&mut card, c"/card", &mut copy), Found::Read);
+    assert_eq!(read_global(&mut card, c"/card", &mut copy, &mut || false), Ok(true));
     assert_eq!(
         (copy.status, copy.candidate, copy.size),
         (ci::CrossInkStatus::Newer, ci::CrossInkCandidate::Primary, 0)
     );
     assert_eq!(card.opens, 1);
     card.file(b"/card/.crosspoint/global_stats.bin", &[0]);
-    assert_eq!(read_global(&mut card, c"/card", &mut copy), Found::Read);
+    assert_eq!(read_global(&mut card, c"/card", &mut copy, &mut || false), Ok(true));
     assert_eq!(
         (copy.status, copy.candidate, copy.size),
         (
@@ -38,8 +38,8 @@ fn source_recovery_requires_complete_v5_temp_and_never_skips_read_errors() {
     card.source(b"a_1", b"stats_v4.bin", &book(4));
     let mut copy = ci::CrossInkCopy::default();
     assert_eq!(
-        read_source(&mut card, c"/card", b"a_1", &mut copy),
-        Found::Read
+        read_source(&mut card, c"/card", b"a_1", &mut copy, &mut || false),
+        Ok(true)
     );
     assert_eq!(
         (copy.candidate, copy.size),
@@ -47,14 +47,14 @@ fn source_recovery_requires_complete_v5_temp_and_never_skips_read_errors() {
     );
     card.source(b"a_1", b"stats_v5.bin.tmp", &book(5));
     assert_eq!(
-        read_source(&mut card, c"/card", b"a_1", &mut copy),
-        Found::Read
+        read_source(&mut card, c"/card", b"a_1", &mut copy, &mut || false),
+        Ok(true)
     );
     assert_eq!(copy.candidate, ci::CrossInkCandidate::Temp);
     card.failed = Some(b"/card/.crosspoint/a_1/stats_v5.bin".to_vec());
     assert_eq!(
-        read_source(&mut card, c"/card", b"a_1", &mut copy),
-        Found::Failed
+        read_source(&mut card, c"/card", b"a_1", &mut copy, &mut || false),
+        Err(ImportResult::Unavailable)
     );
     assert_eq!(card.opens, card.closes);
 }

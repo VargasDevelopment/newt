@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Bounded read-only file and short SHA lifecycle from crossink_import.h.
-use super::{BOOK_MAX_BYTES, PATH_BYTES};
+use super::{BOOK_MAX_BYTES, PATH_BYTES, ImportResult::{self, Cancelled, Unavailable}};
 use crate::reading_stats::StatsDigest;
 use core::ffi::CStr;
 
@@ -122,7 +122,7 @@ pub(super) fn read_file<F: Files>(
     };
     let mut ok = match files.size(&mut file) {
         Ok(observed) => {
-            *size = observed as usize;
+            *size = usize::try_from(observed).unwrap_or(usize::MAX);
             true
         }
         Err(_) => {
@@ -229,4 +229,46 @@ pub(super) fn epub_source_name(path: &[u8]) -> SourceName {
 }
 pub(super) fn epub_file(name: &[u8]) -> bool {
     name.len() > 5 && name[name.len() - 5..].eq_ignore_ascii_case(b".epub")
+}
+
+pub(super) fn read_entry<F: Files>(
+    files: &mut F, directory: &[u8], name: &[u8], bytes: &mut [u8],
+) -> Result<usize, ImportResult> {
+    let path = Path::new(&[directory, b"/", name]);
+    if path.len != directory.len() + 1 + name.len() {
+        return Err(Unavailable);
+    }
+    let mut n = 0;
+    match read_file(files, path.c_str().map_err(|_| Unavailable)?, bytes, &mut n) {
+        Found::Failed => Err(Unavailable),
+        Found::Missing => Ok(0),
+        Found::Read => Ok(n),
+    }
+}
+
+pub(super) fn visit_files<F: Files>(
+    files: &mut F, directory: &CStr, cancelled: &mut dyn FnMut() -> bool,
+    mut inspect: impl FnMut(&mut F, &[u8]) -> Result<(), ImportResult>,
+) -> Result<(), ImportResult> {
+    let mut dir = match files.open_directory(directory) {
+        Ok(dir) => dir,
+        Err(IoError::Missing) => return Ok(()),
+        Err(_) => return Err(Unavailable),
+    };
+    let result = loop {
+        if cancelled() {
+            break Err(Cancelled);
+        }
+        match files.next(&mut dir) {
+            Ok(Some(entry)) => {
+                if let Err(error) = inspect(files, entry.name.to_bytes()) {
+                    break Err(error);
+                }
+            }
+            Ok(None) => break Ok(()),
+            Err(_) => break Err(Unavailable),
+        }
+    };
+    let _ = files.close_directory(dir);
+    result
 }

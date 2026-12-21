@@ -623,6 +623,35 @@ impl Default for CrossInkHistory {
     }
 }
 impl CrossInkHistory {
+    /// Marks a recorded day, moving the 730-day window forward when it is newer.
+    pub(crate) fn mark(&mut self, day: u32) {
+        self.advance(day);
+        let back = (self.newest_day - day) as usize;
+        if back < CROSS_INK_HISTORY_DAYS {
+            self.days[back / 8] |= 1 << (back % 8);
+        }
+    }
+
+    /// Ends the 730-day window on `day` when that is newer, marking nothing.
+    pub(crate) fn advance(&mut self, day: u32) {
+        if self.empty() {
+            self.newest_day = day;
+            return;
+        }
+        if day > self.newest_day {
+            let shift = (day - self.newest_day) as usize;
+            for back in (0..CROSS_INK_HISTORY_DAYS).rev() {
+                let set = back >= shift && self.bit(back - shift);
+                let (byte, mask) = (back / 8, 1u8 << (back % 8));
+                self.days[byte] = if set { self.days[byte] | mask } else { self.days[byte] & !mask };
+            }
+            self.newest_day = day;
+        }
+    }
+
+    pub(crate) fn bit(&self, back: usize) -> bool {
+        self.days[back / 8] >> (back % 8) & 1 != 0
+    }
     pub fn empty(&self) -> bool {
         self.newest_day == 0 && self.days[0] & 1 == 0
     }
@@ -631,7 +660,7 @@ impl CrossInkHistory {
         !self.empty()
             && day <= self.newest_day
             && back < CROSS_INK_HISTORY_DAYS as u32
-            && self.days[back as usize / 8] >> (back % 8) & 1 != 0
+            && self.bit(back as usize)
     }
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

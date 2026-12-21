@@ -616,7 +616,8 @@ fn marker_still_checks_global_but_unsupported_streak_stops_before_first_freeze()
         ImportReport::default()
     );
     assert_eq!(store.writes, [CROSS_INK_NAMESPACE]);
-    assert_eq!(card.directory_opens, 0);
+    // Discover qualified globals, but do not repeat the book walk.
+    assert_eq!((card.directory_opens, card.directory_closes), (1, 1));
     let mut store = Medium::default();
     let mut newer = encode_streak(&StatsStreak::default());
     newer[4] = 2;
@@ -631,3 +632,6 @@ fn marker_still_checks_global_but_unsupported_streak_stops_before_first_freeze()
 
 #[path = "crossink_import_fault_tests.rs"]
 mod faults;
+
+#[path = "crossink_v2_tests.rs"]
+mod v2;

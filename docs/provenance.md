@@ -279,6 +279,7 @@ avoid every Reserved Font Name.
 | [XteinkDetect source](https://github.com/Free-Ink/freeink-sdk/blob/7f4a08f4dea9585d3ed441cc739c76d51e28a1c7/libs/hardware/XteinkDetect/include/XteinkDetect.h) | Authoritative live panel probe; the OEM NVS read is diagnostic, not controller selection | MIT |
 | Earlier Newt/Wayfinder research | Read-only R&D reference; no code copied | Its own terms; no relicensing implied |
 | [CrossInk source](https://github.com/uxjulia/CrossInk/blob/b25beb13761d5851f98e7eada09aa5e7d430df48/src/CrossPointSettings.h) `b25beb1` | Reader, stats and recovery research; besides the typography above, no code or assets imported | MIT |
+| [CrossInk v2.0.0](https://github.com/uxjulia/CrossInk/tree/2cdd6117568c8877c3180d5fac8d5b20e55d1ac7/src/activities/reader) `2cdd6117` | File format reference for read-only reading history import. Newt uses its own implementation and synthetic test data. | MIT |
 | Product photos (`docs/photo-*.jpg`) | The README's photos of Newt on an X3, taken by the project's owner; the books, covers and page text shown belong to their publishers | Not covered by the MIT license; all rights reserved |
 
 The FreeInk SDK keeps its OpenX4/CidVonHighwind display-waveform attribution.
