@@ -47,7 +47,8 @@ are always welcome.
   Pictures the book marks as decoration are left out.
 - **Home.** The book you are reading, plus Books, Stats and Settings.
 - **Reading statistics.** Days read and time of day, per book and overall.
-  If the card holds CrossInk's reading history, Newt imports it once.
+  If the card holds CrossInk or CrossPoint 2.1 reading history, Newt imports
+  it automatically once without modifying your existing files.
   Stats keeps titles and authors on the card even after you remove a book
   or clear the cache. Deleting the `Newt/Stats` folder clears those saved
   titles and authors. Your reading positions stay in `Newt/State`.
@@ -62,7 +63,9 @@ are always welcome.
 - **One small app.** Pocket Pause, under Settings, Apps: a short breathing,
   movement or water break.
 
-Reading never needs a network. Wi-Fi is used only for updates.
+Reading never needs a network. Wi-Fi is used only when you choose to check
+for updates or send books directly from your phone or computer (Books → Add
+books).
 
 ## Device support
 
