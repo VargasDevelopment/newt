@@ -132,13 +132,13 @@ fn complete_temp_beats_plain_backup_and_torn_or_unknown_versions_fall_through() 
     assert_eq!(store.source(b"d_4").copy.size, 69);
 }
 
-fn month(generation: u32, index: usize) -> Vec<u8> {
+fn month(generation: u32, index: usize, seconds: u32) -> Vec<u8> {
     let mut bytes = vec![0; 260];
     bytes[..4].copy_from_slice(b"\x02DR\0");
     put32(&mut bytes, 4, 9497);
     put32(&mut bytes, 8, generation);
-    put32(&mut bytes, 12 + 8 * index, 30);
-    put32(&mut bytes, 16 + 8 * index, 30);
+    put32(&mut bytes, 12 + 8 * index, seconds);
+    put32(&mut bytes, 16 + 8 * index, seconds);
     bytes.extend_from_slice(&fnv1a(&bytes).to_le_bytes());
     bytes
 }
@@ -149,12 +149,12 @@ fn daily_presence_unions_only_the_selected_month_and_valid_day_without_adding_ti
         let mut card = Card::default();
         card.file(b"/card/.crosspoint/global_stats_crossink-simulator.bin", &library(120));
         let dir = b"daily_reading_crossink-simulator";
-        let mut b = month(generation, 2);
+        let mut b = month(generation, 2, 60);
         if corrupt { b[260] ^= 1; }
         card.source(dir, b"2026-01.b.bin", &b);
-        card.source(dir, b"2026-01.a.bin", &month(u32::MAX, 1));
-        card.source(dir, b"2026-02.a.bin", &month(1, 6));
-        let mut legacy = vec![1, 30, 0, 0, 0, 15, 0, 0, 0];
+        card.source(dir, b"2026-01.a.bin", &month(u32::MAX, 1, 60));
+        card.source(dir, b"2026-02.a.bin", &month(1, 6, 60));
+        let mut legacy = vec![1, 60, 0, 0, 0, 15, 0, 0, 0];
         legacy.extend_from_slice(&fnv1a_seeded(&legacy, 2_166_136_261 ^ 9500).to_le_bytes());
         card.source(dir, b"09500.bin.bak", &legacy);
         card.source(dir, b"09501.bin", &legacy);
@@ -169,17 +169,20 @@ fn daily_presence_unions_only_the_selected_month_and_valid_day_without_adding_ti
 }
 
 #[test]
-fn a_marker_still_discovers_a_late_global_and_never_freezes_after_a_read_error() {
+fn a_late_global_read_error_keeps_frozen_books_available_and_retries_on_cold_boot() {
     let mut store = Medium::default();
     store.inject(IMPORT_NAMESPACE, &ci::encode_import(&ci::ImportRecord::default()));
     let mut card = Card::default();
     card.file(b"/card/.crosspoint/global_stats_crossink-simulator.bin", &library(90));
-    card.failed = Some(b"/card/.crosspoint".to_vec());
-    assert_eq!(run(&mut store, &mut card, &mut Factory::default()).result, ImportResult::Unavailable);
+    card.source(b"daily_reading_crossink-simulator", b"2026-01.a.bin", &month(1, 1, 60));
+    card.failed = Some(b"/card/.crosspoint/daily_reading_crossink-simulator/2026-01.a.bin".to_vec());
+    assert_eq!(run(&mut store, &mut card, &mut Factory::default()).result, ImportResult::Done);
     assert!(store.writes.is_empty());
+    let mut store = Medium { records: store.records, ..Medium::default() };
     card.failed = None;
     assert_eq!(run(&mut store, &mut card, &mut Factory::default()).result, ImportResult::Done);
     assert_eq!(history(&mut store).seconds, 90);
+    assert!(history(&mut store).read(9498));
     assert_eq!(store.writes, [CROSS_INK_NAMESPACE]);
 }
 
@@ -196,13 +199,13 @@ fn damaged_pairs_and_invalid_daily_counters_cannot_publish_a_partial_snapshot() 
     assert!(store.writes.is_empty());
 
     card.file(b"/card/.crosspoint/global_stats_crossink-simulator.bin", &library(60));
-    let mut invalid = month(5, 3);
-    put32(&mut invalid, 16 + 8 * 3, 31);
+    let mut invalid = month(5, 3, 60);
+    put32(&mut invalid, 16 + 8 * 3, 61);
     let sum = fnv1a(&invalid[..260]);
     put32(&mut invalid, 260, sum);
     let dir = b"daily_reading_crossink-simulator";
     card.source(dir, b"2026-01.a.bin", &invalid);
-    card.source(dir, b"2026-01.b.bin", &month(4, 1));
+    card.source(dir, b"2026-01.b.bin", &month(4, 1, 60));
     card.failed = Some(b"/card/.crosspoint/daily_reading_crossink-simulator/2026-01.b.bin".to_vec());
     assert_eq!(run(&mut store, &mut card, &mut Factory::default()).result, ImportResult::Unavailable);
     assert!(store.writes.is_empty());
@@ -227,5 +230,24 @@ fn every_supported_book_temp_round_trips_through_the_frozen_record() {
         let copy = store.source(b"a_1").copy;
         assert_eq!(get32(&copy.bytes, 3), 55);
         assert_eq!(copy.bytes[0], version.min(5));
+    }
+}
+
+#[test]
+fn daily_counters_must_individually_qualify_for_a_streak() {
+    for seconds in [59u8, 60] {
+        let mut card = Card::default();
+        card.file(b"/card/.crosspoint/global_stats_crossink-simulator.bin", &library(240));
+        let dir = b"daily_reading_crossink-simulator";
+        card.source(dir, b"2026-01.a.bin", &month(1, 1, u32::from(seconds)));
+        let mut day = vec![1, seconds, 0, 0, 0, seconds, 0, 0, 0];
+        day.extend_from_slice(&fnv1a_seeded(&day, 2_166_136_261 ^ 9499).to_le_bytes());
+        card.source(dir, b"09499.bin.tmp", &day);
+        let mut store = Medium::default();
+        assert_eq!(run(&mut store, &mut card, &mut Factory::default()).result, ImportResult::Done);
+        let h = history(&mut store);
+        assert!(h.read(9497));
+        assert_eq!((h.read(9498), h.read(9499)), (seconds == 60, seconds == 60));
+        assert_eq!(h.seconds, 240);
     }
 }

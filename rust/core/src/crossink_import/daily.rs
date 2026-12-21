@@ -5,9 +5,15 @@ use super::io::{read_entry, visit_files};
 use super::qualified::newer;
 use super::{Files, ImportResult};
 use crate::crossink_stats::decode_cross_ink_global;
+use crate::reading_stats::STREAK_SECONDS;
 use crate::stats_clock::{STATS_LAST_DAY, days_from_civil, days_in_month};
 use crate::wire::{fnv1a, get32, put32};
 use core::ffi::CStr;
+
+// Imported bitmap bits count directly toward Newt's streak.
+fn streak_day(seconds: u32) -> bool {
+    seconds >= u32::from(STREAK_SECONDS)
+}
 
 fn digits(bytes: &[u8]) -> Option<u32> {
     bytes.iter().try_fold(0, |n, b| b.is_ascii_digit().then(|| n * 10 + u32::from(b - b'0')))
@@ -25,7 +31,7 @@ fn month(bytes: &[u8; 264], first: u32, count: usize) -> Option<(u32, u32)> {
         if get32(bytes, 16 + i * 8) > seconds || (i >= count && seconds != 0) {
             return None;
         }
-        if seconds != 0 {
+        if streak_day(seconds) {
             days |= 1 << i;
         }
     }
@@ -48,7 +54,7 @@ pub(super) fn enrich<F: Files>(
         if let Some(day) = legacy_day(name) {
             let mut b = [0; 13];
             if read_entry(files, dir.to_bytes(), name, &mut b)? == 13 && b[0] == 1
-                && get32(&b, 1) != 0 && get32(&b, 5) <= get32(&b, 1)
+                && streak_day(get32(&b, 1)) && get32(&b, 5) <= get32(&b, 1)
                 && crate::wire::fnv1a_seeded(&b[..9], 2_166_136_261 ^ day) == get32(&b, 9)
             {
                 history.mark(day);

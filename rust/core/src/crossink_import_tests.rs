@@ -414,8 +414,7 @@ fn heterogeneous_walk_binds_card_relative_epubs_only_and_freezes_every_source() 
     assert_eq!(card.opens, card.closes);
     assert_eq!(card.directory_opens, card.directory_closes);
     let frozen = store.records.clone();
-    // Late global discovery still lists .crosspoint. No frozen book should reopen.
-    card.failed = Some(b"/card/.crosspoint/text_9".to_vec());
+    card.failed = Some(b"/card/.crosspoint".to_vec());
     assert_eq!(
         run(&mut store, &mut card, &mut factory).result,
         ImportResult::Done

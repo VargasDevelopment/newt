@@ -118,7 +118,7 @@ struct Run<'a, B, F, H> {
 }
 impl<B: StatsBackend, F: Files, H: HashFactory> Run<'_, B, F, H> {
     #[inline(never)]
-    fn import_global(&mut self, found: &mut bool) -> ImportResult {
+    fn import_global(&mut self, found: &mut bool, books_frozen: bool) -> ImportResult {
         let loaded = load::<{ ci::GLOBAL_RECORD_BYTES }>(
             self.store,
             CROSS_INK_NAMESPACE,
@@ -132,6 +132,9 @@ impl<B: StatsBackend, F: Files, H: HashFactory> Run<'_, B, F, H> {
         }
         let mut copy = ci::CrossInkGlobalCopy::default();
         match read_global(self.files, self.root, &mut copy, self.cancelled) {
+            // A late card read cannot revoke the marker for completed books.
+            // Leave the global absent so the next boot retries the whole snapshot.
+            Err(ImportResult::Unavailable) if books_frozen => return ImportResult::Done,
             Err(error) => return error,
             Ok(false) => return ImportResult::Done,
             Ok(true) => *found = true,
@@ -420,7 +423,7 @@ pub fn import_cross_ink<B: StatsBackend, F: Files, H: HashFactory>(
         return report;
     }
     let mut global = false;
-    run.report.result = run.import_global(&mut global);
+    run.report.result = run.import_global(&mut global, marker == StatsLoad::Loaded);
     if run.report.result != ImportResult::Done || marker == StatsLoad::Loaded {
         return report;
     }
