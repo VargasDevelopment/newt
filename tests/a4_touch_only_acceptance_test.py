@@ -121,7 +121,7 @@ def quick_start(firmware):
     steps = (
         ("Start", (200, 619)), ("Landscape left", (200, 534)), ("Back", BACK), ("Portrait", (200, 282)),
         ("Time zone", (200, 258)), ("zone Next", ZONE_NEXT), ("Australia Eastern", (200, 573)),
-        ("Wi-Fi Skip", (200, 344)), ("Books Next", (200, 406)), ("Go to Home", (200, 348)), ("inert", INERT),
+        ("Wi-Fi Skip", (200, 344)), ("Books Next", (200, 406)), ("Go to Home", (200, 526)), ("inert", INERT),
     )
     with host_common.native_fixture_root() as world:
         shots, serial = play(firmware, world, [tap(*point) for _, point in steps])

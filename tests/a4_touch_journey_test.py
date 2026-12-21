@@ -197,7 +197,7 @@ def a4_header_and_quick_start(firmware):
             panel_tap(200, 232),   # Time zone list: pick UTC (advances to Wi-Fi)
             panel_tap(200, 344),   # Wi-Fi: Skip
             panel_tap(200, 406),   # Books: Next
-            panel_tap(200, 348),   # Done: Go to Home
+            panel_tap(200, 526),   # Done: Go to Home
         )
         (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in taps))
         rust_preview.run(firmware, world, list(range(10, 10 + len(taps))))
@@ -226,6 +226,15 @@ def a4_header_and_quick_start(firmware):
                 f"Quick start {name} missing step counter below title band"
         # In pure touch modality, Reading's Portrait card has a 1px border (no 4px button focus border).
         assert native_ink(reading, 37, 226, 39, 338) == 0, "Quick start Reading showed button focus border in touch mode"
+        # Done renders every line of the A4 reading-controls guidance and frontlight hint cleanly above Go to Home.
+        for label, y0 in (
+            ("turn line 0", 270), ("turn line 1", 300),
+            ("menu line 0", 344), ("menu line 1", 374), ("menu line 2", 404),
+            ("frontlight hint", 448),
+        ):
+            assert native_ink(done, 36, y0, 516, y0 + 26) > 0, f"Quick start Done missing A4 {label}"
+        assert native_ink(done, 36, 498, 516, 554) > 0, "Quick start Done missing Go to Home button"
+        assert native_ink(done, 36, 556, 516, 736) == 0, "Quick start Done drew unexpected ink below Go to Home"
         receipt = (world / "receipt.txt").read_text()
         assert re.search(r"^STATUS screen=0 ", receipt, re.MULTILINE), receipt
 
