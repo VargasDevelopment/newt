@@ -231,8 +231,10 @@ pub fn render_reader_overlay(
 /// `MenuInfo::first`). Off the card goes Back, and so does the whole failure
 /// page shown in place of an unavailable panel.
 ///
-/// The Back strips sit flush with the card. The runtime resolves painted
-/// rectangles exactly so the card's margins remain inert.
+/// The Back strips sit flush with the card. Rows tile the card's row area
+/// across its full width and pitch (with the last row reaching the card's
+/// bottom unless a Chapters pager sits below it) so taps inside the row area
+/// never miss or fall through to Back, while the card's header stays inert.
 pub fn reader_hit_targets<const N: usize>(
     ui: &ReaderUiState,
     ready: bool,
@@ -253,20 +255,34 @@ pub fn reader_hit_targets<const N: usize>(
     let mut push = |rect, action, index| {
         let _ = targets.push(HitTarget::new(rect, action, index));
     };
-    let mut row = |slot: i32, id: u8| push(card.row(slot).rect_in(screen), Action::Activate, Some(id));
+    let mut row = |slot: i32, id: u8, last: bool| {
+        push(card.row_band(slot, last, screen), Action::Activate, Some(id));
+    };
     match ui.panel {
-        ReaderPanel::Menu => menu_rows(ui, ready).for_each(|(slot, id)| row(slot, id)),
+        ReaderPanel::Menu => {
+            let mut rows = menu_rows(ui, ready).peekable();
+            while let Some((slot, id)) = rows.next() {
+                row(slot, id, rows.peek().is_none());
+            }
+        }
         ReaderPanel::Chapters => {
             if let Some(chapters) = chapters.filter(|view| chapters_listed(ready, view.info())) {
-                chapter_slots(chapters).for_each(|slot| row(slot, slot as u8));
-                if let Some((band, previous, next)) = chapters_pager(ui, card, chapters.info()) {
+                let pager = chapters_pager(ui, card, chapters.info());
+                let mut slots = chapter_slots(chapters).peekable();
+                while let Some(slot) = slots.next() {
+                    row(slot, slot as u8, pager.is_none() && slots.peek().is_none());
+                }
+                if let Some((band, previous, next)) = pager {
                     for (side, action) in newt_system_ui::pager_sides(band, previous, next) {
                         push(rect_in(screen, side.x, side.y, side.x + side.width, side.y + side.height), action, None);
                     }
                 }
             }
         }
-        ReaderPanel::Settings => (0..SettingsRow::ALL.len()).for_each(|i| row(i as i32, i as u8)),
+        ReaderPanel::Settings => {
+            let last = SettingsRow::ALL.len() - 1;
+            (0..SettingsRow::ALL.len()).for_each(|i| row(i as i32, i as u8, i == last));
+        }
         ReaderPanel::Statistics if newt_core::frame::INPUT_CAPS.touch_first() => {
             let mut button = |r: newt_system_ui::Card, action, index| {
                 push(rect_in(screen, r.x, r.y, r.x + r.width, r.y + r.height), action, index);

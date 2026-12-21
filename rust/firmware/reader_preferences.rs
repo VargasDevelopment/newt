@@ -66,6 +66,12 @@ pub struct ReaderPreferences {
     font_state: FontState,
     #[cfg(feature = "a4")]
     pub(crate) view_restored: bool,
+    /// First Breath's once-only guard: this boot found newt_prefs empty (the
+    /// device never kept a Newt preference) and confirmed its first record, the
+    /// default orientation, before any welcome shows. A refused save leaves it
+    /// false, since nothing would then keep the next boot from greeting again.
+    #[cfg(feature = "a4")]
+    pub(crate) first_install: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -153,6 +159,9 @@ impl ReaderPreferences {
         self.settings.orientation = orientation;
         let saved = self.save_explicit_orientation(native, orientation);
         self.orientation_pending = false;
+        // Only a boot that found newt_prefs empty chooses its orientation.
+        #[cfg(feature = "a4")]
+        { self.first_install = saved; }
         Some(saved)
     }
 

@@ -8,8 +8,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from device_profiles import A4, X3
 from a4_image import (elf_memory_usage_from_sections, parse_size_sections,
-                      require_descriptor, require_partitions, require_s3_header,
-                      require_s3_link_boundaries, require_wake_trace_boundary, require_wire_free)
+                      require_descriptor, require_early_power_latch, require_partitions,
+                      require_s3_header, require_s3_link_boundaries,
+                      require_wake_trace_boundary, require_wire_free)
 
 
 class A4ImageTest(unittest.TestCase):
@@ -71,6 +72,74 @@ class A4ImageTest(unittest.TestCase):
                 require_wake_trace_boundary(plain + line + '\n', wake_trace=False)
         with self.assertRaisesRegex(ValueError, 'no wake-trace symbols'):
             require_wake_trace_boundary(plain, wake_trace=True)
+
+    def test_early_power_latch_occupies_init_slot_one_after_console_gate(self):
+        good_syms = (
+            '3c3d67dc A _esp_system_init_fn_array_start\n'
+            '3c3d67dc d esp_system_init_fn_newt_console_gate\n'
+            '3c3d67e4 d esp_system_init_fn_newt_a4_power_latch\n'
+            '42013e6c t __esp_system_init_fn_newt_a4_power_latch()\n'
+        )
+        good_rec = struct.pack('<IHH', 0x42013e6c, 1, 0)
+        good_disasm = (
+            '42013e6c <__esp_system_init_fn_newt_a4_power_latch()>:\n'
+            '42013e74: call8 4201fa70 <gpio_set_level>\n'
+            '42013e7b: call8 4201fb40 <gpio_set_direction>\n'
+            '42013e80: call8 4202013c <gpio_hold_dis>\n'
+            '42013e85: call8 420200ac <gpio_hold_en>\n'
+            '42013e8a: retw.n\n'
+        )
+        require_early_power_latch(good_syms, good_rec, good_disasm)
+        longcall_disasm = (
+            '42013e6c <__esp_system_init_fn_newt_a4_power_latch()>:\n'
+            '42013e70: l32r a8, 42000a64 <_stext+0xa44> (4201fa70 <gpio_set_level>)\n'
+            '42013e73: callx8 a8\n'
+            '42013e76: l32r a8, 42000a68 <_stext+0xa48> (4201fb40 <gpio_set_direction>)\n'
+            '42013e79: callx8 a8\n'
+            '42013e7c: l32r a8, 42000a6c <_stext+0xa4c> (4202013c <gpio_hold_dis>)\n'
+            '42013e7f: callx8 a8\n'
+            '42013e82: l32r a8, 42000a70 <_stext+0xa50> (420200ac <gpio_hold_en>)\n'
+            '42013e85: callx8 a8\n'
+            '42013e88: retw.n\n'
+        )
+        require_early_power_latch(good_syms, good_rec, longcall_disasm)
+        with self.assertRaisesRegex(ValueError, 'missing early power-latch'):
+            require_early_power_latch(
+                '3c3d67dc A _esp_system_init_fn_array_start\n'
+                '3c3d67dc d esp_system_init_fn_newt_console_gate\n',
+                b'',
+                '',
+            )
+        with self.assertRaisesRegex(ValueError, 'not init slot 1'):
+            require_early_power_latch(good_syms.replace('3c3d67e4', '3c3d67ec'), good_rec, good_disasm)
+        with self.assertRaisesRegex(ValueError, 'no longer init slot 0'):
+            require_early_power_latch(
+                '3c3d67dc A _esp_system_init_fn_array_start\n'
+                '3c3d67dc d esp_system_init_fn_newt_a4_power_latch\n'
+                '3c3d67e4 d esp_system_init_fn_newt_console_gate\n'
+                '42013e6c t __esp_system_init_fn_newt_a4_power_latch()\n',
+                good_rec,
+                good_disasm,
+            )
+        for label, bad_rec in (
+            ('wrong-core-mask', struct.pack('<IHH', 0x42013e6c, 2, 0)),
+            ('wrong-stage', struct.pack('<IHH', 0x42013e6c, 1, 1)),
+            ('wrong-fn-ptr', struct.pack('<IHH', 0x42013e54, 1, 0)),
+        ):
+            with self.subTest(case=label), self.assertRaisesRegex(ValueError, 'early power-latch record'):
+                require_early_power_latch(good_syms, bad_rec, good_disasm)
+        for label, bad_disasm in (
+            ('empty-hook', '42013e6c: retw.n\n'),
+            ('missing-hold-en', good_disasm.replace('42013e85: call8 420200ac <gpio_hold_en>\n', '')),
+            ('early-hold-dis',
+             '42013e74: call8 4201fa70 <gpio_set_level>\n'
+             '42013e7b: call8 4202013c <gpio_hold_dis>\n'
+             '42013e80: call8 4201fb40 <gpio_set_direction>\n'
+             '42013e85: call8 420200ac <gpio_hold_en>\n'
+             '42013e8a: retw.n\n'),
+        ):
+            with self.subTest(case=label), self.assertRaisesRegex(ValueError, 'early power-latch calls'):
+                require_early_power_latch(good_syms, good_rec, bad_disasm)
 
     def test_wrong_chip_fails_the_header_gate(self):
         image = bytearray(24)

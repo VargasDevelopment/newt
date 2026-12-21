@@ -29,7 +29,7 @@ using namespace salamander::a4_i2c;
 using namespace salamander::a4;
 extern bool light_on;
 extern bool touch_released;
-extern bool latch_high, latch_output, latch_held;
+extern bool latch_high, latch_output, latch_held, latch_released;
 extern std::string sleep_steps;
 #ifndef NEWT_PREVIEW_A4
 // task_fakes.cpp's touch loader.
@@ -114,6 +114,9 @@ void save_preview_clock() {
     assert(std::fclose(file) == 0);
 }
 
+extern "C" uint32_t nb_millis(void);
+
+// Each line ends with the fake clock's milliseconds, so tests can time a ramp.
 template <typename... Args>
 void trace_light(const char* format, Args... args) {
     FILE* file = std::fopen(preview_path("frontlight.log"), "a");
@@ -316,7 +319,7 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t* byt
         if (next_result == ESP_OK || landed) {
             light_registers[bytes[0]] = bytes[1];
 #ifdef NEWT_PREVIEW_A4
-            trace_light("reg %02x %02x\n", bytes[0], bytes[1]);
+            trace_light("reg %02x %02x %u\n", bytes[0], bytes[1], nb_millis());
 #endif
         }
     }
@@ -363,7 +366,7 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
 #ifdef NEWT_PREVIEW_A4
 // Virtual A4's LM3630A. Fixture a4.frontlight=absent NACKs its probe,
 // =fault times it out and =flaky refuses its first write. frontlight.log records every enable-pin change and
-// accepted register write, in order.
+// accepted register write, in order, each with the fake clock's milliseconds.
 extern "C" void preview_a4_select() {
     clients = true;
     add_failure_at = devices.size();
@@ -378,7 +381,7 @@ extern "C" void preview_a4_select() {
     begin_board_bus();
 }
 
-extern "C" void preview_a4_light_pin(int high) { trace_light("hwen %d\n", high); }
+extern "C" void preview_a4_light_pin(int high) { trace_light("hwen %d %u\n", high, nb_millis()); }
 
 extern "C" void preview_a4_paint() { discard_boot_clock(); }
 extern "C" void preview_a4_sleep() { prepare_peripherals_for_sleep(); }
@@ -529,7 +532,7 @@ void clients_test() {
     assert(read_clock(clock) == ESP_OK && "a client failed against the touch upload");
     assert(!loader_live && firmware_writes == Upload + 4 && "a client passed the touch upload barrier");
     assert(touch_released);
-    np_a4_panel_publish(7, 0, 0, 0);
+    np_a4_panel_publish(7, 0, 0, 0, 0, 0, 0, 0);
 
     assert(clock_registers[ClockClkoutReg] == 0x80);
     assert(begin_clock() == ESP_OK && clock_registers[ClockClkoutReg] == 0x00 && "CLKOUT stayed enabled");
@@ -591,6 +594,19 @@ void clients_test() {
     fake_mac_uid = 0xBB0409;
     assert(probe_frontlight(present) == ESP_OK && present && !light_on);
     assert(frontlight_capability() == FrontlightCapability::DualBankWarmth);
+    // First Breath waits out another peripheral's lease, never its own.
+    lease(Peripheral::Touch);
+    assert(!nb_frontlight_bus_free() && "a leased bus looked free");
+    lease(Peripheral::Frontlight);
+    assert(nb_frontlight_bus_free());
+    end_lease();
+    assert(nb_frontlight_bus_free());
+    // Raw bank codes under the floor are refused before the pin or the bus.
+    for (const auto [warm, cool] : {std::pair<uint8_t, uint8_t>{1, 0}, {0, 3}, {3, 200}}) {
+        const auto before_codes = transfers;
+        assert(nb_frontlight_banks(warm, cool) == NB_IO && transfers == before_codes && !light_on
+               && "a bank code under the floor was written");
+    }
     assert(set_frontlight(true, 101, 0) == ESP_ERR_INVALID_ARG && !light_on && "brightness outside bounds");
     assert(set_frontlight(true, 50, 101) == ESP_ERR_INVALID_ARG && !light_on && "warmth outside bounds");
     next_result = ESP_ERR_TIMEOUT;
@@ -748,7 +764,7 @@ void clients_test() {
 
     touch_frame[0] = 1;
     np_a4_panel_poll(916);
-    np_a4_panel_publish(8, 1, 0, 0);
+    np_a4_panel_publish(8, 1, 0, 0, 0, 0, 0, 0);
     np_a4_panel_poll(1620);
     touch_frame[0] = 0;
     np_a4_panel_poll(1628);
@@ -776,7 +792,7 @@ void clients_test() {
     empty();
     touch_frame[0] = 0;
     np_a4_panel_poll(2528);
-    np_a4_panel_publish(9, 1, 0, 0);
+    np_a4_panel_publish(9, 1, 0, 0, 0, 0, 0, 0);
     touch_frame[0] = 1;
     np_a4_panel_poll(2536);
     touch_frame[0] = 0;
@@ -784,13 +800,13 @@ void clients_test() {
     expect(A4PanelKind::HomeTap, 9);
 
     touch_frame = {1, 0, 0, 0, 0, 0, 1};
-    during_operation = [] { np_a4_panel_publish(10, 1, 0, 0); };
+    during_operation = [] { np_a4_panel_publish(10, 1, 0, 0, 0, 0, 0, 0); };
     np_a4_panel_poll(2552);
     touch_frame[0] = 0;
     np_a4_panel_poll(2560);
     empty();
 
-    np_a4_panel_publish(11, 1, 0, 0);
+    np_a4_panel_publish(11, 1, 0, 0, 0, 0, 0, 0);
     touch_frame = {1, 0, 0, 0, 0xad, 0x02, 0x9e, 0x03};
     np_a4_panel_poll(2568);
     empty();
@@ -878,23 +894,108 @@ void clients_test() {
              std::tuple{11u, 12u, 1u, false, A4PanelKind::Up},
              std::tuple{12u, 13u, 1u, true, A4PanelKind::Cancel},
              std::tuple{14u, 15u, 2u, false, A4PanelKind::Cancel}}) {
-        np_a4_panel_publish(g0, 1, 0, 0);
+        np_a4_panel_publish(g0, 1, 0, 0, 0, 0, 0, 0);
         touch_frame = {1, 0, 0, 0, 0, 0, 1}; np_a4_panel_poll(now += 8); expect(A4PanelKind::Down, g0);
-        np_a4_panel_publish(g1, o1, g0, 1); if (twice) np_a4_panel_publish(g1 + 1, o1, g1, 1);
+        np_a4_panel_publish(g1, o1, g0, 1, 0, 0, 0, 0); if (twice) np_a4_panel_publish(g1 + 1, o1, g1, 1, 0, 0, 0, 0);
         touch_frame[0] = 0; np_a4_panel_poll(now += 8); expect(want, g0); empty();
     }
-    np_a4_panel_publish(16, 1, 0, 0); touch_frame = {1, 0, 0, 0, 0x20, 0, 0xa0, 3}; np_a4_panel_poll(now += 8);
-    np_a4_panel_publish(17, 1, 16, 1); touch_frame[0] = 0; np_a4_panel_poll(now += 8); empty();
-    touch_frame = {1, 0, 0, 0, 0, 0, 1}; during_operation = [] { np_a4_panel_publish(18, 1, 17, 1); };
+    np_a4_panel_publish(16, 1, 0, 0, 0, 0, 0, 0); touch_frame = {1, 0, 0, 0, 0x20, 0, 0xa0, 3}; np_a4_panel_poll(now += 8);
+    np_a4_panel_publish(17, 1, 16, 1, 0, 0, 0, 0); touch_frame[0] = 0; np_a4_panel_poll(now += 8); empty();
+    touch_frame = {1, 0, 0, 0, 0, 0, 1}; during_operation = [] { np_a4_panel_publish(18, 1, 17, 1, 0, 0, 0, 0); };
     np_a4_panel_poll(now += 8); expect(A4PanelKind::Down, 17);
     touch_frame[0] = 0; np_a4_panel_poll(now += 8); expect(A4PanelKind::Up, 17); empty();
+
+    // Armed frame capture: switches epoch and orientation at exact from_ms,
+    // survives completed() publishing the same generation, and cancels old
+    // contacts crossing from_ms (unless partially preserved).
+    const auto expect_orient = [](A4PanelKind kind, uint32_t gen, uint8_t orient) {
+        A4PanelEvent event{};
+        assert(np_a4_panel_receive(&event) && "expected an armed panel event");
+        assert(event.kind == kind && event.generation == gen && event.orientation == orient && "wrong armed panel event");
+    };
+    const uint32_t from = now + 24;
+    np_a4_panel_publish(20, 0, 0, 0, 21, from, 2, 1);
+    // Before from_ms (now == from - 1): captures old epoch/orientation.
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
+    np_a4_panel_poll(from - 1);
+    expect_orient(A4PanelKind::Down, 20, 0);
+    // Old-epoch contact crossing from_ms cancels cleanly and requires clean lift.
+    np_a4_panel_poll(from + 8);
+    expect_orient(A4PanelKind::Cancel, 20, 0);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(from + 16);
+    empty();
+
+    // Contact down at exact from_ms captures armed generation and armed orientation.
+    now = from + 32;
+    const uint32_t from2 = now + 16;
+    np_a4_panel_publish(22, 0, 0, 0, 23, from2, 2, 1);
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
+    np_a4_panel_poll(from2);
+    expect_orient(A4PanelKind::Down, 23, 2);
+    // Armed contact survives completed() publishing the same generation & orientation.
+    np_a4_panel_publish(23, 2, 0, 0, 0, 0, 0, 0);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(from2 + 8);
+    expect_orient(A4PanelKind::Up, 23, 2);
+    empty();
+
+    // Armed contact overlapping completed() mid-poll also continues cleanly.
+    const uint32_t from3 = from2 + 24;
+    np_a4_panel_publish(24, 0, 0, 0, 25, from3, 1, 1);
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
+    during_operation = [] { np_a4_panel_publish(25, 1, 0, 0, 0, 0, 0, 0); };
+    np_a4_panel_poll(from3);
+    expect_orient(A4PanelKind::Down, 25, 1);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(from3 + 8);
+    expect_orient(A4PanelKind::Up, 25, 1);
+    empty();
+
+    // Partial-layout armed contact: pre-from_ms contact survives crossing from_ms and completed().
+    const uint32_t from4 = from3 + 24;
+    np_a4_panel_publish(26, 0, 26, 1, 27, from4, 0, 1);
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
+    np_a4_panel_poll(from4 - 8);
+    expect_orient(A4PanelKind::Down, 26, 0);
+    np_a4_panel_poll(from4);
+    empty();
+    np_a4_panel_publish(27, 0, 26, 1, 0, 0, 0, 0);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(from4 + 8);
+    expect_orient(A4PanelKind::Up, 26, 0);
+    empty();
+
+    // Wraparound across UINT32_MAX: now < from_ms before wrap, now >= from_ms at wrap target.
+    const uint32_t wrap_from = 0x00000010u;
+    np_a4_panel_publish(28, 0, 0, 0, 29, wrap_from, 2, 1);
+    touch_frame = {1, 0, 0, 0, 0, 0, 1};
+    np_a4_panel_poll(0xFFFFFFF8u);
+    expect_orient(A4PanelKind::Down, 28, 0);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(0x00000000u);
+    expect_orient(A4PanelKind::Up, 28, 0);
+    // One tick before wrap_from is still pre-armed; crossing wrap_from cancels old contact.
+    touch_frame[0] = 1;
+    np_a4_panel_poll(0x0000000Fu);
+    expect_orient(A4PanelKind::Down, 28, 0);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(0x00000017u);
+    expect_orient(A4PanelKind::Cancel, 28, 0);
+    touch_frame[0] = 1;
+    np_a4_panel_poll(0x00000020u);
+    expect_orient(A4PanelKind::Down, 29, 2);
+    touch_frame[0] = 0;
+    np_a4_panel_poll(0x00000028u);
+    expect_orient(A4PanelKind::Up, 29, 2);
+    empty();
 }
 
 }  // namespace
 
 int main() {
     assert_power_latch();
-    assert(latch_high && latch_output && "cold boot missed the battery latch");
+    assert(latch_high && latch_output && latch_held && "cold boot missed or left unheld the battery latch");
     const uint8_t brightness[] = {0x03, 0x88};
     uint8_t clock[7]{};
     assert(read_register(Peripheral::Clock, ClockReg, clock, sizeof(clock)) == ESP_ERR_INVALID_STATE);
@@ -1007,14 +1108,15 @@ int main() {
     std::puts("PASS A4 Reading loan, RTC, B/W and gray paint, buttons and restart");
     clients_test();
     assert(light_on);
+    sleep_steps.clear();
     prepare_peripherals_for_sleep();
     assert(!light_on && "sleep left the light on");
     assert(touch_asleep && "sleep left touch awake");
     assert(sleep_steps == "hold 3; hold 12; route; hold 4; " && "sleep routed the wake pad out of order");
     assert(latch_held && latch_high && latch_output);
-    latch_output = latch_high = false;
+    latch_output = latch_high = latch_released = false;
     assert_power_latch();
-    assert(!latch_held && latch_high && latch_output && "wake failed to take over the battery latch");
+    assert(latch_released && latch_held && latch_high && latch_output && "wake failed to take over and hold the battery latch");
     assert(opened == 0 && registered == 0 && "sleep kept I2C devices open");
     uint8_t after_sleep[9]{};
     assert(read_register(Peripheral::Clock, ClockControl1Reg, after_sleep, sizeof(after_sleep)) == ESP_ERR_INVALID_STATE

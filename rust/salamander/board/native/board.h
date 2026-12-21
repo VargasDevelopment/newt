@@ -84,9 +84,13 @@ int32_t nb_try_sleep(void);
 void nb_restart(void);
 /* A4 only (a4_frontlight.cpp), boot task only. Capability is fixed by the
  * select_x3 probe: 0 none, 1 brightness only, 2 warm/cool banks. Apply takes
- * percentages; disabled or zero brightness powers the light down. */
+ * percentages; disabled or zero brightness powers the light down. Banks
+ * takes raw codes, each 0 or 4..=255; (0, 0) powers the light down. Bus
+ * free is 0 while another peripheral's lease would make a light call wait. */
 uint8_t nb_frontlight_capability(void);
 int32_t nb_frontlight_apply(uint32_t enabled, uint8_t brightness, uint8_t warmth);
+int32_t nb_frontlight_banks(uint8_t warm, uint8_t cool);
+uint8_t nb_frontlight_bus_free(void);
 #ifdef __cplusplus
 }
 #endif

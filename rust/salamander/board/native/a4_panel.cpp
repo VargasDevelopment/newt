@@ -15,12 +15,47 @@ using salamander::a4::TouchPoint;
 using Kind = A4PanelKind;
 using Event = A4PanelEvent;
 namespace wake_trace = salamander::a4::wake_trace;
+struct PublishedFrame {
+    uint32_t generation;
+    uint32_t preserved_generation;
+    uint32_t armed_generation;
+    uint32_t armed_from_ms;
+    uint8_t orientation;
+    uint8_t has_preserved;
+    uint8_t armed_orientation;
+    uint8_t has_armed;
+};
+
 struct Frame {
     uint32_t generation;
     uint32_t preserved_generation;
     uint8_t orientation;
     uint8_t has_preserved;
 };
+
+bool reached(uint32_t now, uint32_t from_ms) {
+    return (now - from_ms) < 0x80000000u;
+}
+
+Frame resolve_epoch(const PublishedFrame& published, uint32_t now) {
+    if (published.has_armed && reached(now, published.armed_from_ms)) {
+        const uint8_t keep = published.has_preserved &&
+                             published.preserved_generation == published.generation &&
+                             published.armed_orientation == published.orientation;
+        return {
+            published.armed_generation,
+            keep ? published.preserved_generation : 0u,
+            published.armed_orientation,
+            keep,
+        };
+    }
+    return {
+        published.generation,
+        published.preserved_generation,
+        published.orientation,
+        published.has_preserved,
+    };
+}
 
 bool same_epoch(Frame a, Frame b) {
     return a.generation == b.generation && a.orientation == b.orientation;
@@ -45,7 +80,7 @@ StaticQueue_t queue_storage;
 alignas(Event) uint8_t events[Capacity * sizeof(Event)];
 QueueHandle_t queue;
 portMUX_TYPE frame_lock = portMUX_INITIALIZER_UNLOCKED;
-Frame frame;
+PublishedFrame frame;
 
 Frame captured{};
 Contact previous = Contact::Invalid;
@@ -57,11 +92,11 @@ bool held;
 bool missed_read;
 bool polled;
 
-Frame capture() {
+Frame capture(uint32_t now) {
     portENTER_CRITICAL(&frame_lock);
     const auto result = frame;
     portEXIT_CRITICAL(&frame_lock);
-    return result;
+    return resolve_epoch(result, now);
 }
 
 void send(Kind kind, uint32_t now, TouchPoint point = {}) {
@@ -112,9 +147,12 @@ extern "C" esp_err_t np_a4_panel_begin() {
 extern "C" uint8_t np_a4_panel_ready() { return queue != nullptr; }
 
 extern "C" void np_a4_panel_publish(uint32_t generation, uint8_t orientation,
-                                    uint32_t preserved_generation, uint8_t has_preserved) {
+                                    uint32_t preserved_generation, uint8_t has_preserved,
+                                    uint32_t armed_generation, uint32_t armed_from_ms,
+                                    uint8_t armed_orientation, uint8_t has_armed) {
     portENTER_CRITICAL(&frame_lock);
-    frame = {generation, preserved_generation, orientation, has_preserved};
+    frame = {generation, preserved_generation, armed_generation, armed_from_ms,
+             orientation, has_preserved, armed_orientation, has_armed};
     portEXIT_CRITICAL(&frame_lock);
     wake_trace::mark(wake_trace::Event::TargetPublish, uint16_t(generation));
 }
@@ -133,10 +171,10 @@ extern "C" void np_a4_panel_poll(uint32_t now) {
     polled = true;
     last_poll = now;
 
-    const auto before = capture();
+    const auto before = capture(now);
     TouchPoint point{};
     const auto current = salamander::a4::poll_touch(point);
-    const auto after = capture();
+    const auto after = capture(now);
     const bool contact_active = previous == Contact::Panel || previous == Contact::HomeKey;
     const bool stable = previous == Contact::Panel
         ? panel_continues(captured, before) && panel_continues(captured, after)

@@ -26,7 +26,16 @@ unsafe extern "C" {
     fn np_a4_panel_poll(now: u32);
     fn np_a4_panel_pending() -> u8;
     fn np_a4_panel_receive(event: &mut Event) -> u8;
-    fn np_a4_panel_publish(generation: u32, orientation: u8, preserved_generation: u32, has_preserved: u8);
+    fn np_a4_panel_publish(
+        generation: u32,
+        orientation: u8,
+        preserved_generation: u32,
+        has_preserved: u8,
+        armed_generation: u32,
+        armed_from_ms: u32,
+        armed_orientation: u8,
+        has_armed: u8,
+    );
 }
 
 /// # Safety
@@ -49,8 +58,23 @@ pub(super) fn publish(frame: TouchFrame) {
         Some(generation) => (generation, 1),
         None => (0, 0),
     };
+    let (armed_generation, armed_from_ms, armed_orientation, has_armed) = match frame.armed {
+        Some(armed) => (armed.generation, armed.from_ms, armed.orientation as u8, 1),
+        None => (0, 0, 0, 0),
+    };
     // SAFETY: publication copies scalar values under the native frame lock.
-    unsafe { np_a4_panel_publish(frame.generation, frame.orientation as u8, preserved, has_preserved) };
+    unsafe {
+        np_a4_panel_publish(
+            frame.generation,
+            frame.orientation as u8,
+            preserved,
+            has_preserved,
+            armed_generation,
+            armed_from_ms,
+            armed_orientation,
+            has_armed,
+        )
+    };
 }
 
 pub(super) fn ready() -> bool {

@@ -55,6 +55,7 @@ fn cross_ink_on(day: u16, seconds: u32) -> CrossInkHistory {
         longest_streak: 1,
         newest_day: u32::from(day),
         days,
+        ..CrossInkHistory::default()
     }
 }
 
@@ -237,6 +238,37 @@ fn all_time_requires_real_coverage_for_undated_post_newest_and_partial_first_mon
     let p7 = query_history_summary(&partial, clock_apr11, |_, _| ArchiveStatus::Absent, None, ArchiveStatus::Absent);
     assert!(p7.today_verified && p7.week_verified && p7.streaks_verified);
 
+    // Imported time under a minute marks no day, but none falls after the
+    // import's newest day: a newest day in the week withholds its total.
+    let sub_minute = |day: u16| CrossInkHistory {
+        seconds: 30, newest_day: u32::from(day), origin: ImportOrigin::CrossPoint, ..CrossInkHistory::default()
+    };
+    for (newest, week) in [((2026, 4, 9), false), ((2026, 4, 4), true)] {
+        let cross = sub_minute(CivilDate::from_ymd(newest.0, newest.1, newest.2).unwrap().day());
+        let s = query_history_summary(&partial, clock_apr11, |_, _| ArchiveStatus::Absent, Some(&cross), ArchiveStatus::Loaded);
+        assert_eq!((s.today_verified, s.week_verified), (true, week), "imported time ending {newest:?}");
+    }
+
+    // CrossPoint keeps no lifetime streak: once its window starts after Stats
+    // begin, an older streak may have left it, so no streak is certified.
+    let feb10 = CivilDate::from_ymd(2028, 2, 10).unwrap().day();
+    let mut feb = empty_stats_month(24337);
+    feb.day_seconds[9] = 600;
+    feb.bucket_seconds = [600, 0, 0, 0];
+    let late = build_ledger(24337, 24337, feb, 600);
+    for (newest, origin, streaks) in [
+        (feb10, ImportOrigin::CrossPoint, false),
+        (feb10, ImportOrigin::Both, false),
+        (feb10, ImportOrigin::CrossInk, true),
+        (FIRST_DAY + 729, ImportOrigin::CrossPoint, true),
+        (FIRST_DAY + 730, ImportOrigin::CrossPoint, false),
+    ] {
+        let mut cross = CrossInkHistory { seconds: 120, sessions: 2, newest_day: u32::from(newest), origin, ..CrossInkHistory::default() };
+        cross.days[0] = 1;
+        let s = query_history_summary(&late, stats_clock_for_day(feb10, 14), |_, _| ArchiveStatus::Absent, Some(&cross), ArchiveStatus::Loaded);
+        assert_eq!(s.streaks_verified, streaks, "{origin:?} import ending {newest}");
+    }
+
     // Unexplained 59-second lifetime residual (total=659 vs buckets=600) blocks streaks_verified!
     let residual = build_ledger(24315, 24315, apr, 659);
     let r = query_history_summary(&residual, clock_apr11, |_, _| ArchiveStatus::Absent, None, ArchiveStatus::Absent);
@@ -320,7 +352,7 @@ fn single_pass_summary_and_periods_preserve_authoritative_total_and_raw_residual
             period_opens.push(m);
             if m == 24312 { *out = jan; ArchiveStatus::Loaded } else { ArchiveStatus::Absent }
         },
-        &[0; 4], None, ArchiveStatus::Absent, ledger.total_seconds(),
+        &[0; 4], 0, None, ArchiveStatus::Absent, ledger.total_seconds(),
     );
     assert_eq!(period_opens, [24312, 24313, 24314]);
     assert_eq!((periods.authoritative_total, periods.attributed_total), (2400, 1500));
@@ -331,7 +363,7 @@ fn single_pass_summary_and_periods_preserve_authoritative_total_and_raw_residual
     let sub_min = query_history_periods(
         &tiny_gap, clock,
         |m, out| if m == 24312 { *out = jan; ArchiveStatus::Loaded } else { ArchiveStatus::Absent },
-        &[0; 4], None, ArchiveStatus::Absent, tiny_gap.total_seconds(),
+        &[0; 4], 0, None, ArchiveStatus::Absent, tiny_gap.total_seconds(),
     );
     assert!(!sub_min.exact_unknown_supported);
 
@@ -339,7 +371,7 @@ fn single_pass_summary_and_periods_preserve_authoritative_total_and_raw_residual
     let overflow = query_history_periods(
         &ledger, clock,
         |m, out| if m == 24312 { *out = jan; ArchiveStatus::Loaded } else { ArchiveStatus::Absent },
-        &[0; 4], None, ArchiveStatus::Absent, 1200,
+        &[0; 4], 0, None, ArchiveStatus::Absent, 1200,
     );
     assert!(overflow.bucket_exceeds_total && !overflow.exact_unknown_supported);
 
@@ -350,10 +382,18 @@ fn single_pass_summary_and_periods_preserve_authoritative_total_and_raw_residual
     let bad_nat = build_ledger(24315, 24315, over_native, 600);
     let ci_unbucketed = cross_ink_on(CivilDate::from_ymd(2026, 4, 11).unwrap().day(), 600);
     let masked = query_history_periods(
-        &bad_nat, clock, |_, _| ArchiveStatus::Absent, &[0; 4],
+        &bad_nat, clock, |_, _| ArchiveStatus::Absent, &[0; 4], 600,
         Some(&ci_unbucketed), ArchiveStatus::Loaded, 1200,
     );
     assert!(masked.bucket_exceeds_total && !masked.exact_unknown_supported && masked.graph.unknown_seconds == 0);
+    // Merged CrossPoint time must NOT conceal CrossInk buckets past CrossInk's own lifetime (900 > 600).
+    let clean_nat = build_ledger(MONTH_NONE, MONTH_NONE, StatsMonth::default(), 0);
+    let merged = CrossInkHistory { origin: ImportOrigin::Both, ..cross_ink_on(CivilDate::from_ymd(2026, 4, 11).unwrap().day(), 1200) };
+    let over_ink = query_history_periods(
+        &clean_nat, clock, |_, _| ArchiveStatus::Absent, &[900, 0, 0, 0], 600,
+        Some(&merged), ArchiveStatus::Loaded, 1200,
+    );
+    assert!(over_ink.bucket_exceeds_total && over_ink.graph.unknown_seconds == 0);
     // Days also rejects months whose daily/bucket total exceeds ledger lifetime seconds (900 > 600).
     let (bad_days, _, _) = query_history_days(&bad_nat, &DaysQuery {
         clock, cross_ink: &CrossInkHistory::default(), weekdays: &[0; 7],
@@ -366,7 +406,7 @@ fn single_pass_summary_and_periods_preserve_authoritative_total_and_raw_residual
     // Trustworthy Unknown-only (900s undated native, no dated months) sets unknown_seconds = 900 & exact_unknown_supported.
     let undated = build_ledger(MONTH_NONE, MONTH_NONE, StatsMonth::default(), 900);
     let unk_only = query_history_periods(
-        &undated, clock, |_, _| ArchiveStatus::Absent, &[0; 4], None, ArchiveStatus::Absent, 900,
+        &undated, clock, |_, _| ArchiveStatus::Absent, &[0; 4], 0, None, ArchiveStatus::Absent, 900,
     );
     assert!(unk_only.exact_unknown_supported && unk_only.graph.unknown_seconds == 900);
 
@@ -374,7 +414,7 @@ fn single_pass_summary_and_periods_preserve_authoritative_total_and_raw_residual
     let complete = query_history_periods(
         &ledger, clock,
         |m, out| { *out = if m == 24312 { jan } else { empty_stats_month(m) }; ArchiveStatus::Loaded },
-        &[0; 4], None, ArchiveStatus::Absent, ledger.total_seconds(),
+        &[0; 4], 0, None, ArchiveStatus::Absent, ledger.total_seconds(),
     );
     assert!(complete.exact_unknown_supported && complete.graph.unknown_seconds == 900);
 }
@@ -454,7 +494,7 @@ fn clock_rollback_and_import_errors_propagate_across_all_three_views() {
 
     // Time of day excludes future-contaminated month while retaining lifetime authoritative_total!
     let periods = query_history_periods(
-        &ledger, clock, |_, _| ArchiveStatus::Absent, &[0; 4], None, ArchiveStatus::Absent, 900,
+        &ledger, clock, |_, _| ArchiveStatus::Absent, &[0; 4], 0, None, ArchiveStatus::Absent, 900,
     );
     assert!(periods.future_activity_seen);
     assert_eq!((periods.authoritative_total, periods.attributed_total), (900, 0));
@@ -465,7 +505,7 @@ fn clock_rollback_and_import_errors_propagate_across_all_three_views() {
     let future_ci = cross_ink_on(CivilDate::from_ymd(2026, 4, 8).unwrap().day(), 600);
     let ci_sum = query_history_summary(&clean, clock, |_, _| ArchiveStatus::Absent, Some(&future_ci), ArchiveStatus::Loaded);
     assert!(ci_sum.future_activity_seen && !ci_sum.streaks_verified);
-    let ci_per = query_history_periods(&clean, clock, |_, _| ArchiveStatus::Absent, &[600, 0, 0, 0], Some(&future_ci), ArchiveStatus::Loaded, 600);
+    let ci_per = query_history_periods(&clean, clock, |_, _| ArchiveStatus::Absent, &[600, 0, 0, 0], 600, Some(&future_ci), ArchiveStatus::Loaded, 600);
     assert!(ci_per.future_activity_seen && ci_per.attributed_total == 0);
 
     // Unreadable CrossInk import status is preserved, withholds verification, and changes revision!
@@ -475,7 +515,7 @@ fn clock_rollback_and_import_errors_propagate_across_all_three_views() {
     let err_sum = query_history_summary(&clean, clock, |_, _| ArchiveStatus::Absent, None, ArchiveStatus::Corrupt);
     assert_eq!(err_sum.import_status, ArchiveStatus::Corrupt);
     assert!(!err_sum.today_verified && !err_sum.streaks_verified);
-    let err_per = query_history_periods(&clean, clock, |_, _| ArchiveStatus::Absent, &[0; 4], None, ArchiveStatus::Corrupt, 0);
+    let err_per = query_history_periods(&clean, clock, |_, _| ArchiveStatus::Absent, &[0; 4], 0, None, ArchiveStatus::Corrupt, 0);
     assert_eq!(err_per.import_status, ArchiveStatus::Corrupt);
     assert!(!err_per.exact_unknown_supported);
 
@@ -492,7 +532,7 @@ fn clock_rollback_and_import_errors_propagate_across_all_three_views() {
         cached_oldest: None, count: A4_SYSTEM_DAYS,
     };
     let (r_days, _, _) = query_history_days(&jan_to_apr, &r_days_q, |_, _| ArchiveStatus::Absent);
-    let r_per = query_history_periods(&jan_to_apr, jan_clock, |_, _| ArchiveStatus::Absent, &[0; 4], None, ArchiveStatus::Absent, 600);
+    let r_per = query_history_periods(&jan_to_apr, jan_clock, |_, _| ArchiveStatus::Absent, &[0; 4], 0, None, ArchiveStatus::Absent, 600);
     assert!(r_sum.future_activity_seen && !r_sum.today_verified && !r_sum.week_verified);
     assert!(r_days.future_activity_seen);
     assert!(r_per.future_activity_seen && !r_per.exact_unknown_supported);
@@ -520,6 +560,16 @@ fn clock_rollback_and_import_errors_propagate_across_all_three_views() {
     let (imp_days, _, _) = query_history_days(&clean, &imp_days_q, |_, _| ArchiveStatus::Absent);
     assert_eq!((imp_days.native_covered_days, imp_days.imported_days), (0, 1));
     assert_eq!(imp_days.total_native_seconds, 0);
+    // CrossInk's weekday time is spread over its own days only; once
+    // CrossPoint days are merged in, imported days show untimed.
+    // The chart legend names where the untimed days came from.
+    let estimated = |history: &CrossInkHistory| {
+        let (days, _, _) = query_history_days(&clean, &DaysQuery { cross_ink: history, ..imp_days_q }, |_, _| ArchiveStatus::Absent);
+        (days.graph.seconds.iter().sum::<u32>(), days.import_origin)
+    };
+    assert_eq!(estimated(&today_ci), (1200, ImportOrigin::CrossInk));
+    let merged = CrossInkHistory { origin: ImportOrigin::Both, ..today_ci };
+    assert_eq!(estimated(&merged), (0, ImportOrigin::Both));
 
     // Overlapping 30s native reading + CrossInk bit on the same day qualifies and preserves import evidence.
     let mut sub_native = empty_stats_month(24315);

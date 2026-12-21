@@ -3,6 +3,7 @@
 import hashlib
 from pathlib import Path
 import re
+import struct
 import subprocess
 
 from device_profiles import A4, NEWT_MARK_AT
@@ -63,6 +64,97 @@ def require_wake_trace_boundary(symbols: str, *, wake_trace: bool) -> None:
         raise ValueError('A4 wake-trace ELF has no wake-trace symbols')
     if found and not wake_trace:
         raise ValueError('A4 ELF links bench-only wake-trace symbols:\n' + '\n'.join(found))
+
+
+EARLY_LATCH_CALLS = (
+    'gpio_set_level',
+    'gpio_set_direction',
+    'gpio_hold_dis',
+    'gpio_hold_en',
+)
+DIRECT_CALL_RE = re.compile(r'\bcall(?:0|4|8|12)\b.*<([^>+]+)>')
+L32R_TARGET_RE = re.compile(r'\bl32r\s+(a\d+),.*\([0-9a-f]+\s+<([^>+]+)>\)')
+INDIRECT_CALL_RE = re.compile(r'\bcallx(?:0|4|8|12)\s+(a\d+)\b')
+RETURN_RE = re.compile(r'\bretw?(?:\.n)?\b')
+
+
+def read_elf32_vaddr(elf_data: bytes, vaddr: int, size: int) -> bytes:
+    """Read `size` bytes at `vaddr` from an ELF32 little-endian ALLOC section."""
+    if len(elf_data) < 52 or elf_data[:5] != b'\x7fELF\x01':
+        raise ValueError('Not an ELF32 file')
+    shoff = struct.unpack_from('<I', elf_data, 32)[0]
+    shentsize, shnum = struct.unpack_from('<HH', elf_data, 46)
+    if shentsize < 40 or shoff + shentsize * shnum > len(elf_data):
+        raise ValueError('Truncated ELF32 section table')
+    for idx in range(shnum):
+        off = shoff + idx * shentsize
+        sh_type, sh_flags, sh_addr, sh_offset, sh_size = struct.unpack_from('<IIIII', elf_data, off + 4)
+        # SHT_NOBITS == 8, SHF_ALLOC == 2
+        if sh_type == 8 or (sh_flags & 2) == 0:
+            continue
+        if sh_addr <= vaddr and vaddr + size <= sh_addr + sh_size:
+            file_off = sh_offset + (vaddr - sh_addr)
+            if file_off + size <= len(elf_data):
+                return elf_data[file_off:file_off + size]
+    raise ValueError(f'ELF32 vaddr 0x{vaddr:08x}+{size} not found in any loaded section')
+
+
+def _early_power_latch_symbols(symbols: str) -> dict[str, int]:
+    wanted = {
+        '_esp_system_init_fn_array_start': 'A',
+        'esp_system_init_fn_newt_console_gate': 'DdRr',
+        'esp_system_init_fn_newt_a4_power_latch': 'DdRr',
+        '__esp_system_init_fn_newt_a4_power_latch()': 'Tt',
+    }
+    found: dict[str, int] = {}
+    for line in symbols.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) != 3 or parts[2] not in wanted or parts[1] not in wanted[parts[2]]:
+            continue
+        if parts[2] in found:
+            raise ValueError(f'Duplicate early power-latch symbol: {parts[2]}')
+        found[parts[2]] = int(parts[0], 16)
+    missing = [name for name in wanted if name not in found]
+    if missing:
+        raise ValueError('A4 ELF is missing early power-latch init symbols: ' + ', '.join(missing))
+    return found
+
+
+def require_early_power_latch(symbols: str, record: bytes, disassembly: str) -> None:
+    """Battery latch must run as CORE init slot 1 on CPU0 and drive+hold GPIO4."""
+    found = _early_power_latch_symbols(symbols)
+    array_start = found['_esp_system_init_fn_array_start']
+    if found['esp_system_init_fn_newt_console_gate'] != array_start:
+        raise ValueError('A4 ELF console gate is no longer init slot 0')
+    if found['esp_system_init_fn_newt_a4_power_latch'] != array_start + 8:
+        raise ValueError('A4 ELF early power latch is not init slot 1 (right after console gate)')
+    if len(record) != 8:
+        raise ValueError('A4 ELF early power-latch init record must be 8 bytes')
+    fn_addr = found['__esp_system_init_fn_newt_a4_power_latch()']
+    rec_fn, rec_cores, rec_stage = struct.unpack('<IHH', record)
+    if (rec_fn, rec_cores, rec_stage) != (fn_addr, 1, 0):
+        raise ValueError(
+            f'A4 ELF early power-latch record (fn=0x{rec_fn:08x}, cores=0x{rec_cores:x}, '
+            f'stage={rec_stage}) != expected (0x{fn_addr:08x}, 0x1, 0)'
+        )
+    calls: list[str] = []
+    loaded: dict[str, str] = {}
+    saw_return = False
+    for line in disassembly.splitlines():
+        if m := L32R_TARGET_RE.search(line):
+            loaded[m.group(1)] = m.group(2)
+        elif m := DIRECT_CALL_RE.search(line):
+            calls.append(m.group(1))
+        elif m := INDIRECT_CALL_RE.search(line):
+            calls.append(loaded.get(m.group(1), '?'))
+        if RETURN_RE.search(line):
+            saw_return = True
+            break
+    if not saw_return or tuple(calls) != EARLY_LATCH_CALLS:
+        raise ValueError(
+            f'A4 ELF early power-latch calls {tuple(calls)} (ret={saw_return}) '
+            f'!= expected {EARLY_LATCH_CALLS}'
+        )
 
 
 def parse_size_sections(output: str) -> dict[str, tuple[int, int]]:
@@ -159,6 +251,16 @@ def verify(directory: Path, nm: Path, version: str, build_id: str,
     require_wire_free(symbols)
     require_s3_link_boundaries(symbols, wifi_update=wifi_update)
     require_wake_trace_boundary(symbols, wake_trace=wake_trace)
+    latch = _early_power_latch_symbols(symbols)
+    latch_record = read_elf32_vaddr(elf_data, latch['esp_system_init_fn_newt_a4_power_latch'], 8)
+    latch_fn = latch['__esp_system_init_fn_newt_a4_power_latch()']
+    objdump = nm.with_name(nm.name.replace('-nm', '-objdump'))
+    latch_disasm = subprocess.check_output(
+        [objdump, '-d', '-C', f'--start-address=0x{latch_fn:x}',
+         f'--stop-address=0x{latch_fn + 64:x}', elf],
+        text=True,
+    )
+    require_early_power_latch(symbols, latch_record, latch_disasm)
     if not re.search(r'\bT newt_rust_app_run$', symbols, re.MULTILINE):
         raise ValueError('A4 ELF has no Newt Rust application entry')
     for name in ('bootloader.bin', 'firmware.bin'):

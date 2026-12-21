@@ -50,7 +50,7 @@ it('links home in the same tab and guards leaving only during install or setup w
   const window = new EventTarget();
   vi.stubGlobal('window', window);
   vi.stubGlobal('document', { getElementById: () => root, createElement: (tag: string) => new Element(tag) });
-  vi.stubGlobal('location', new URL('http://127.0.0.1/install/#orientation=portrait'));
+  vi.stubGlobal('location', new URL('http://127.0.0.1/install/#device=xteink-x3&orientation=portrait'));
   vi.stubGlobal('fetch', async () => ({ ok: false }));
   await import('../src/main.ts');
 

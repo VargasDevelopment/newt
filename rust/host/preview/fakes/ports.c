@@ -201,6 +201,8 @@ void preview_settle_reset(void) {
     if (refreshes == (unsigned)preview_conf_long("refresh.press", 0)) press_buttons();
 #ifdef NEWT_PREVIEW_A4
     if (refreshes == (unsigned)preview_conf_long("refresh.touch", 0)) {
+        const long delay_ms = preview_conf_long("refresh.touch-delay-ms", 0);
+        if (delay_ms > 0) preview_advance((uint32_t)delay_ms);
         load_script();
         play_touch_step();
     }
@@ -802,9 +804,19 @@ void preview_io_list(const char *path) {
 }
 void preview_io_entry(void) { ++work[CARD_ENTRY]; }
 /* "card.trace.panel=1" adds a row for each panel refresh, frame buffer loan
- * ("frame") and parse loan of it ("lend") between the card work around it. */
+ * ("frame") and parse loan of it ("lend") between the card work around it.
+ * On A4, "frame.touch=N" plays the next scripted touch step on the Nth frame
+ * buffer loan (during composition, before refresh kickoff). */
+static unsigned frame_loans;
 void preview_trace_panel(const char *operation) {
     if (preview_conf_is("card.trace.panel", "1")) trace_card(operation, "/newt-sd/ panel");
+#ifdef NEWT_PREVIEW_A4
+    if (strcmp(operation, "frame") == 0
+        && ++frame_loans == (unsigned)preview_conf_long("frame.touch", 0)) {
+        load_script();
+        play_touch_step();
+    }
+#endif
 }
 /* "card.change=TEXT": the second open of a card path holding TEXT finds its
  * last byte changed, as if the file were replaced between two reads. */

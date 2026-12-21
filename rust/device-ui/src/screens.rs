@@ -600,4 +600,17 @@ mod touch_tests {
         assert!(newt_core::app::dispatch(&mut state, Action::Back));
         assert_eq!(device_page(&state), DevicePage::SleepScreen);
     }
+
+    #[test]
+    fn whats_new_notes_are_nonempty_and_fit_screen() {
+        assert!(!WHATS_NEW.is_empty());
+        assert!(WHATS_NEW.iter().all(|u| u.date.is_some() && u.changes[0].is_some()));
+        let mut frame = [0; FRAME_BYTES];
+        let mut canvas = UiCanvas::new(
+            Some(&mut frame),
+            newt_core::frame::WIDTH as i32,
+            newt_core::frame::HEIGHT as i32,
+        );
+        assert!(draw_whats_new(&mut canvas, &WHATS_NEW, PAGE_BODY_TOP));
+    }
 }

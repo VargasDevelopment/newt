@@ -11,9 +11,10 @@
   <img src="docs/photo-desk-sleep.jpg" alt="An X3 running Newt asleep on a desk beside a notebook and a mug" width="720">
 </p>
 
-Newt is offline-first reading firmware for the Xteink X3. It installs into
-the X3's spare app slot, so the firmware you run today stays on the device,
-and Newt's Settings can restart into it.
+Newt is offline-first reading firmware for the Xteink X3 and the EEGO A4. On
+an X3, it installs into the spare app slot, so the firmware you run today stays
+on the device and Newt's Settings can restart into it. On an A4, it replaces
+EEGO's firmware.
 
 Newt is actively developed.
 [Suggestions, feedback and bug reports](https://github.com/VargasDevelopment/newt/issues)
@@ -39,14 +40,15 @@ are always welcome.
 - **Reading.** EPUB books from anywhere on the card. Chapters, a reading
   menu, portrait or landscape, a choice of Fen (sans serif) or Axotl (serif),
   an optional slim progress bar, and Mark as finished. Each book remembers
-  its page. Put the X3 to sleep while reading,
+  its page. Put the reader to sleep while reading,
   and it wakes on that page. Book covers show on Home and in Books, but
   pictures inside the chapters aren't shown yet. In their place you see the
   picture's description in italics, or "[Picture]" when it has none.
   Pictures the book marks as decoration are left out.
 - **Home.** The book you are reading, plus Books, Stats and Settings.
 - **Reading statistics.** Days read and time of day, per book and overall.
-  If the card holds CrossInk's reading history, Newt imports it once.
+  If the card holds CrossInk or CrossPoint 2.1 reading history, Newt imports
+  it automatically once without modifying your existing files.
   Stats keeps titles and authors on the card even after you remove a book
   or clear the cache. Deleting the `Newt/Stats` folder clears those saved
   titles and authors. Your reading positions stay in `Newt/State`.
@@ -56,37 +58,55 @@ are always welcome.
   checks for updates.
 - **Updates.** Over Wi-Fi from GitHub, or from the card. After each update,
   What's new says what changed.
-- **Other firmware.** Install any X3 firmware from the card, and restart into
-  it from Settings.
+- **Other firmware (X3).** Install any X3 firmware from the card, and restart
+  into it from Settings.
 - **One small app.** Pocket Pause, under Settings, Apps: a short breathing,
   movement or water break.
 
-Reading never needs a network. Wi-Fi is used only for updates.
+Reading never needs a network. Wi-Fi is used only when you choose to check
+for updates or send books directly from your phone or computer (Books → Add
+books).
 
 ## Device support
 
-Newt runs only on the Xteink X3.
+Newt runs on the Xteink X3 and the EEGO A4.
 
 ## Install
 
 The easiest way is the install page, in Chrome or Edge on a computer:
 [readnewt.com/install](https://readnewt.com/install/).
-It works from the stock firmware and others, on an X3 with its usual storage
-layout. Your current firmware stays as the spare until Newt's first update.
+Pick your reader and follow the steps:
 
-If your X3 runs CrossInk or CrossPoint, you can also install from the card
-with `newt.bin` from the
-[latest release](https://github.com/VargasDevelopment/newt/releases/latest).
-[INSTALL.md](docs/INSTALL.md) walks through both.
+- **Xteink X3:** works from the stock firmware and others, on an X3 with its
+  usual storage layout. Your current firmware stays as the spare until Newt's
+  first update. If your X3 runs CrossInk or CrossPoint, you can also install
+  from the card with `newt.bin` from the latest stable release for your X3 on
+  [GitHub Releases](https://github.com/VargasDevelopment/newt/releases) (skip
+  releases marked **Pre-release**; if Latest is an A4-only release, pick the
+  newest stable release that lists `newt.bin`).
+  [INSTALL.md](docs/INSTALL.md) walks through both.
+- **EEGO A4:** replaces EEGO's firmware while keeping your books on the card
+  and your A4's storage layout, identity, calibration and power settings. If
+  you might want EEGO's firmware again, back up your A4 before installing. The
+  A4 has no SD card install. [INSTALL-A4.md](docs/INSTALL-A4.md) walks through
+  installing and backing up.
 
 Copy EPUB books anywhere on the card.
 
 **Updating Newt**
 
 - **Over Wi-Fi:** save your network in Settings, Wi-Fi. Then open
-  Settings, Update, and pick Check GitHub for updates.
-- **From the card:** copy `newt.bin` and `newt.manifest` from a release to
-  the `Newt/Update` folder on the card.
+  Settings, Update, and pick Check GitHub for updates (X3) or Check for updates
+  (A4).
+- **From the card:** download the files from the latest stable release for
+  your device on
+  [GitHub Releases](https://github.com/VargasDevelopment/newt/releases) (skip
+  releases marked **Pre-release**; if Latest is for the other reader, pick the
+  newest stable release that includes your device's files). On an X3, copy
+  `newt.bin` and `newt.manifest` to the
+  `Newt/Update` folder on the card. On an A4, download `newt-eego-a4.bin` and
+  `newt-eego-a4.manifest`, rename them to `newt.bin` and `newt.manifest`, and
+  copy both to `Newt/Update`.
   Create the folder if needed. Then open Settings, Update.
 
 Your books, reading progress and settings stay as they are.
@@ -97,12 +117,12 @@ Apps holds one small app. It is Pocket Pause unless you install another.
 
 1. Copy one `.newt` app file to the `Newt/Apps` folder on the card (make the
    folder if it isn't there).
-2. On the X3, open Settings, Apps. Newt shows the app, its version and what it
+2. On your reader, open Settings, Apps. Newt shows the app, its version and what it
    can do.
 3. Pick Install to replace the app in Apps, or Later to keep the current one.
 
 Newt reads `Newt/Apps` only when you open Apps, and it writes nothing until
-you pick Install. It stores the app on the X3 and never changes files on the
+you pick Install. It stores the app on the reader and never changes files on the
 card, so you can delete the file afterwards. With no file there, Apps opens
 as usual.
 
@@ -112,9 +132,9 @@ from the built-in Pocket Pause, because Newt draws it as a card app.
 
 ## Going back
 
-Your old firmware stays in the spare slot until Newt's first update, which
-installs into that slot and replaces it (Newt asks first). To go back after
-that, you need its `.bin` file, so get it before you update.
+On an **Xteink X3**, your old firmware stays in the spare slot until Newt's
+first update, which installs into that slot and replaces it (Newt asks first).
+To go back after that, you need its `.bin` file, so get it before you update.
 
 - **Restart into the other firmware** (while it is still installed): Settings, Restart into (its name).
   Newt stays in its own slot. If that firmware updates itself, it replaces
@@ -126,6 +146,10 @@ that, you need its `.bin` file, so get it before you update.
 
 To come back to Newt from another firmware, install it the same way you
 first did.
+
+On an **EEGO A4**, Newt can't put EEGO's firmware back for you. Make a full
+backup before installing if you might want EEGO's firmware again
+([INSTALL-A4.md](docs/INSTALL-A4.md#back-up-your-a4)).
 
 ## Build from source
 

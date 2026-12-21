@@ -117,19 +117,16 @@ FrontlightCapability frontlight_capability() {
     return available ? FrontlightCapability::DualBankWarmth : FrontlightCapability::None;
 }
 
-esp_err_t set_frontlight(bool enabled, uint8_t brightness, uint8_t warmth) {
-    if (brightness > 100 || warmth > 100) return ESP_ERR_INVALID_ARG;
+// Writes bank codes as given; (0, 0) powers the light down.
+static esp_err_t set_banks(uint8_t warm, uint8_t cool) {
     // The enable pin powers a chip on the shared bus, so wait out any lease.
     a4_i2c::await_lease(Frontlight);
-    if (!enabled || brightness == 0) {
+    if (!warm && !cool) {
         if (available) power_off();
         return ESP_OK;
     }
     if (!available) return ESP_ERR_NOT_FOUND;
 
-    // Any lit level drives each bank with a share at MinimumCode or more.
-    const auto level = brightness * 255u / 100;
-    const uint8_t warm = code(level, warmth), cool = code(level, 100u - warmth);
     const auto enables = uint8_t((warm ? WarmEnable : 0) | (cool ? CoolEnable : 0));
     if (!configured) {
         digitalWrite(Enable, HIGH);
@@ -154,10 +151,29 @@ esp_err_t set_frontlight(bool enabled, uint8_t brightness, uint8_t warmth) {
     return result;
 }
 
+esp_err_t set_frontlight(bool enabled, uint8_t brightness, uint8_t warmth) {
+    if (brightness > 100 || warmth > 100) return ESP_ERR_INVALID_ARG;
+    if (!enabled || brightness == 0) return set_banks(0, 0);
+    // Any lit level drives each bank with a share at MinimumCode or more.
+    const auto level = brightness * 255u / 100;
+    return set_banks(code(level, warmth), code(level, 100u - warmth));
+}
+
 }  // namespace salamander::a4
 
 extern "C" uint8_t nb_frontlight_capability(void) {
     return uint8_t(salamander::a4::frontlight_capability());
+}
+
+extern "C" uint8_t nb_frontlight_bus_free(void) {
+    return !salamander::a4_i2c::leased_away(salamander::a4::Frontlight);
+}
+
+// Raw codes from Rust: each is 0 or at least MinimumCode.
+extern "C" int32_t nb_frontlight_banks(uint8_t warm, uint8_t cool) {
+    using salamander::a4::MinimumCode;
+    if ((warm && warm < MinimumCode) || (cool && cool < MinimumCode)) return NB_IO;
+    return salamander::a4::set_banks(warm, cool) == ESP_OK ? NB_OK : NB_IO;
 }
 
 extern "C" int32_t nb_frontlight_apply(uint32_t enabled, uint8_t brightness, uint8_t warmth) {

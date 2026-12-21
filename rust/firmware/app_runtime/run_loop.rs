@@ -115,6 +115,11 @@ fn after_input<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: 
         {
             reader.preferences_result(!home.preferences.unavailable(), home.preferences.settings());
         }
+        // First Breath greets a first install's welcome; it starts once the welcome paints.
+        #[cfg(feature = "a4")]
+        if home.preferences.first_install && super::frontlight::welcome_showing(ui) {
+            home.light.arm_breath();
+        }
         // Only now is it known whether this wake shows Home or Quick Start.
         wake_mark!(Destination, if ui.app.screen == Screen::QuickStart { 3 } else { 0 });
     }
@@ -169,6 +174,14 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
     while (ui.app.screen == Screen::QuickStart) == listening {
         #[cfg(feature = "a4")]
         home.bus.board.service_display_idle();
+        #[cfg(feature = "a4")]
+        if home.light.breathing() {
+            if super::frontlight::welcome_showing(ui) {
+                home.light.breathe(home.bus.board.millis(), &mut home.bus.board);
+            } else {
+                home.light.end_breath(&mut home.bus.board);
+            }
+        }
         if ui.app.screen == Screen::Sleeping {
             sleep(home, ui, reader, logical, events, None)?;
             continue;
@@ -208,6 +221,9 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 ui.begin_press(reader);
                 (Action::Back, true, None, None)
             } else if let Some(item) = events.queue.try_receive() {
+                // Any press ends First Breath before it is handled.
+                #[cfg(feature = "a4")]
+                home.light.end_breath(&mut home.bus.board);
                 let button = match &item {
                     QueueItem::Physical(event) => event.queue_code(),
                     QueueItem::Synthetic { button, .. } => *button,
@@ -277,12 +293,14 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 (action, physical, Some(button), None)
             } else if INPUT_CAPS.touch.is_some() && let Some(panel) = {
                 #[cfg(feature = "a4")]
-                { ui.take_panel(home, events, &mut changed) }
+                { ui.take_panel(home, events, &mut changed, home_painted) }
                 #[cfg(not(feature = "a4"))]
                 { ui.displayed.touch.get().and_then(|touch| touch.take(|| events.queue.try_receive_panel())) }
             } {
-                // Saving is the one setup phase with nothing to tap.
-                if ui.home_unseen || ui.visit.setup_phase() == Phase::Saving { continue; }
+                // Saving is the one setup phase with nothing to tap. Once Home has
+                // painted after a timeout, panel events are already generation-checked
+                // against Home's confirmed visibility epoch (unlike physical buttons).
+                if (ui.home_unseen && !home_painted) || ui.visit.setup_phase() == Phase::Saving { continue; }
                 #[cfg(feature = "dev-usb")]
                 ui.bridge.physical_input();
                 let PanelAction::Tap(tap) = panel else {
@@ -433,7 +451,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 if let (Some(super::touch_selection::Page::Drawer(before)), Some(drawer)) =
                     (shown_page, &mut ui.displayed.frontlight)
                 {
-                    drawer.note_painted(before, home.bus.board.millis());
+                    drawer.note_painted(before, ui.displayed.visible_at_ms.wrapping_sub(1));
                 }
             }
         } else if !touching_drawer && background_ready(ui) && home.bus.board.millis().wrapping_sub(ui.last_battery_read) >= 60_000 {
@@ -513,6 +531,9 @@ pub fn paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Re
     {
         ui.displayed.suspend_touch(events.control);
     }
+    // First Breath lights only the welcome: no repaint may hold it over another page.
+    #[cfg(feature = "a4")]
+    if !super::frontlight::welcome_showing(ui) { home.light.end_breath(&mut home.bus.board); }
     ui.settle_press(reader);
     if ui.app.screen != Screen::Library {
         ui.shelf_covers.invalidate();
@@ -622,6 +643,8 @@ fn acknowledge(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Read
 fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader,
     logical: &mut Frame, events: &mut Events<'_, '_>, completion: Option<SleepCompletion>,
 ) -> Result<(), ImageError> {
+    #[cfg(feature = "a4")]
+    home.light.end_breath(&mut home.bus.board);
     let now = home.bus.board.millis();
     let Events { queue, control, task, action: trace } = events;
     let entered = task.with_suspended(|suspended, input| newt_c3_board::with_power_press(&input, |power_press| {

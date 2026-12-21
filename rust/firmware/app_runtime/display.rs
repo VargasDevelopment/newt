@@ -28,6 +28,27 @@ pub(crate) enum ReadingFrame {
     Sleep(u32),
 }
 
+/// Visibility delay from refresh kickoff until the new screen is readable,
+/// including a reaction margin so an accidental double-tap aimed at the
+/// previous screen stays before visibility while the refresh dead tail closes.
+pub const fn armed_visibility_delay_ms(refresh: Refresh) -> u32 {
+    match refresh {
+        Refresh::Fast => 160,
+        #[cfg(feature = "a4")]
+        Refresh::ReadingWake => 160,
+        Refresh::Half => 250,
+        Refresh::Full => 450,
+    }
+}
+
+/// Compile-time proof that a blocking panel refresh ran after arming touch
+/// capture for `orientation`. Produced only by `run_refresh` / `try_refresh`
+/// and consumed by `completed*`.
+#[must_use]
+pub struct Kickoff {
+    orientation: Orientation,
+}
+
 /// Frozen display_receipt.h: current only after a blocking display return.
 #[derive(Default)]
 pub struct DisplayReceipt {
@@ -36,6 +57,8 @@ pub struct DisplayReceipt {
     pub(crate) reading_frame: ReadingFrame,
     #[cfg(feature = "a4")]
     pub(crate) frontlight: Option<super::frontlight::Drawer>,
+    #[cfg(feature = "a4")]
+    pub(crate) visible_at_ms: u32,
     pub touch: newt_input_policy::touch_dispatch::DeviceTouch,
     pub modality: newt_input_policy::touch_dispatch::ModalityTracker,
     orientation: Orientation,
@@ -116,21 +139,102 @@ impl DisplayReceipt {
         self.publish_touch(control);
     }
 
-    pub fn completed(&mut self, board: &mut Board<'_>, orientation: Orientation, gray: bool, overlay: bool,
-        started: u32, control: &UiControl<'_>,
+    fn arm_kickoff(
+        &mut self,
+        control: &UiControl<'_>,
+        orientation: Orientation,
+        refresh: Refresh,
+        now: impl FnOnce() -> u32,
+    ) {
+        if let Some(touch) = self.touch.get() {
+            let from_ms = now().wrapping_add(armed_visibility_delay_ms(refresh));
+            #[cfg(feature = "a4")]
+            { self.visible_at_ms = from_ms; }
+            if touch.arm(orientation, from_ms) {
+                control.publish_touch_frame(touch.capture_frame());
+            }
+        }
+    }
+
+    fn disarm_touch(&mut self, control: &UiControl<'_>) {
+        if let Some(touch) = self.touch.get() && touch.disarm() {
+            control.publish_touch_frame(touch.capture_frame());
+        }
+    }
+
+    /// Arm touch capture at kickoff, run a blocking refresh, and invalidate
+    /// touch if it fails. Returns `Kickoff` only when the refresh succeeded.
+    pub fn run_refresh<B, E>(
+        &mut self,
+        board: &mut B,
+        control: &UiControl<'_>,
+        orientation: Orientation,
+        refresh: Refresh,
+        now: impl FnOnce(&mut B) -> u32,
+        paint: impl FnOnce(&mut B) -> Result<(), E>,
+    ) -> Result<Kickoff, E> {
+        self.arm_kickoff(control, orientation, refresh, || now(board));
+        match paint(board) {
+            Ok(()) => Ok(Kickoff { orientation }),
+            Err(err) => {
+                self.invalidate_touch(control);
+                Err(err)
+            }
+        }
+    }
+
+    /// Arm touch capture at kickoff for a recoverable refresh pass. `Ok(true)`
+    /// returns `Some(Kickoff)`; `Ok(false)` disarms while keeping staged
+    /// targets for a fallback pass; `Err` invalidates touch.
+    pub fn try_refresh<B, E>(
+        &mut self,
+        board: &mut B,
+        control: &UiControl<'_>,
+        orientation: Orientation,
+        refresh: Refresh,
+        now: impl FnOnce(&mut B) -> u32,
+        paint: impl FnOnce(&Self, &mut B) -> Result<bool, E>,
+    ) -> Result<Option<Kickoff>, E> {
+        self.arm_kickoff(control, orientation, refresh, || now(board));
+        match paint(self, board) {
+            Ok(true) => Ok(Some(Kickoff { orientation })),
+            Ok(false) => {
+                self.disarm_touch(control);
+                Ok(None)
+            }
+            Err(err) => {
+                self.invalidate_touch(control);
+                Err(err)
+            }
+        }
+    }
+
+    pub fn completed(&mut self, board: &mut Board<'_>, gray: bool, overlay: bool,
+        started: u32, control: &UiControl<'_>, kickoff: Kickoff,
     ) {
         #[cfg(feature = "dev-usb")]
         let refresh_ms = board.millis().wrapping_sub(started);
         #[cfg(not(feature = "dev-usb"))]
         let refresh_ms = { let _ = (board, started); 0 };
-        self.completed_at(orientation, gray, overlay, refresh_ms, control);
+        self.completed_at(gray, overlay, refresh_ms, control, kickoff);
+    }
+
+    /// Narrow completion path when no panel refresh ran because a previously
+    /// painted resume picture already matches the composed pixels on glass.
+    pub(crate) fn completed_covered(&mut self, board: &mut Board<'_>, orientation: Orientation,
+        started: u32, control: &UiControl<'_>,
+    ) {
+        #[cfg(feature = "a4")]
+        { self.visible_at_ms = board.millis(); }
+        self.completed(board, false, false, started, control, Kickoff { orientation });
     }
 
     /// Single frame-publication boundary for the app: keeps the input producer's
     /// clockwise Back button synchronized with the orientation shown on the panel.
-    pub fn completed_at(&mut self, orientation: Orientation, gray: bool, overlay: bool,
-        refresh_ms: u32, control: &UiControl<'_>,
+    fn completed_at(&mut self, gray: bool, overlay: bool,
+        refresh_ms: u32, control: &UiControl<'_>, kickoff: Kickoff,
     ) {
+        let orientation = kickoff.orientation;
         self.finish(orientation, gray, overlay, refresh_ms);
         self.publish_touch(control);
         control.set_clockwise_back(orientation == Orientation::LandscapeCw);
@@ -139,8 +243,9 @@ impl DisplayReceipt {
     /// Portrait-only completion for update mode, which has no book orientation.
     #[inline(always)]
     pub fn completed_portrait(&mut self, board: &mut Board<'_>, gray: bool, overlay: bool, started: u32,
-        control: &UiControl<'_>,
+        control: &UiControl<'_>, kickoff: Kickoff,
     ) {
+        debug_assert_eq!(kickoff.orientation, Orientation::Portrait);
         #[cfg(feature = "dev-usb")]
         let refresh_ms = board.millis().wrapping_sub(started);
         #[cfg(not(feature = "dev-usb"))]
@@ -175,15 +280,18 @@ impl DisplayReceipt {
         let trace = composition.trace;
         drop(composition);
         let inverse = self.valid && self.overlay;
-        {
+        let refresh = if full && !inverse { Refresh::Full } else { Refresh::Fast };
+        let kickoff = {
             let _action = trace.scope(ActionStage::BlockingDisplay);
             if inverse { drive_from_inverse(board)?; }
-            binary_panel(board, panels, if full && !inverse { Refresh::Full } else { Refresh::Fast },
-                if inverse { "leave-overlay-inverse" } else { "ui" })?;
-        }
+            self.run_refresh(board, control, Orientation::Portrait, refresh, |b| b.millis(), |board| {
+                binary_panel(board, panels, refresh,
+                    if inverse { "leave-overlay-inverse" } else { "ui" })
+            })?
+        };
         // Leaving an overlay drives every pixel once; only a clearing waveform pays the debt.
         budget.painted(full && !inverse);
-        self.completed(board, Orientation::Portrait, false, false, started, control);
+        self.completed(board, false, false, started, control, kickoff);
         Ok(())
     }
 }
@@ -237,28 +345,31 @@ fn working_common(board: &mut impl BinaryPanel, shown: &mut DisplayReceipt, work
     }
     let inverse = shown.valid && shown.overlay;
     let fast = !inverse && shown.valid && !shown.grayscale;
-    {
+    let refresh = if inverse || fast { Refresh::Fast } else { Refresh::Full };
+    let kickoff = {
         let _action = trace.scope(ActionStage::BlockingDisplay);
         if inverse { drive_inverse(board)?; }
-        binary_panel(board, panels, if inverse || fast { Refresh::Fast } else { Refresh::Full },
-            match (work, inverse) {
-            (SlowWork::FirstOpen, false) => "working-first-open",
-            (SlowWork::FirstOpen, true) => "working-first-open-inverse",
-            (SlowWork::Opening, false) => "working-opening",
-            (SlowWork::Opening, true) => "working-opening-inverse",
-            (SlowWork::Saving, false) => "working-saving",
-            (SlowWork::Saving, true) => "working-saving-inverse",
-            (SlowWork::Applying, false) => "working-applying",
-            (SlowWork::Applying, true) => "working-applying-inverse",
-            (SlowWork::Loading, false) => "working-loading",
-            (SlowWork::Loading, true) => "working-loading-inverse",
-            })?;
-    }
+        shown.run_refresh(board, control, orientation, refresh, |b| b.millis(), |board| {
+            binary_panel(board, panels, refresh,
+                match (work, inverse) {
+                (SlowWork::FirstOpen, false) => "working-first-open",
+                (SlowWork::FirstOpen, true) => "working-first-open-inverse",
+                (SlowWork::Opening, false) => "working-opening",
+                (SlowWork::Opening, true) => "working-opening-inverse",
+                (SlowWork::Saving, false) => "working-saving",
+                (SlowWork::Saving, true) => "working-saving-inverse",
+                (SlowWork::Applying, false) => "working-applying",
+                (SlowWork::Applying, true) => "working-applying-inverse",
+                (SlowWork::Loading, false) => "working-loading",
+                (SlowWork::Loading, true) => "working-loading-inverse",
+                })
+        })?
+    };
     #[cfg(feature = "dev-usb")]
     let refresh_ms = board.millis().wrapping_sub(started);
     #[cfg(not(feature = "dev-usb"))]
     let refresh_ms = { let _ = started; 0 };
-    shown.completed_at(orientation, false, false, refresh_ms, control);
+    shown.completed_at(false, false, refresh_ms, control, kickoff);
     Ok(!fast)
 }
 
@@ -288,16 +399,20 @@ pub fn home(
     // Leave Home cleanup for dismissal. The A4 driver still balances the
     // first monochrome pass after grayscale and limits consecutive fast passes.
     #[cfg(feature = "a4")]
-    if let Some(drawer) = shown.frontlight.as_ref().filter(|drawer| drawer.is_open()) {
+    if shown.frontlight.as_ref().is_some_and(|drawer| drawer.is_open()) {
         let data = HomeData { clock: home.clock.shown(marker), ..data };
         let board = &mut home.bus.board;
         runtime.paint_home(info, &data, HomePlane::Monochrome, Some(logical), style, cover.held().as_ref());
-        drawer.compose(logical, Orientation::Portrait);
+        if let Some(drawer) = shown.frontlight.as_ref() { drawer.compose(logical, Orientation::Portrait); }
         native(board, logical, false)?;
-        binary_panel(board, panels, Refresh::Fast, "home-frontlight")?;
+        // The A4 driver promotes the first monochrome pass after grayscale to Full.
+        let delay_refresh = if shown.grayscale { Refresh::Full } else { Refresh::Fast };
+        let kickoff = shown.run_refresh(board, control, Orientation::Portrait, delay_refresh, |b| b.millis(), |board| {
+            binary_panel(board, panels, Refresh::Fast, "home-frontlight")
+        })?;
         policy.remember(runtime.rest.app, info, &data);
         budget.painted(false);
-        shown.completed(board, Orientation::Portrait, false, false, started, control);
+        shown.completed(board, false, false, started, control, kickoff);
         return Ok(Some(HomePaintUpdate { grayscale: false, full: true, overlay: false }));
     }
     let cleanup = force || budget.needs_full();
@@ -308,12 +423,17 @@ pub fn home(
         let next = home_section(runtime.rest.app.selected) as u32;
         if newt_stage_home::render_stage_home_focus(next, HomePlane::Msb, Some(logical)) {
             let ready = frame::to_native_selector_regions(logical, frame(&mut home.bus.board)?, &newt_stage_home::STAGE_FOCUS_REGIONS);
-            if ready && panel(&mut home.bus.board, panels.as_deref_mut(), PanelCall::Focus((1 << policy.selected()) | (1 << next)), "home-stage-focus")? {
-                let data = HomeData { clock: home.clock.shown(marker), ..data };
-                policy.remember(runtime.rest.app, info, &data);
-                budget.painted(false);
-                shown.completed(&mut home.bus.board, Orientation::Portrait, true, shown.overlay, started, control);
-                return Ok(Some(HomePaintUpdate { grayscale: true, full: false, overlay: shown.overlay }));
+            if ready {
+                let board = &mut home.bus.board;
+                if let Some(kickoff) = shown.try_refresh(board, control, Orientation::Portrait, Refresh::Fast, |b| b.millis(), |_, board| {
+                    panel(board, panels.as_deref_mut(), PanelCall::Focus((1 << policy.selected()) | (1 << next)), "home-stage-focus")
+                })? {
+                    let data = HomeData { clock: home.clock.shown(marker), ..data };
+                    policy.remember(runtime.rest.app, info, &data);
+                    budget.painted(false);
+                    shown.completed(board, true, shown.overlay, started, control, kickoff);
+                    return Ok(Some(HomePaintUpdate { grayscale: true, full: false, overlay: shown.overlay }));
+                }
             }
         }
     }
@@ -323,20 +443,20 @@ pub fn home(
     // Cold wakes and scheduled clears already require a full bipolar panel clear;
     // X3 Direct paints 4-level Stage Home in one pass instead of Overlay's three
     // (BwGc + pre-condition + AA nudge). Warm returns try Overlay where supported.
-    let overlay = if quiet && shown.valid && !cleanup && (!shown.grayscale || shown.overlay) {
-        overlay(runtime, board, info, &data, logical, style, cover, identity,
-            shown.overlay, &mut panels,
-            #[cfg(feature = "a4")] shown.frontlight.as_ref())?
-    } else { false };
-    let gray = if overlay { true } else {
-        direct(runtime, board, info, &data, logical, style, cover, identity, &mut panels,
-            #[cfg(feature = "a4")] shown.frontlight.as_ref())?
+    let overlay_kickoff = if quiet && shown.valid && !cleanup && (!shown.grayscale || shown.overlay) {
+        overlay(runtime, board, shown, control, info, &data, logical, style, cover, identity,
+            shown.overlay, &mut panels)?
+    } else { None };
+    let overlay = overlay_kickoff.is_some();
+    let (gray, kickoff) = match overlay_kickoff {
+        Some(kickoff) => (true, kickoff),
+        None => direct(runtime, board, shown, control, info, &data, logical, style, cover, identity, &mut panels)?,
     };
     policy.remember(runtime.rest.app, info, &data);
     // An overlay base clears only after a resync; crediting every Home visit would put off
     // the clear forever when moving between Home and other screens.
     budget.painted(!overlay || cleanup);
-    shown.completed(board, Orientation::Portrait, gray, overlay, started, control);
+    shown.completed(board, gray, overlay, started, control, kickoff);
     // One number-only row per full Home composition: why a cover is absent.
     #[cfg(feature = "dev-usb")]
     {
@@ -348,49 +468,52 @@ pub fn home(
     Ok(Some(HomePaintUpdate { grayscale: gray, full: true, overlay }))
 }
 
-fn overlay(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo,
+fn overlay(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, shown: &mut DisplayReceipt,
+    control: &UiControl<'_>, info: &HeaderInfo,
     data: &HomeData<'_>, logical: &mut Frame, style: &HomeStyle<'_>, cover: &mut HomeCover, identity: Option<&SdResumeRecord>,
     rebase: bool, panels: &mut Option<&mut PanelRing>,
-    #[cfg(feature = "a4")] frontlight: Option<&super::frontlight::Drawer>,
-) -> Result<bool, Error> {
-    if board.gray_encoding(GrayMode::Overlay)? != GrayEncoding::OverlayMasks { return Ok(false); }
+) -> Result<Option<Kickoff>, Error> {
+    if board.gray_encoding(GrayMode::Overlay)? != GrayEncoding::OverlayMasks { return Ok(None); }
     // The frozen optional one-paint mask; failure enters the real Direct path.
-    let Some(mut masks) = Bytes::try_new(frame::FRAME_BYTES) else { return Ok(false); };
+    let Some(mut masks) = Bytes::try_new(frame::FRAME_BYTES) else { return Ok(None); };
     let masks: &mut Frame = masks.as_mut().try_into().map_err(|_| Error::Length)?;
     read_cover(board, cover, identity);
     let cover = cover.held();
     runtime.paint_home(info, data, HomePlane::Msb, Some(logical), style, cover.as_ref());
     #[cfg(feature = "a4")]
-    if let Some(drawer) = frontlight { drawer.compose_home(logical, HomePlane::Msb); }
+    if let Some(drawer) = shown.frontlight.as_ref() { drawer.compose_home(logical, HomePlane::Msb); }
     native(board, logical, true)?;
     masks.copy_from_slice(frame(board)?);
-    if rebase && !allow_gray_io(drive_from_inverse(board))? { return Ok(false); }
-    if !panel(board, panels.as_deref_mut(), PanelCall::Base(GrayMode::Overlay, true, Refresh::Half),
-        if rebase { "home-inverse-rebase" } else { "home-overlay-base" })? {
-        return Ok(false);
-    }
-    runtime.paint_home(info, data, HomePlane::Lsb, Some(logical), style, cover.as_ref());
-    #[cfg(feature = "a4")]
-    if let Some(drawer) = frontlight { drawer.compose_home(logical, HomePlane::Lsb); }
-    native(board, logical, true)?;
-    for (lsb, msb) in frame(board)?.iter_mut().zip(masks.iter_mut()) {
-        let original = *lsb;
-        *lsb &= !*msb;
-        *msb ^= original;
-    }
-    if !allow_gray_io(board.gray_copy_frame(GrayPlane::Lsb))?
-        || !allow_gray_io(board.gray_copy_selectors(GrayPlane::Msb, masks))?
-        || !allow_gray_io(panel(board, panels.as_deref_mut(), PanelCall::Display, "home").map(|_| ()))? {
-        return Ok(false);
-    }
-    Ok(true)
+    if rebase && !allow_gray_io(drive_from_inverse(board))? { return Ok(None); }
+    // The Half base pass already draws the final Home layout; arm at its kickoff.
+    shown.try_refresh(board, control, Orientation::Portrait, Refresh::Half, |b| b.millis(), |shown, board| {
+        if !panel(board, panels.as_deref_mut(), PanelCall::Base(GrayMode::Overlay, true, Refresh::Half),
+            if rebase { "home-inverse-rebase" } else { "home-overlay-base" })?
+        {
+            return Ok(false);
+        }
+        runtime.paint_home(info, data, HomePlane::Lsb, Some(logical), style, cover.as_ref());
+        #[cfg(feature = "a4")]
+        if let Some(drawer) = shown.frontlight.as_ref() { drawer.compose_home(logical, HomePlane::Lsb); }
+        #[cfg(not(feature = "a4"))]
+        let _ = shown;
+        native(board, logical, true)?;
+        for (lsb, msb) in frame(board)?.iter_mut().zip(masks.iter_mut()) {
+            let original = *lsb;
+            *lsb &= !*msb;
+            *msb ^= original;
+        }
+        Ok(allow_gray_io(board.gray_copy_frame(GrayPlane::Lsb))?
+            && allow_gray_io(board.gray_copy_selectors(GrayPlane::Msb, masks))?
+            && allow_gray_io(panel(board, panels.as_deref_mut(), PanelCall::Display, "home").map(|_| ()))?)
+    })
 }
 
-fn direct(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo,
+fn direct(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, shown: &mut DisplayReceipt,
+    control: &UiControl<'_>, info: &HeaderInfo,
     data: &HomeData<'_>, logical: &mut Frame, style: &HomeStyle<'_>, cover: &mut HomeCover, identity: Option<&SdResumeRecord>,
     panels: &mut Option<&mut PanelRing>,
-    #[cfg(feature = "a4")] frontlight: Option<&super::frontlight::Drawer>,
-) -> Result<bool, Error> {
+) -> Result<(bool, Kickoff), Error> {
     let caps = board.gray_encoding(GrayMode::Direct)?;
     read_cover(board, cover, identity);
     let cover = cover.held();
@@ -405,21 +528,27 @@ fn direct(runtime: &AppRuntime<'_, '_>, board: &mut Board<'_>, info: &HeaderInfo
                 continue;
             }
             if !direct_planes(runtime, board, info, data, logical, style, cover.as_ref(),
-                #[cfg(feature = "a4")] frontlight)? {
+                #[cfg(feature = "a4")] shown.frontlight.as_ref())? {
                 break 'direct;
             }
-            if allow_gray_io(panel(board, panels.as_deref_mut(), PanelCall::Display, "home-stage").map(|_| ()))? {
-                return Ok(true);
+            // Direct 4-gray on A4 runs two black pre-clears and a controller reset
+            // before drawing Home, so arm with the Full visibility delay (450 ms).
+            if let Some(kickoff) = shown.try_refresh(board, control, Orientation::Portrait, Refresh::Full, |b| b.millis(), |_, board| {
+                allow_gray_io(panel(board, panels.as_deref_mut(), PanelCall::Display, "home-stage").map(|_| ()))
+            })? {
+                return Ok((true, kickoff));
             }
             break;
         }
     }
     runtime.paint_home(info, data, HomePlane::Monochrome, Some(logical), style, cover.as_ref());
     #[cfg(feature = "a4")]
-    if let Some(drawer) = frontlight { drawer.compose_home(logical, HomePlane::Monochrome); }
+    if let Some(drawer) = shown.frontlight.as_ref() { drawer.compose_home(logical, HomePlane::Monochrome); }
     native(board, logical, false)?;
-    binary_panel(board, panels.as_deref_mut(), Refresh::Full, "home-fallback")?;
-    Ok(false)
+    let kickoff = shown.run_refresh(board, control, Orientation::Portrait, Refresh::Full, |b| b.millis(), |board| {
+        binary_panel(board, panels.as_deref_mut(), Refresh::Full, "home-fallback")
+    })?;
+    Ok((false, kickoff))
 }
 
 /// Copies Home's Lsb then Msb plane to the panel; false when it refused one.

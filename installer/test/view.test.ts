@@ -375,9 +375,10 @@ describe('SD card fallback path (NEWT-353)', () => {
 });
 
 describe('the device the page is for', () => {
-  it('is the one released device; the A4 stays off the public page', () => {
-    expect(offeredDevices()).toEqual([X3]);
-    expect(Object.entries(presentations).filter(([, shown]) => shown.released).map(([id]) => id)).toEqual([X3.id]);
+  it('offers every released device and excludes any unreleased device', () => {
+    expect(offeredDevices()).toEqual([X3, A4]);
+    expect(Object.entries(presentations).filter(([, shown]) => shown.released).map(([id]) => id)).toEqual([X3.id, A4.id]);
+    expect(offeredDevices(deviceRegistry.devices, { ...presentations, [A4.id]: { released: false } })).toEqual([X3]);
   });
 
   it.each(deviceRegistry.devices)("names only $shortName on every screen, with only its own install paths", async (device) => {
@@ -445,6 +446,9 @@ describe('a page for more than one device', () => {
     const readers = all(root, 'button').filter((node) => node.className === 'reader');
     // Literal copy: each hint names what sets that reader apart at a glance.
     expect(readers.map((node) => node.textContent)).toEqual([`${X3.name}Buttons along the bottom edge`, `${A4.name}Touch screen with a Home button`]);
+    expect(root.querySelector('.quiet')?.textContent).toBe(
+      'USB installation runs from this computer in Chrome or Edge. Xteink X3 can also install from an SD card.',
+    );
     click(readers[1]);
     expect(picked).toEqual([A4.id]);
     expect(root.querySelector('.for')).toBeNull();

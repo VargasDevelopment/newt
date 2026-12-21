@@ -87,17 +87,22 @@ fn x3_rows_and_card_are_drawn_where_they_are_tapped() {
             let (dark, light) = (render(&ui(0), settings, ready, 0), render(&ui(0), settings, ready, 0xff));
             let card = bounds(screen, whole(screen), |at| bit(&dark, at) == bit(&light, at)).unwrap();
             assert_back_surrounds(&targets, card);
+            let overlay_card = overlay_geometry(settings).for_panel(panel);
             for (slot, row) in rows.iter().enumerate() {
-                assert_eq!(row.rect, overlay_geometry(settings).row(slot as i32).rect_in(screen));
-                // Focus moves to this row from another: what changes in its slot is its row.
+                let is_last = slot + 1 == rows.len();
+                assert_eq!(row.rect, overlay_card.row_band(slot as i32, is_last, screen));
+                let drawn_rect = overlay_card.row(slot as i32).rect_in(screen);
+                // Focus moves to this row from another: drawing pixels are unchanged inside row(slot).
                 let id = u32::from(row.index.unwrap());
                 let other = if slot == 0 { rows[1].index.unwrap() } else { rows[0].index.unwrap() };
                 let (on, off) = (render(&ui(id), settings, ready, 0), render(&ui(u32::from(other)), settings, ready, 0));
                 // From just below the row above, so a row drawn too high still shows.
-                let slot_band = LayoutRect { top: row.rect.top - (ROW_PITCH - ROW_HEIGHT) as u16, bottom: row.rect.top + ROW_PITCH as u16, ..card };
+                let slot_band = LayoutRect { top: drawn_rect.top - (ROW_PITCH - ROW_HEIGHT) as u16, bottom: drawn_rect.top + ROW_PITCH as u16, ..card };
                 let drawn = bounds(screen, slot_band, |at| bit(&on, at) != bit(&off, at)).unwrap();
-                assert_eq!((drawn.left, drawn.right, drawn.bottom), (row.rect.left, row.rect.right, row.rect.bottom));
-                assert!(drawn.top >= row.rect.top, "{panel:?} row {slot}");
+                assert_eq!((drawn.left, drawn.right, drawn.bottom), (drawn_rect.left, drawn_rect.right, drawn_rect.bottom));
+                assert!(drawn.top >= drawn_rect.top, "{panel:?} row {slot}");
+                assert!(drawn.left >= row.rect.left && drawn.right <= row.rect.right);
+                assert!(drawn.top >= row.rect.top && drawn.bottom <= row.rect.bottom);
             }
         }
     }
@@ -227,13 +232,18 @@ fn chapters_tap_their_visible_slot_only_when_listed() {
         assert_eq!(chapter_targets(true, None, screen).as_slice().len(), 4);
         // Focus moves from the fourth chapter shown to the fifth.
         let (on, off) = (render_chapters(7, settings), render_chapters(6, settings));
+        let overlay_card = overlay_geometry(settings);
+        let card = overlay_card.rect_in(screen);
         for (slot, rect) in slots.into_iter().enumerate().skip(3) {
-            assert_eq!(rect, overlay_geometry(settings).row(slot as i32).rect_in(screen));
-            let card = overlay_geometry(settings).rect_in(screen);
-            let band = LayoutRect { top: rect.top - (ROW_PITCH - ROW_HEIGHT) as u16, bottom: rect.top + ROW_PITCH as u16, ..card };
+            let is_last = slot == 4;
+            assert_eq!(rect, overlay_card.row_band(slot as i32, is_last, screen));
+            let drawn_rect = overlay_card.row(slot as i32).rect_in(screen);
+            let band = LayoutRect { top: drawn_rect.top - (ROW_PITCH - ROW_HEIGHT) as u16, bottom: drawn_rect.top + ROW_PITCH as u16, ..card };
             let drawn = bounds(screen, band, |at| bit(&on, at) != bit(&off, at)).unwrap();
-            assert_eq!((drawn.left, drawn.right, drawn.bottom), (rect.left, rect.right, rect.bottom), "{orientation:?}");
-            assert!(drawn.top >= rect.top, "{orientation:?} slot {slot}");
+            assert_eq!((drawn.left, drawn.right, drawn.bottom), (drawn_rect.left, drawn_rect.right, drawn_rect.bottom), "{orientation:?}");
+            assert!(drawn.top >= drawn_rect.top, "{orientation:?} slot {slot}");
+            assert!(drawn.left >= rect.left && drawn.right <= rect.right);
+            assert!(drawn.top >= rect.top && drawn.bottom <= rect.bottom);
         }
     }
 }
@@ -307,4 +317,82 @@ fn menu_and_settings_targets_activate_the_tapped_row_directly() {
     assert!(select_overlay_row(&mut ui, true, None, cancel.index.unwrap()));
     assert_eq!(dispatch_reader_ui_with_availability(&mut ui, settings, cancel.action, 0, true), ReaderUiIntent::Repaint);
     assert_eq!(ui.panel, ReaderPanel::Menu);
+}
+
+#[test]
+fn menu_rows_tile_card_with_zero_gaps_and_never_fall_through_to_back() {
+    use newt_core::frame::{INPUT_CAPS, InteractionModality, RuntimeModality};
+    for portrait in [reader_screen(PORTRAIT_X3), a4::SCREEN] {
+        for orientation in Orientation::ALL {
+            let screen = orientation.screen(portrait);
+            for (panel, finish, ready) in [
+                (ReaderPanel::Menu, ReaderFinishRow::Mark, true),
+                (ReaderPanel::Menu, ReaderFinishRow::Hidden, true),
+                (ReaderPanel::Menu, ReaderFinishRow::Hidden, false),
+                (ReaderPanel::Settings, ReaderFinishRow::Hidden, true),
+            ] {
+                let ui = ReaderUiState { panel, finish, ..ReaderUiState::default() };
+                let hit = targets(&ui, ready, screen);
+                let overlay_card = overlay_in(screen).for_panel(panel);
+                let card = overlay_card.rect_in(screen);
+                let row_targets = rows(&hit);
+                assert!(!row_targets.is_empty());
+                // Rows span full card width, tile contiguously with 0 px gaps, and last row reaches card bottom.
+                let first_top = (overlay_card.y + ROW_TOP) as u16;
+                assert_eq!(row_targets[0].rect.top, first_top);
+                assert_eq!(row_targets.last().unwrap().rect.bottom, card.bottom);
+                for pair in row_targets.windows(2) {
+                    assert_eq!(pair[0].rect.bottom, pair[1].rect.top, "inert gap between rows");
+                }
+                for row in &row_targets {
+                    assert_eq!((row.rect.left, row.rect.right), (card.left, card.right));
+                }
+                // Back strips lie strictly outside `card` (so no card pixel can hit Back),
+                // and no target overlaps the inert header `[card.top, first_top)`.
+                assert_back_surrounds(&hit, card);
+                for target in hit.as_slice() {
+                    if target.action != Action::Back {
+                        assert!(target.rect.left >= card.left && target.rect.right <= card.right);
+                        assert!(target.rect.top >= first_top && target.rect.bottom <= card.bottom);
+                    }
+                }
+            }
+
+            // Chapters pager boundary: the 5th chapter row band (last=false) ends at or above
+            // the pager band top unconditionally, and under A4 touch modality `reader_hit_targets`
+            // emits non-empty pager targets strictly below the 5th row band.
+            let chapters_card = overlay_in(screen).for_panel(ReaderPanel::Chapters);
+            let last_paged_row = chapters_card.row_band(4, false, screen);
+            let pager_row = chapters_card.row(5);
+            assert!(last_paged_row.bottom <= pager_row.y as u16, "5th chapter row band overlapped pager band");
+            let touch_chapters = ReaderUiState {
+                panel: ReaderPanel::Chapters,
+                modality: RuntimeModality::new(InteractionModality::TouchDirect),
+                ..ReaderUiState::default()
+            };
+            with_chapters(7, |view| {
+                let hit = chapter_targets_for(&touch_chapters, true, Some(&view), screen);
+                let card = chapters_card.rect_in(screen);
+                let row_targets = rows(&hit);
+                let pagers: Vec<_> = hit.as_slice().iter()
+                    .filter(|t| matches!(t.action, Action::Previous | Action::Next))
+                    .collect();
+                assert_eq!(row_targets.len(), 5);
+                for pair in row_targets.windows(2) {
+                    assert_eq!(pair[0].rect.bottom, pair[1].rect.top);
+                }
+                for row in &row_targets {
+                    assert_eq!((row.rect.left, row.rect.right), (card.left, card.right));
+                }
+                if INPUT_CAPS.touch_first() {
+                    assert!(!pagers.is_empty(), "A4 touch Chapters must emit pager targets");
+                    for pager in &pagers {
+                        assert!(row_targets[4].rect.bottom <= pager.rect.top, "chapter row overlapped pager");
+                    }
+                } else {
+                    assert_eq!(row_targets[4].rect.bottom, card.bottom);
+                }
+            });
+        }
+    }
 }

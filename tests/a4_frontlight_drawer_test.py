@@ -451,7 +451,8 @@ def reading_refresh(firmware):
         ((PAGE_NEXT, PAGE_NEXT), ["0", "1", "2"]),
         ((panel_tap(95, 400),), ["0", "1", "0"]),
         ((PAGE_NEXT, HOME_TAP), ["0", "1"]),
-        ((MENU,), ["0", "1"]),
+        # A Center (menu) tap during a page-turn refresh opens the menu over page 1.
+        ((MENU,), ["0", "1", "1"]),
         ((panel_tap(330, 40),), ["0", "1"]),  # grabber above the Next zone
     ]:
         with host_common.native_fixture_root() as world:

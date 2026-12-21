@@ -12,6 +12,15 @@
 #include "heap_clear.h"
 #include "crash_output.h"
 #include "app_descriptor.h"
+#if FREEINK_DEVICE_EEGO_A4
+// Assert and hold the battery latch immediately after the console gate
+// (priority 0), before IDF component init, global constructors, FreeRTOS,
+// and initArduino().
+ESP_SYSTEM_INIT_FN(newt_a4_power_latch, CORE, BIT(0), 1) {
+    salamander::a4::assert_power_latch();
+    return ESP_OK;
+}
+#endif
 namespace {
 freeink::FreeInkDisplay display(-1, -1, -1, -1, -1, -1);
 #if FREEINK_DEVICE_EEGO_A4
@@ -30,7 +39,6 @@ extern "C" void nb_withhold_console() { newt::firmware::withholdConsole(); }
 void setup() {
 #if FREEINK_DEVICE_EEGO_A4
     salamander::a4::wake_trace::begin();
-    salamander::a4::assert_power_latch();
 #endif
     newt_rust_app_run(&display, &input);
 }

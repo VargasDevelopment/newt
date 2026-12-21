@@ -80,7 +80,7 @@ impl Runtime {
         ui.displayed.compose_reading_frontlight(logical, orientation);
         frame::to_native_frame(logical,
             home.bus.board.frame()?.try_into().map_err(|_| BoardError::Length)?, orientation);
-        {
+        let kickoff = {
             let _action = trace.scope(ActionStage::BlockingDisplay);
             wake_role!(Picture);
             if inverse { display::drive_from_inverse(&mut home.bus.board)?; }
@@ -94,9 +94,11 @@ impl Runtime {
                 && !ui.displayed.frontlight.as_ref().is_some_and(|drawer| drawer.is_open())
                 && ui.displayed.matches_wake(Some(Record::crc(logical)))
             { Refresh::ReadingWake } else { refresh };
-            display::blocking_binary(&mut home.bus.board, panels, refresh, "resume-picture")?;
-        }
-        ui.displayed.completed(&mut home.bus.board, orientation, false, false, started, control);
+            ui.displayed.run_refresh(&mut home.bus.board, control, orientation, refresh, |b| b.millis(), |board| {
+                display::blocking_binary(board, panels, refresh, "resume-picture")
+            })?
+        };
+        ui.displayed.completed(&mut home.bus.board, false, false, started, control, kickoff);
         self.picture.shown(ui.displayed.generation, logical);
         ui.press = if full || inverse { PressState::AnsweredCleanup } else { PressState::AnsweredFast };
         self.note_idle_paint(ui.app.screen, ui.displayed.generation, false, home.bus.board.millis());

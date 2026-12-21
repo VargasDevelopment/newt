@@ -334,6 +334,7 @@ class ControlSelectionTests(unittest.TestCase):
             ('rust/tests/app_store/record.rs', ('app_store_test.py',)),
             ('rust/tests/dev_put/lease.rs', ('dev_put_test.py',)),
             ('rust/tests/stats_sync/world.rs', ('stats_sync_test.py',)),
+            ('rust/tests/crosspoint-2.1/genuine-1.jsonl', ('crosspoint_import_test.py',)),
             ('rust/tests/large_epub_corpus/corpus.rs', ('large_epub_corpus_test.py',)),
             ('rust/tests/producer_fill_policy/host.rs', ('producer_fill_policy_test.py',)),
             ('rust/tests/reader_short_turn/host.rs', ('reader_recovery_test.py',)),

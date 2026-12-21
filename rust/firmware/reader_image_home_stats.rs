@@ -7,6 +7,7 @@ use crate::{app_image::{Application, Events, Home}, reader_book::StatsCondition,
 use newt_core::{
     app::Screen,
     crossink_import::{ImportReport, ImportResult, import_cross_ink},
+    crosspoint_import::{Clock, UNIX_2000, import_cross_point},
     reading_stats_service::{StatsKind, StatsReport, StatsResult, refresh_sleep_streak, seed_stats},
 };
 
@@ -33,6 +34,7 @@ impl Runtime {
         let condition = self.statistics.condition;
         if condition == StatsCondition::Seeded {
             return self.service_crossink_import_image(home, events)
+                || self.service_crosspoint_import_image(home, events)
                 || self.service_sleep_streak_image(home, events);
         }
         if !matches!(condition, StatsCondition::Unknown | StatsCondition::Unseeded)
@@ -91,6 +93,39 @@ impl Runtime {
         #[cfg(not(feature = "dev-usb"))]
         let _ = started;
         if report.result == ImportResult::Nothing { return false; }
+        self.idle.note_input(millis());
+        true
+    }
+
+    #[inline(never)]
+    fn service_crosspoint_import_image(&mut self, home: &mut Home<'_>, events: &Events<'_, '_>) -> bool {
+        // Mounted generations are odd. Zero also leaves the first mount pending.
+        let mount = home.bus.board.sd_mount_generation();
+        if self.crosspoint_mount == mount || !self.stats_quiet_image(home, events) { return false; }
+        let started = millis();
+        let mut utc = 0;
+        let local = crate::stats_clock::read_stats_session_clock(&mut home.bus.board, home.clock.zone(), Some(&mut utc));
+        let now = (utc != 0 && local.trusted()).then(|| Clock {
+            unix: utc.saturating_add(UNIX_2000), today: local.day.into(),
+        });
+        let result = self.with_store_io(home, |_this, store, io, log, board| {
+            let mut files = newt_native_io::CrossInkFiles::new(io);
+            super::crossink_hash::with_factory(board, |hash| {
+                import_cross_point(store, &mut files, hash, c"/newt-sd", now, &mut || input_pending(events, log))
+            })
+        }).unwrap_or(ImportResult::Unavailable);
+        if result != ImportResult::Cancelled { self.crosspoint_mount = mount; }
+        // Stats reloads both imports on entry. The sleep cache may have been
+        // cleared even if the record write could not be confirmed.
+        if matches!(result, ImportResult::Done | ImportResult::Unconfirmed | ImportResult::Unavailable) {
+            self.saves.set_streak_settled(false);
+        }
+        #[cfg(feature = "dev-usb")]
+        crate::app_runtime::trace::row(&home.bus.log, 96, format_args!(
+            "CROSSPOINT result={} ms={}\n", result.name(), millis().wrapping_sub(started)));
+        #[cfg(not(feature = "dev-usb"))]
+        let _ = started;
+        if result == ImportResult::Nothing { return false; }
         self.idle.note_input(millis());
         true
     }

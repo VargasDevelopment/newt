@@ -311,11 +311,11 @@ explicitly designated by the owner runs it with `--publish`.
    exact version and commit. The publisher checks the image against the
    receipt and the registry in `tools/devices.json`. Its chip ID and Newt
    mark must match the target. The image must fit the usable app slot.
-2. Stable releases carry only `xteink-x3` (the default). Supply the bench and
-   simulator journey receipts for the `regional-dev-usb` build. A missing or
-   mismatched receipt stops the release. Keep the exact qualified pair and
-   identity receipt in the private release candidates. The publisher refuses
-   EEGO A4 on stable releases, including releases that also carry X3.
+2. Stable releases carry `xteink-x3`, `eego-a4`, or both (`xteink-x3` is the
+   default when `--targets` is omitted). Supply the bench and upgrade journey
+   receipts for every selected target. A missing or mismatched receipt stops
+   the release. Keep each exact qualified pair and identity receipt in the
+   private release candidates.
 3. One GitHub Release per version. The source tag is `v<version>` and the
    title is `Newt <version>`. Published releases are immutable. A target
    qualified later ships at the next version, even when the code is the
@@ -334,7 +334,7 @@ explicitly designated by the owner runs it with `--publish`.
    The legacy pair is permanently reserved for X3. The names on the SD
    card remain `newt.bin` and `newt.manifest` for either device. Use the
    device's own image and manifest.
-5. Mark the stable X3 release Latest. Only nightly test builds use the
+5. Mark the stable release Latest. Only nightly test builds use the
    pre-release flag ([Nightly test builds](#nightly-test-builds)).
 6. The notes list each included device, with its What's new lines and its
    own identity (version, commit, build ID, image size and SHA-256). They
@@ -415,8 +415,7 @@ version and digests. In place of the bench outcomes it has
 `"home_matches": true` and `"saved_page_matches": true`. Both receipts cover
 the manifest used to qualify the device. X3 uses format 1 and A4 uses format 2.
 
-A4 qualification does not enable stable publication. The publisher still
-refuses stable A4 releases. For a [factory-slot bench install](bench-flash.md#eego-a4),
+For an A4 [factory-slot bench install](bench-flash.md#eego-a4),
 keep the passing install receipt with `"boot_proof": "factory-slot-readback"`,
 `"boot": "VALID"` and `"home": true`. It records the format-2 manifest digest
 separately from the reviewed candidate directory's manifest digest. A boot
@@ -453,11 +452,10 @@ Once those checks pass, the publisher makes one PATCH with `draft=false` and
 the chosen `make_latest` value. It then reads the published release by ID and
 checks its tag, flag and assets. For stable releases it also checks that
 `/releases/latest` serves that release and its exact assets. The install
-page follows GitHub Latest.
+page bundles the latest stable release for each offered device.
 
-The first stable release with target-named assets is X3-only. Its release
-acceptance includes a bench X3 upgrading over Wi-Fi from v0.14.1 through
-GitHub. A4 remains excluded from stable distribution and the public installer.
+Release acceptance for the first stable release carrying named X3 assets
+includes a bench X3 upgrading over Wi-Fi from v0.14.1 through GitHub.
 
 ### When a step fails
 
@@ -513,8 +511,6 @@ legacy X3 readers read `GET /repos/VargasDevelopment/newt/releases?per_page=1`,
 the newest release, pre-releases included, instead of `/releases/latest`. CI
 gives them a nightly test build of `main` as a GitHub pre-release. It carries
 the X3 legacy pair, named X3 and EEGO A4 assets, and `NOTICES.txt`.
-A4 is available for development testing only. It has no stable release or
-public installer and is not officially supported.
 Devices with Test builds off see only stable releases. A nightly has had no
 bench or hardware check.
 
@@ -618,17 +614,22 @@ The install page ([installer/README.md](../installer/README.md)) is served by
 web page cannot download a release asset itself: GitHub answers every step of a
 release download (github.com's two redirects and the asset host) without an
 `Access-Control-Allow-Origin` header (checked 2026-11-05 with an `Origin:`
-header), so a browser refuses it. The site therefore carries its own copy of the
-latest release's `newt.bin`, `newt.manifest` and `NOTICES.txt`, which its build
-fetches and checks.
+header), so a browser refuses it. The site therefore carries its own copy of
+each offered device's latest stable release (`newt.bin`, `newt.manifest` and
+`NOTICES.txt` per device, plus the legacy X3 alias), which its build fetches
+and checks.
 
 `.github/workflows/readnewt.yml` starts that site's rebuild on each published
-stable release and by hand. It checks the live installer manifest version
-and, for a release with named X3 assets, the live X3 stable pointer byte for
-byte against the release manifest. With a named A4 manifest it also checks
-the A4 binary is present, compares `updates/1/eego-a4/stable.manifest` byte
-for byte and checks the version in `install/firmware/eego-a4/newt.manifest`.
-Manual runs discover the manifest from the latest release. It shares `READNEWT_DEPLOY_HOOK` with the nightly
+stable release and by hand. For each device included in the release it confirms
+both the binary and manifest are present, verifies the live device installer
+manifest (`install/firmware/<target>/newt.manifest`, plus the legacy
+`install/firmware/newt.manifest` alias for X3) against the release manifest
+(allowing X3's equivalent format-1 manifest), and compares that device's live
+stable pointer (`updates/1/<target>/stable.manifest`) byte for byte against the
+release manifest (while still checking `install/firmware/newt.manifest` on
+legacy X3-only releases without named assets). Manual runs discover included
+targets from the latest release. It shares `READNEWT_DEPLOY_HOOK` with the
+nightly
 job. This secret can only start that build. If it
 fails, the site keeps offering the previous release: rerun it in Actions, and
 read the site's build log if it fails again. To try the same page locally, see

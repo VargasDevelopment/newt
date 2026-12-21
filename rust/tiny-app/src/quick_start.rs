@@ -179,7 +179,11 @@ fn step_text(page: &mut SystemPage<'_, impl newt_system_ui::HitTargetSink>, stat
             let next = paragraph(c, body_top,
                 b"Copy EPUB books anywhere on the card from a computer.") + 14;
             let next = paragraph(c, next,
-                b"Or send them from a phone or computer: Books, then Add books.") + 14;
+                if cfg!(feature = "a4") {
+                    b"Or send them from a phone or computer: From Home, tap Books, then Add books."
+                } else {
+                    b"Or send them from a phone or computer: From Home, open Books, then Add books."
+                }) + 14;
             paragraph(c, next, b"Open them from Books on Home.") + 20
         }
         Step::Done => {

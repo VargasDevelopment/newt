@@ -61,6 +61,7 @@ pub mod reading_stats_store;
 pub mod book_days_store;
 pub mod book_stats_import;
 pub mod crossink_import;
+pub mod crosspoint_import;
 #[cfg(test)]
 mod statistics_store_tests;
 
@@ -103,6 +104,7 @@ pub mod chapter_layout;
 pub mod ft_font;
 
 pub mod jpeg;
+pub mod json;
 
 // Quick Start card persistence and policy.
 pub mod quick_start;

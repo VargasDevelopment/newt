@@ -90,7 +90,7 @@ def host_options(tier, part):
 
 def commands(root, python, tier, part='all'):
     """part: 'all', the self-hosted job's whole sequence; 'native', the X3
-    firmware builds alone; 'eego-a4', the advisory EEGO A4 offline and
+    firmware builds alone; 'eego-a4', the EEGO A4 offline and
     Wi-Fi/Update builds; or 'I/N', shard I of N of the host gate
     (tools/gate_tier.py), one of the public workflow's parallel jobs."""
     profile, fresh_objects, shard = host_options(tier, part)

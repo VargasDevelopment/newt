@@ -48,7 +48,7 @@ QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "
          *(f"{script} --negative-controls" for script in gate_tier.A4_REPAINT_TESTS),
          "a4_books_paging_test.py --negative-controls", "a4_stats_touch_test.py --negative-controls", "a4_add_books_touch_test.py --negative-controls", "a4_developer_unlock_test.py --negative-controls",
          f"{gate_tier.A4_ACCEPTANCE} --negative-controls", f"{gate_tier.A4_READER_APP} --negative-controls",
-         "preview_a4_png_test.py", "a4_vcom_test.py", "a4_reading_wake_test.py", "a4_frontlight_restore_test.py", "a4_frontlight_drawer_test.py", "a4_clock_update_test.py", "salamander_update_https_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
+         "preview_a4_png_test.py", "a4_vcom_test.py", "a4_reading_wake_test.py", "a4_frontlight_restore_test.py", "a4_frontlight_drawer_test.py", "a4_first_breath_test.py", "a4_clock_update_test.py", "salamander_update_https_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
          "code_health_resources_test.py", "code_health_capacity_test.py", "code_health_lent_test.py", "code_health_procedure_cache_test.py",
          "python_runtime_test.py", "reading_acceptance_test.py", "reading_latency_test.py",
          "reading_latency_ready_test.py", "host_objects_test.py", "host_object_reuse_test.py",
@@ -58,7 +58,7 @@ QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "
          "native_reader_stack_test.py", "native_rollback_hook_test.py", "native_timer_task_test.py", "native_flash_writers_test.py", "native_crash_output_test.py", "wifi_link_test.py", "next_boot_test.py", "heap_clear_test.py", "build_scope_test.py", "rust_app_build_test.py",
          "freeink_patch_destination_test.py", "toolchain_share_test.py", "rust_preview_control_test.py --negative-controls",
          "native_output_test.py", "make-reader-fixture.py --check", "make-builtin-app.py --check", "newt_package_test.py", "newt_delivery_test.py",
-         "record_save_cancel_test.py", "library_preview_test.py", REVIEWED_UI_TEST, "system_ui_rule_test.py", "frozen_raster_test.py",
+         "record_save_cancel_test.py", "library_preview_test.py", "crosspoint_import_test.py --negative-controls", REVIEWED_UI_TEST, "system_ui_rule_test.py", "frozen_raster_test.py",
          "preview_perf_p6_regression_test.py",
          *(name for _, name in UNIT_TESTS), "gate_previews.py")
 
@@ -227,6 +227,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("a4_reading_wake_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_frontlight_restore_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_frontlight_drawer_test.py", uses=(ROOT / ".build/rust-preview/a4",))
+    test("a4_first_breath_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_clock_update_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("salamander_board_leaves_test.py")
     # Salamander HTTPS/TLS-frame leaf controls run in their own phase to stay within CPU budget.
@@ -268,6 +269,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
                         uses=(preview,)))
     test("home_refresh_regional_test.py", preview, bytecode=True, after=("compile newt-preview",))
     test("library_preview_test.py", preview, bytecode=True, after=("compile newt-preview",))
+    test("crosspoint_import_test.py", preview, "--negative-controls", after=("compile newt-preview",))
     test("preview_library_growth_test.py", preview, after=("compile newt-preview",))
     test("library_cover_prepare_test.py", "--portable-only")
     test(REVIEWED_UI_TEST, preview, after=("compile newt-preview",))

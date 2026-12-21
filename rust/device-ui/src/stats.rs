@@ -140,7 +140,8 @@ fn axis_label(m: u32, step: u32, out: &mut [u8]) {
     };
 }
 /// Invalid counts are rejected; valid Core windows have 0..=42 slots.
-pub fn draw_stats_days(c: &mut UiCanvas<'_>, b: StatsBox, g: &StatsDaysGraph) {
+/// `origin` names the firmware whose imported days kept no time.
+pub fn draw_stats_days(c: &mut UiCanvas<'_>, b: StatsBox, g: &StatsDaysGraph, origin: ImportOrigin) {
     if usize::from(g.count) > STATS_GRAPH_MAX_DAYS {
         return;
     }
@@ -290,7 +291,11 @@ pub fn draw_stats_days(c: &mut UiCanvas<'_>, b: StatsBox, g: &StatsDaysGraph) {
             c,
             b.x + 32,
             y,
-            b"Read in CrossInk, time not kept",
+            match origin {
+                ImportOrigin::CrossInk => b"Read in CrossInk, time not kept",
+                ImportOrigin::CrossPoint => b"Read in CrossPoint, time not kept",
+                ImportOrigin::Both => b"Imported, time not kept",
+            },
             15,
             false,
             b.x,

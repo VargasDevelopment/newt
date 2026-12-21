@@ -16,11 +16,11 @@
     "eego-a4": {
       "push": {
         "ci_seconds": 1440,
-        "reason": "Advisory EEGO A4 CI build job (offline and Wi-Fi/Update profiles on a GitHub-hosted 4-vCPU runner with cached toolchains), budgeted independently from X3's Firmware build and gate."
+        "reason": "EEGO A4 CI build job (offline and Wi-Fi/Update profiles on a GitHub-hosted 4-vCPU runner with cached toolchains), budgeted independently from X3's Firmware build."
       },
       "full": {
         "ci_seconds": 3600,
-        "reason": "Advisory EEGO A4 full-tier CI build job (fresh PlatformIO and locked S3 toolchain materialization, deterministic sysroot compilation, and both clean A4 firmware profiles), budgeted independently from X3."
+        "reason": "EEGO A4 full-tier CI build job (fresh PlatformIO and locked S3 toolchain materialization, deterministic sysroot compilation, and both clean A4 firmware profiles), budgeted independently from X3."
       }
     }
   }

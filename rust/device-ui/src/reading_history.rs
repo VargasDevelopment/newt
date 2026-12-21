@@ -29,7 +29,7 @@ use newt_core::{
         HistoryDays, HistoryHabits, HistoryPeriods, HistorySummary, HistoryTab, HistoryView, HistoryVisit,
         BookChart, BookLabel, BookSummary, Lookup, Retrospective, system_history_days,
     },
-    reading_stats::{DAY_UNSET, MONTH_NONE},
+    reading_stats::{DAY_UNSET, ImportOrigin, MONTH_NONE},
     stats_graph_data::STATS_GRAPH_MAX_DAYS,
 };
 use newt_system_ui::{HitTargetSink, PAGE_BODY_TOP, PAGE_LEFT, PAGE_WIDTH};
@@ -220,9 +220,25 @@ fn import_error_msg(status: ArchiveStatus) -> Option<&'static [u8]> {
     match status {
         ArchiveStatus::Unsupported => Some(b"Imported history is from a newer Newt."),
         ArchiveStatus::Corrupt | ArchiveStatus::Unavailable => {
-            Some(b"Imported CrossInk history could not be read.")
+            Some(b"Imported history could not be read.")
         }
         _ => None,
+    }
+}
+
+fn import_label(origin: ImportOrigin) -> &'static [u8] {
+    match origin {
+        ImportOrigin::CrossInk => b"CrossInk",
+        ImportOrigin::CrossPoint => b"CrossPoint",
+        ImportOrigin::Both => b"Imported",
+    }
+}
+
+fn includes_line(origin: ImportOrigin) -> &'static [u8] {
+    match origin {
+        ImportOrigin::CrossInk => b"Includes your CrossInk history.",
+        ImportOrigin::CrossPoint => b"Includes your CrossPoint history.",
+        ImportOrigin::Both => b"Includes your CrossInk and CrossPoint history.",
     }
 }
 
@@ -293,7 +309,7 @@ fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary, lookup: Lookup) {
         };
         text(c, PAGE_LEFT, CONTENT_TOP + 54, heading, 21, true, PAGE_WIDTH);
         para(c, PAGE_LEFT, CONTENT_TOP + 90,
-            b"CrossInk history could not be read. Check the SD card, then open Stats again.",
+            b"Imported history could not be read. Check the SD card, then open Stats again.",
             19, PAGE_WIDTH, empty_limit);
         return;
     }
@@ -349,13 +365,19 @@ fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary, lookup: Lookup) {
             let mut l = Line::new(&mut line);
             l.bytes(b"Newt: ");
             l.dur(h.native_seconds, false);
-            l.bytes(" · CrossInk: ".as_bytes());
+            l.bytes(" · ".as_bytes());
+            l.bytes(import_label(h.import_origin));
+            l.bytes(b": ");
             l.dur(h.imported_seconds, false);
         }
         note_line(c, &mut top, limit, &line);
-        note_line(c, &mut top, limit, b"Imported sessions and page turns may differ.");
+        note_line(c, &mut top, limit, if h.import_origin == ImportOrigin::CrossPoint {
+            b"CrossPoint didn't record page turns."
+        } else {
+            b"Imported sessions and page turns may differ."
+        });
     } else if s.cross_ink {
-        note_line(c, &mut top, limit, b"Includes your CrossInk history.");
+        note_line(c, &mut top, limit, includes_line(h.import_origin));
     }
     if !s.dated {
         note_line(c, &mut top, limit, b"Clock unset. Set it in Settings, Update.");
@@ -519,7 +541,7 @@ fn render_days(c: &mut UiCanvas<'_>, d: &HistoryDays) {
         text(c, box_.x, top, h, 21, true, box_.width);
         para(c, box_.x, top + 34, note, 17, box_.width, box_.y + box_.height);
     } else {
-        draw_stats_days(c, box_, g);
+        draw_stats_days(c, box_, g, d.import_origin);
     }
 
     c.rect(PAGE_LEFT, summary_rule_y, PAGE_WIDTH, 1, true);
@@ -598,7 +620,7 @@ fn render_periods(c: &mut UiCanvas<'_>, p: &HistoryPeriods) {
         } else if p.import_status == ArchiveStatus::Unsupported {
             b"Imported history is from a newer Newt. See All time for totals."
         } else if p.import_status.is_error() {
-            b"Imported CrossInk history could not be read. See All time for totals."
+            b"Imported history could not be read. See All time for totals."
         } else {
             b"No time-of-day breakdown is available. See All time for totals."
         };
@@ -647,6 +669,6 @@ fn render_periods(c: &mut UiCanvas<'_>, p: &HistoryPeriods) {
     if let Some(msg) = import_error_msg(p.import_status) {
         note_line(c, &mut note_y, limit, msg);
     } else if p.has_cross_ink {
-        note_line(c, &mut note_y, limit, b"Includes your CrossInk history.");
+        note_line(c, &mut note_y, limit, includes_line(p.import_origin));
     }
 }

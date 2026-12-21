@@ -35,7 +35,8 @@ pub fn numbered_namespace(name: &str, prefix: [u8; 2], digits: usize, hex: bool)
 
 /// Reading statistics: the ledger, closed months `sm<yyyymm>`, per-book facts
 /// `sb<13 hex>`, titles `st`, days `sd`/`se<13 hex>`, the streak cache and the
-/// CrossInk import (`newt_stats_ci`, `newt_import`, `ci<13 hex>`).
+/// CrossInk import (`newt_stats_ci`, `newt_import`, `ci<13 hex>`) and the
+/// CrossPoint import (`newt_stats_cp`).
 pub fn stats_namespace(name: &str) -> bool {
     name == LEDGER_NAMESPACE
         || name == STREAK_NAMESPACE
@@ -47,6 +48,7 @@ pub fn stats_namespace(name: &str) -> bool {
         || name == CROSS_INK_NAMESPACE
         || name == IMPORT_NAMESPACE
         || numbered_namespace(name, *b"ci", 13, true)
+        || name == crate::crosspoint_import::NAMESPACE
 }
 
 /// Acknowledgements are SD-only and belong to one legacy restoration.

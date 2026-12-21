@@ -57,13 +57,13 @@ pub(super) enum Found {
     Read,
     Failed,
 }
-pub(super) struct Path {
+pub(crate) struct Path {
     pub(super) bytes: [u8; PATH_BYTES],
     pub(super) len: usize,
 }
 impl Path {
     // Match snprintf's bounded, NUL-terminated path construction.
-    pub(super) fn new(parts: &[&[u8]]) -> Self {
+    pub(crate) fn new(parts: &[&[u8]]) -> Self {
         let mut path = Self {
             bytes: [0; PATH_BYTES],
             len: 0,
@@ -83,12 +83,12 @@ impl Path {
         self.len = len;
         self.bytes[len] = 0;
     }
-    pub(super) fn c_str(&self) -> Result<&CStr, IoError> {
+    pub(crate) fn c_str(&self) -> Result<&CStr, IoError> {
         CStr::from_bytes_with_nul(&self.bytes[..=self.len]).map_err(|_| IoError::Failed)
     }
 }
 // A successful read resets the frozen four-attempt interrupted-syscall budget.
-fn read_chunk<F: Files>(
+pub(crate) fn read_chunk<F: Files>(
     files: &mut F,
     file: &mut F::File,
     output: &mut [u8],

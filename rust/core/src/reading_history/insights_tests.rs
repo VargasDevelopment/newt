@@ -1008,6 +1008,7 @@ fn round3_adversarial_regressions_warmup_fault_rollback_active_precedence_and_an
             else { ArchiveStatus::Absent }
         },
         &[0; 4],
+        0,
         None,
         ArchiveStatus::Absent,
         exact_sum + 1,

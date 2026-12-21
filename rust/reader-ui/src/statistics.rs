@@ -271,7 +271,8 @@ pub fn render_book_stats_panel(
             );
         }
         if shown.view == StatsGraphView::Days {
-            draw_stats_days(&mut c, box_, &v.graphs.days);
+            // A book's imported days come only from CrossInk's book records.
+            draw_stats_days(&mut c, box_, &v.graphs.days, newt_core::reading_stats::ImportOrigin::CrossInk);
         } else {
             draw_stats_periods(&mut c, box_, &v.graphs.periods);
         }

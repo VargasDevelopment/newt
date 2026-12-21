@@ -384,9 +384,12 @@ impl Parts<'_, '_> {
         let panels = Some(&mut *self.panels);
         #[cfg(not(feature = "dev-usb"))]
         let panels = None;
-        display::blocking_binary(board, panels, if full { Refresh::Full } else { Refresh::Fast }, "ui")?;
+        let refresh = if full { Refresh::Full } else { Refresh::Fast };
+        let kickoff = self.displayed.run_refresh(board, control, Orientation::Portrait, refresh, |b| b.millis(), |board| {
+            display::blocking_binary(board, panels, refresh, "ui")
+        })?;
         self.budget.painted(full);
-        self.displayed.completed_portrait(board, false, false, started, control);
+        self.displayed.completed_portrait(board, false, false, started, control, kickoff);
         Ok(())
     }
 

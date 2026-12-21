@@ -186,27 +186,25 @@ no action. It runs only in the public repository, and only one step holds its
 secret.
 
 **Parts.** The PR checks list shows `Host tests (part 1 of 7)` through
-`Host tests (part 7 of 7)`, `Firmware build`, and the advisory
+`Host tests (part 7 of 7)`, `Firmware build`, and
 `Firmware build (eego-a4)`. These are display names only:
 the required job ID stays `check`, with internal parts `0/7` through `6/7` and
-`native`, while `a4-build` runs in parallel with `continue-on-error: true`.
+`native`, while `a4-build` runs in parallel and is required by `gate`.
 The required check names stay exactly `gate` and `pr-title`.
 
 The `check` job is a matrix of eight parts: seven shards of the host
 gate (`tools/ci_gate.py --part I/7`, which runs `tools/check.py --shard I/7`)
 and `native`, the plain clean compile and the one clean
 `firmware-build.py --clean --health-report` build. In parallel on every
-full-lane run (and skipped on docs-only pull requests), the advisory `a4-build`
+full-lane run (and skipped on docs-only pull requests), the `a4-build`
 job (`Firmware build (eego-a4)`) acquires only the locked PlatformIO view and
 ESP32-S3 toolchain (`tools/ci_a4_toolchain.py --prepare --with-platformio`,
 without host LLVM, OpenSSL, C3 Rust, or release tools),
 builds the deterministic `xtensa-esp32s3-none-elf` Rust sysroot, and runs
 `tools/ci_gate.py --part eego-a4` (both clean offline and `--wifi-update` EEGO
 A4 images) under its own per-target wall-time budget in
-`tools/gate-time-budgets.json`. Until EEGO A4's first stable public release,
-`a4-build` stays advisory (`continue-on-error: true`, excluded from
-`gate.needs`, read-only `contents: read` token) so it catches A4 build
-regressions without slowing or blocking X3 merges. The `gate` job runs whenever
+`tools/gate-time-budgets.json`. `a4-build` is blocking (required by `gate` in
+the full lane, with a read-only `contents: read` token). The `gate` job runs whenever
 a public CI run is not cancelled (`!cancelled()`) and passes only when its
 lane's jobs succeeded ([Docs lane](#docs-lane)), so a failed or unexpectedly
 skipped dependency fails it rather than skipping it, while a cancelled run
@@ -230,7 +228,7 @@ own, so a change cannot choose its lane; a base without one takes `full`.
 Pushes, nightly and manual runs always take `full`, so `release-tag` and
 `nightly` never follow the docs lane.
 
-In the docs lane the `check` job is skipped and the `docs` job runs instead:
+In the docs lane the `check` and `a4-build` jobs are skipped and the `docs` job runs instead:
 
 - the release gate as CI's `check.py --release-tags` runs it (Conventional
   Commits since the release tag and the release-tag guard), with the pinned
@@ -245,8 +243,8 @@ In the docs lane the `check` job is skipped and the `docs` job runs instead:
   with the reason it is not a docs check. A path built at run time, or a
   reader that is not Python, escapes that scan.
 
-`gate` passes only when `classify` chose a lane and that lane's job succeeded
-while the other was skipped: `check` for `full`, `docs` for `docs`. Branch
+`gate` passes only when `classify` chose a lane and that lane's jobs succeeded
+while the other was skipped: `check` and `a4-build` for `full`, `docs` for `docs`. Branch
 protection requires `gate` and the separate `pr-title` check. One lane's job is
 always skipped, which makes `success()` false for every later job, so `release-tag` and
 `nightly` read `needs.gate.result` instead.

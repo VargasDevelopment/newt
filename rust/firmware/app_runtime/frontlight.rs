@@ -78,7 +78,7 @@ impl Layout {
 }
 
 enum Contact {
-    Tap { start: Point, last: Point, at: u32, moved: bool },
+    Tap { start: Point, last: Point, moved: bool },
     Slider { start: Point, level: Level, draft: Frontlight },
     Dismiss,
     /// Contact the drawer takes no part in (below the closed swipe band, or
@@ -228,7 +228,7 @@ impl Drawer {
                 let dy = (i32::from(point.y) - i32::from(start.y)).abs();
                 *moved |= dx.max(dy) > i32::from(TouchThresholds::default().tap_slop);
             } else {
-                self.contact = Some(Contact::Tap { start: point, last: point, at: sample.at_ms, moved: false });
+                self.contact = Some(Contact::Tap { start: point, last: point, moved: false });
             }
             return fallback;
         }
@@ -236,11 +236,11 @@ impl Drawer {
         match self.contact.take() {
             Some(Contact::Slider { draft, .. }) => self.save(home, draft),
             Some(Contact::Dismiss) => { self.close(home); }
-            Some(Contact::Tap { start, last, at, moved }) => {
+            Some(Contact::Tap { start, last, moved }) => {
                 let thresholds = TouchThresholds::default();
                 let dx = i32::from(last.x) - i32::from(start.x);
                 let dy = i32::from(last.y) - i32::from(start.y);
-                let tap = !moved && sample.at_ms.wrapping_sub(at) < thresholds.long_press_ms;
+                let tap = !moved;
                 if !self.open {
                     if (tap && layout.grabber().contains(start)) || (dy >= PULL_DISTANCE && dy > dx.abs()) {
                         self.open();
@@ -273,6 +273,14 @@ impl Drawer {
     }
 }
 
+/// The welcome First Breath plays over: first-run Quick Start's first step
+/// (never a journey begun from Settings, even one a card carries to a new
+/// device), not interrupted by a computer setup.
+pub(super) fn welcome_showing(ui: &Application<'_>) -> bool {
+    ui.app.screen == Screen::QuickStart && ui.quick_start.step == newt_core::quick_start::Step::Welcome
+        && !ui.quick_start.from_settings && ui.visit.setup_phase() == crate::computer_setup::Phase::Idle
+}
+
 impl Application<'_> {
     pub(crate) fn frontlight_allowed(&self) -> bool {
         self.app.frontlight && self.visit.setup_phase() == crate::computer_setup::Phase::Idle && match self.app.screen {
@@ -298,14 +306,16 @@ impl Application<'_> {
     }
 
     pub(super) fn take_panel(&mut self, home: &mut Home<'_>, events: &mut Events<'_, '_>,
-        changed: &mut bool,
+        changed: &mut bool, home_painted: bool,
     ) -> Option<PanelAction> {
-        let allowed = self.frontlight_allowed() && !self.home_unseen;
+        let allowed = self.frontlight_allowed() && (!self.home_unseen || home_painted);
         let orientation = self.displayed.orientation();
         let touch = self.displayed.touch.get()?;
-        if touch.held() { return None; }
+        if touch.deferring() { return None; }
         if let Some(action) = touch.take_pending() { return Some(action); }
         while let Some(event) = events.queue.try_receive_panel() {
+            // Any contact ends First Breath before it is handled.
+            home.light.end_breath(&mut home.bus.board);
             if allowed && let Some(drawer) = &mut self.displayed.frontlight {
                 if let PanelEvent::Touch(sample) = event
                     && !touch.accepts(sample.generation)

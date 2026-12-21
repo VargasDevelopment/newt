@@ -15,8 +15,7 @@ export interface Presentation {
   readonly allow: string;
   // How Allow is chosen elsewhere in the steps: "Press Allow on your X3."
   readonly press: 'Press' | 'Tap';
-  // The device in install counts, as readnewt.com's endpoint names it. The
-  // endpoint takes only 'x3' until the A4's launch adds 'a4'.
+  // The device in install counts, as readnewt.com's endpoint names it.
   readonly counted: 'x3' | 'a4';
   // The device's install guide, linked from every page's footer.
   readonly guide: string | null;
@@ -60,10 +59,9 @@ export const presentations: Record<TargetId, Presentation> = {
     firstInstall: null,
     cardPath: x3CardPath,
   },
-  // Installs into the factory layout's inactive 5 MiB slot. Unreleased until
-  // launch (NEWT-109): keep it off the public page and out of production bundles.
+  // Installs into the factory layout's inactive 5 MiB slot.
   'eego-a4': {
-    released: false,
+    released: true,
     looks: 'Touch screen with a Home button',
     allow: 'tap Allow',
     press: 'Tap',
@@ -85,8 +83,11 @@ export const presentations: Record<TargetId, Presentation> = {
 };
 
 // The devices the page installs on: the released ones, in registry order.
-export function offeredDevices(): readonly TargetProfile[] {
-  const offered = deviceRegistry.devices.filter((profile) => presentations[profile.id].released);
+export function offeredDevices(
+  registry: readonly TargetProfile[] = deviceRegistry.devices,
+  shown: Readonly<Record<TargetId, Pick<Presentation, 'released'>>> = presentations,
+): readonly TargetProfile[] {
+  const offered = registry.filter((profile) => shown[profile.id].released);
   if (offered.length === 0) throw new Error('The install page offers no released device');
   return offered;
 }

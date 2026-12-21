@@ -20,7 +20,8 @@ another, on an X3 with its usual storage layout (see
 You need a computer with Chrome or Edge, and a USB cable that carries data.
 
 1. Open the install page:
-   [readnewt.com/install](https://readnewt.com/install/).
+   [readnewt.com/install](https://readnewt.com/install/) and choose
+   **Xteink X3**.
 2. Connect your X3 and wake it. Click **Install Newt**.
 3. Pick your X3 in the list. It shows as "USB JTAG/serial debug unit".
 4. The page checks your X3 and shows what stays and what it replaces. Click
@@ -49,10 +50,13 @@ holds your X3's hardware address.
 If your X3 runs its original Xteink software — including units that don't
 connect over USB, or when using Safari, Firefox, or a phone with a card reader:
 
-1. Open [readnewt.com/install](https://readnewt.com/install/), expand
-   **Install from your SD card**, and click **Download Newt** to save
-   `update.bin` (or download `newt.bin` from the
-   [latest release](https://github.com/VargasDevelopment/newt/releases/latest)
+1. Open [readnewt.com/install](https://readnewt.com/install/), choose
+   **Xteink X3**, expand **Install from your SD card**, and click
+   **Download Newt** to save `update.bin` (or download `newt.bin` from the
+   latest stable release for the X3 on
+   [GitHub Releases](https://github.com/VargasDevelopment/newt/releases) — skip
+   releases marked **Pre-release**; if Latest is an A4-only release, pick the
+   newest stable release that lists `newt.bin` —
    and rename it to `update.bin`). If your browser saves it as
    `update (1).bin`, rename it to `update.bin`.
 2. Charge your X3 first, unplug any USB cable, and turn your X3 completely off
@@ -99,10 +103,12 @@ running stock v5.2.13; other stock versions may behave differently.
 
 ### Already running CrossPoint or CrossInk
 
-1. Download `newt.bin` from the
-   [latest release](https://github.com/VargasDevelopment/newt/releases/latest)
-   (or from **Already running CrossPoint or CrossInk?** on
-   [readnewt.com/install](https://readnewt.com/install/)).
+1. Download `newt.bin` from the latest stable release for the X3 on
+   [GitHub Releases](https://github.com/VargasDevelopment/newt/releases) (skip
+   releases marked **Pre-release**; if Latest is an A4-only release, pick the
+   newest stable release that lists `newt.bin`;
+   or use **Already running CrossPoint or CrossInk?** after choosing **Xteink X3**
+   on [readnewt.com/install](https://readnewt.com/install/)).
 2. Power your X3 off, remove the card, copy `newt.bin` to it, safely eject the
    card, and put it back in your X3.
 3. On the X3, open Settings → System → SD Card Firmware Update, and pick
@@ -114,9 +120,15 @@ Copy EPUB books anywhere on the card.
 
 - **Over Wi-Fi:** save your network in Settings, Wi-Fi. Then open Settings,
   Update, and pick Check GitHub for updates. Newt downloads the update to the
-  card, then offers it to install.
+  card, then offers it to install. If an older X3 build (v0.14.1 or earlier)
+  finds no update while an A4-only release is Latest, update once from the card
+  below.
 - **From the card:** copy `newt.bin` and `newt.manifest` from the latest
-  release to the `Newt/Update` folder on the card.
+  stable release for the X3 on
+  [GitHub Releases](https://github.com/VargasDevelopment/newt/releases) (skip
+  releases marked **Pre-release**; if Latest is an A4-only release, pick the
+  newest stable release that lists `newt.bin`)
+  to the `Newt/Update` folder on the card.
   Create the folder if needed. Then open Settings, Update.
 
 Your books, reading progress and settings stay as they are. Reading never

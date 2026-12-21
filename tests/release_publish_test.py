@@ -929,17 +929,18 @@ class ReleasePublishTests(unittest.TestCase):
             qualification(self.dir, 'bench', A4_IMAGE, A4, from_version=NIGHTLY),
             qualification(self.dir, 'physical-ota', A4_IMAGE, A4, from_version=NIGHTLY))
 
-    def test_stable_refuses_even_qualified_a4_alongside_x3_and_scopes_notes(self):
+    def test_stable_publishes_qualified_a4_alongside_x3_and_scopes_notes(self):
         git, github = FakeGit(), FakeGitHub()
         git.files[REVISION, WHATS_NEW] = TARGET_HEADER
         github.add('v0.2.0-alpha.0', {'newt.bin': IMAGE, 'newt.manifest': MANIFEST}, draft=False,
                    body="## Xteink X3\n\n### What's new\n\n- Reading is faster.\n")
         release = plan({X3.id: self.candidate(X3, IMAGE), A4.id: self.first_a4()}, git=git, github=github)
-        self.assertEqual(release.refusals, ['EEGO A4 is available only in nightly test builds'])
-        self.assertFalse(release.make_latest)
-        with self.assertRaisesRegex(ValueError, 'refused release'):
-            publish(release, self.dir / 'dual', github)
-        self.assertEqual((github.created, github.patched), ([], []))
+        self.assertEqual(release.refusals, [])
+        self.assertTrue(release.make_latest)
+        publish(release, self.dir / 'dual', github)
+        self.assertEqual((len(github.created), github.patched, github.made_latest), (1, [101], True))
+        self.assertEqual({a['name'] for a in github.latest()['assets']},
+                         set(X3_NAMES) | {'newt-eego-a4.bin', 'newt-eego-a4.manifest'})
         x3_notes, a4_notes = release.notes.split('## EEGO A4\n')
         self.assertIn('X3 control changes.', x3_notes)
         self.assertNotIn('A4 frontlight changes.', x3_notes)
@@ -951,32 +952,52 @@ class ReleasePublishTests(unittest.TestCase):
 
     def test_firmware_generator_and_release_notes_agree(self):
         rustc = verify_toolchain(ROOT) / 'rustc'
-        header = TARGET_HEADER.replace('};', '{"Oct 27, 2026",\n{"A4 only."}}, // target=eego-a4\n};')
-        (self.dir / 'whats_new_notes.h').write_text(header)
+        synthetic = TARGET_HEADER.replace(
+            '};',
+            '{"Oct 27, 2026",\n{"A4 only."}}, // target=eego-a4\n'
+            '{"Oct 26, 2026",\n{"X3 only."}}, // target=xteink-x3\n};',
+        )
+        committed = (ROOT / WHATS_NEW).read_text()
         rust_flags = {X3.id: [], A4.id: ['--cfg', 'feature="a4"']}
-        for profile in release_assets.PROFILES.values():
-            with self.subTest(target=profile.id):
-                generator = self.dir / 'generate-notes'
-                subprocess.run([str(rustc), '--edition=2024', *rust_flags[profile.id], str(ROOT / 'rust/device-ui/build.rs'),
-                                '-o', str(generator)], check=True)
-                subprocess.run([str(generator)], cwd=self.dir, env={**os.environ, 'OUT_DIR': str(self.dir)},
-                               capture_output=True, check=True)
-                generated = (self.dir / 'whats_new.rs').read_text()
-                updates = []
-                for block in generated.split('WhatsNewUpdate { date: ')[1:]:
-                    date, *notes = [release_publish.json.loads(string) for string in re.findall(r'"(?:[^"\\]|\\.)*"', block)]
-                    updates.append((date, notes))
-                self.assertEqual(updates, whats_new(header, profile.id))
+        for label, header in (('synthetic', synthetic), ('committed', committed)):
+            (self.dir / 'whats_new_notes.h').write_text(header)
+            by_target = {}
+            for profile in release_assets.PROFILES.values():
+                with self.subTest(case=label, target=profile.id):
+                    generator = self.dir / 'generate-notes'
+                    subprocess.run([str(rustc), '--edition=2024', *rust_flags[profile.id],
+                                    str(ROOT / 'rust/device-ui/build.rs'), '-o', str(generator)], check=True)
+                    subprocess.run([str(generator)], cwd=self.dir, env={**os.environ, 'OUT_DIR': str(self.dir)},
+                                   capture_output=True, check=True)
+                    generated = (self.dir / 'whats_new.rs').read_text()
+                    updates = []
+                    for block in generated.split('WhatsNewUpdate { date: ')[1:]:
+                        date, *notes = [release_publish.json.loads(string)
+                                        for string in re.findall(r'"(?:[^"\\]|\\.)*"', block)]
+                        updates.append((date, notes))
+                    expected = whats_new(header, profile.id)
+                    self.assertEqual(updates, expected)
+                    self.assertTrue(all(notes for _, notes in updates))
+                    by_target[profile.id] = updates
+            if label == 'synthetic':
+                self.assertNotIn('Oct 27, 2026', [date for date, _ in by_target[X3.id]])
+                self.assertIn('Oct 26, 2026', [date for date, _ in by_target[X3.id]])
+                self.assertIn('Oct 27, 2026', [date for date, _ in by_target[A4.id]])
+                self.assertNotIn('Oct 26, 2026', [date for date, _ in by_target[A4.id]])
+            else:
+                for profile in release_assets.PROFILES.values():
+                    self.assertTrue(by_target[profile.id], profile.id)
 
-    def test_stable_refuses_a4_alone_and_reserves_legacy_names(self):
+    def test_stable_a4_alone_publishes_and_reserves_legacy_names(self):
         github = FakeGitHub()
         release = plan({A4.id: self.first_a4()}, git=FakeGit(), github=github)
-        self.assertEqual(release.refusals, ['EEGO A4 is available only in nightly test builds'])
-        self.assertFalse(release.make_latest)
+        self.assertEqual(release.refusals, [])
+        self.assertTrue(release.make_latest)
         self.assertEqual(set(release.files()), {'newt-eego-a4.bin', 'newt-eego-a4.manifest', 'NOTICES.txt'})
-        with self.assertRaisesRegex(ValueError, 'refused release'):
-            publish(release, self.dir / 'stable', github)
-        self.assertEqual((github.created, github.patched), ([], []))
+        publish(release, self.dir / 'stable', github)
+        self.assertEqual((len(github.created), github.patched, github.made_latest), (1, [100], True))
+        self.assertEqual({a['name'] for a in github.latest()['assets']},
+                         {'newt-eego-a4.bin', 'newt-eego-a4.manifest', 'NOTICES.txt'})
 
     def test_dual_nightly_uses_wifi_build_and_signals_only_verified_publication(self):
         inputs = nightly_inputs()
@@ -1003,7 +1024,8 @@ class ReleasePublishTests(unittest.TestCase):
                     self.assertEqual(outputs.read_text(), '', case)
         shown = github.release_for('v' + NIGHTLY)
         self.assertEqual((github.made_latest, shown['draft'], shown['prerelease']), (False, False, True))
-        self.assertIn('EEGO A4 is available for development testing only. It is not officially supported.', shown['body'])
+        self.assertNotIn('development testing only', shown['body'])
+        self.assertNotIn('not officially supported', shown['body'])
         self.assertEqual({a['name'] for a in shown['assets']}, set(X3_NAMES) | {'newt-eego-a4.bin', 'newt-eego-a4.manifest'})
         expected = {'version': NIGHTLY}
         for target, candidate in inputs.items():
@@ -1101,6 +1123,7 @@ class ReleasePublishTests(unittest.TestCase):
             with self.subTest(message=message):
                 release = plan({X3.id: x3, A4.id: candidate}, git=FakeGit(), github=github)
                 self.assertTrue(any(message in refusal for refusal in release.refusals), release.refusals)
+                self.assertFalse(release.make_latest)
                 with self.assertRaisesRegex(ValueError, 'refused release'):
                     publish(release, self.dir / 'refused', github)
                 self.assertEqual((github.created, github.patched), ([], []))

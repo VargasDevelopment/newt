@@ -12,7 +12,7 @@ from preview_reader_wake_support import (
 )
 from gate_tier import negative_controls
 from preview_driver import DOWN
-from preview_perf_p6_regression_test import QUICK_BYTES, bound, epub_bytes, run, seed_history
+from preview_perf_p6_regression_test import QUICK_BYTES, STATS_SNAPSHOT_OPENS, bound, epub_bytes, run, seed_history
 from preview_reader_exit_budget_test import NO_DURABLE_RESTORE
 from preview_reader_perf_p1_test import drop_pages, make_large_lantern_world, make_large_synthetic_world
 from preview_reader_reimport_test import diag_of, screen_of, selected_book_id
@@ -75,9 +75,9 @@ def insights(binary, world):
         assert opened == [(start, month) for month in months], f'archive reads by step: {opened}'
         assert not any(row.startswith('card-stat ') for rows in calls[start:end + 1] for row in rows), (
             'unexpected card stat while browsing Insights')
-        bound('enter Stats', steps[start], 26, 150)
+        bound('enter Stats', steps[start], len(months) + STATS_SNAPSHOT_OPENS, 150)
         for index in range(start + 1, end):
-            bound(f'Insights step {index}', steps[index], 2, 6)
+            bound(f'Insights step {index}', steps[index], STATS_SNAPSHOT_OPENS, 6)
         bound('leave Stats', steps[end], 0, 0)
 
 
