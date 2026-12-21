@@ -157,7 +157,11 @@ fn load_record<B: StatsBackend>(store: &mut B, out: &mut Record) -> StatsLoad {
         NAMESPACE,
         MAGIC,
         |b| decode_record(b).is_some(),
-        |b| *out = decode_record(b).expect("validated record"),
+        |b| {
+            if let Some(record) = decode_record(b) {
+                *out = record;
+            }
+        },
     )
 }
 
