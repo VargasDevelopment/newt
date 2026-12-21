@@ -5,14 +5,19 @@ N16R8 (16 MiB flash and 8 MiB octal PSRAM). It enables offline reading,
 the embedded sample and, in the Wi-Fi build, online updates. Physical acceptance is tracked
 in NEWT-109.
 
-The A4 keeps its factory partition table at `0x8000`. Its two 5 MiB app slots
+The A4 build uses the factory partition table. Its two 5 MiB app slots
 start at `0x10000` and `0x510000`. Newt reserves 10% rounded up to whole
 4 KiB sectors, leaving 4,718,592 bytes per image. The stock fonts begin
 immediately after app1 at `0xa10000`, followed by SPIFFS at `0xef0000` and
 the core dump at `0xff0000`. The build verifies `partitions.bin` against
 the device registry. Never flash it onto an A4. The [bench tool](bench-flash.md#eego-a4)
-can inspect slots and install the reviewed `a4-wifi-update` image with
+can inspect factory slots and install the reviewed `a4-wifi-update` image with
 `--target eego-a4`. It verifies the boot without DEV USB.
+
+The web installer and on-device updater also recognize the exact CrossPoint
+2.1.0 A4 table at `0x8000`. It has two 6.25 MiB slots at `0x10000` and
+`0x650000`. They leave that table in place. The same 4,718,592-byte Newt
+image limit applies to both layouts.
 
 Use the project's pinned PlatformIO view and an already provisioned S3 toolchain
 store. The store contains its provenance receipt, the Xtensa GCC 14.2.0 toolchain

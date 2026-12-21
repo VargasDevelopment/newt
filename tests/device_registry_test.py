@@ -18,10 +18,15 @@ from device_profiles import partition_table
 from gate_tier import negative_controls
 from run_support import Run, verify_tools
 
-PARTITIONS = ('x3_existing_partitions.csv', 'a4_partitions.csv')
+PARTITIONS = (
+    ('x3_existing_partitions.csv', '334c9553e2799107ed33eb9057f8661c6dd757c662a661edac6c73bb99ae7d5e'),
+    ('a4_partitions.csv', '71f9ca09809477ffaf57c3b51cc2ddce1f0c1e0091988832383da868a3bcf994'),
+    ('a4_crosspoint_partitions.csv', 'bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce'),
+)
 COPIES = (
     ('installer/src/device-registry.ts', b'Xteink X3', b'Xteink X4'),
     ('tools/devices.json', b'"chipId": 5', b'"chipId": 9'),
+    ('tools/devices.json', b'bd0f7954', b'bd0f7955'),
     ('rust/salamander/device/native/device_mark.h', b'NEWT-X3-APP', b'NEWT-X4-APP'),
 )
 
@@ -34,24 +39,29 @@ def check_profiles():
         ('xteink-x3', 5, b'NEWT-X3-APP\0', True),
         ('eego-a4', 9, b'NEWT-A4-APP\0', False),
     ]
-    for profile, partitions in zip(registry['devices'], PARTITIONS, strict=True):
+    x3, a4 = registry['devices']
+    assert x3['alternateLayouts'] == []
+    crosspoint, = a4['alternateLayouts']
+    for profile in (x3, a4):
+        slots = profile['slots']
+        assert slots['usableBytes'] == usable_flash(slots['bytes'])
+    assert x3['slots']['usableBytes'] == 7_016_448
+    assert a4['slots']['usableBytes'] == 4_718_592 <= crosspoint['slots']['bytes']
+    for layout, (partitions, digest) in zip((x3, a4, crosspoint), PARTITIONS, strict=True):
         rows = (ROOT / 'rust/firmware' / partitions).read_text().splitlines()
         offsets = {name: (int(at, 0), int(size, 0))
                    for name, _, _, at, size, _ in csv.reader(row for row in rows if not row.startswith('#'))}
-        slots = profile['slots']
+        slots = layout['slots']
         assert offsets['otadata'] == (slots['otadata'], 8192), partitions
-        assert [(row['label'], row['offset'], row['size']) for row in profile['partitions']] == [
+        assert [(row['label'], row['offset'], row['size']) for row in layout['partitions']] == [
             (name, at, size) for name, (at, size) in offsets.items()], partitions
         assert [offsets[f'app{idx}'] for idx in range(2)] == [
             (at, slots['bytes']) for at in slots['offsets']], partitions
-        assert slots['usableBytes'] == usable_flash(slots['bytes']), partitions
-        # The firmware installs only under this table (board/image.rs table_is_current).
-        assert profile['partitionTableSha256'] == hashlib.sha256(partition_table(profile['partitions'])).hexdigest(), partitions
-    assert registry['devices'][0]['slots']['usableBytes'] == 7_016_448
+        assert layout['partitionTableSha256'] == hashlib.sha256(partition_table(layout['partitions'])).hexdigest() == digest, partitions
 
 
 def check_drift(binary, scratch):
-    for name in PARTITIONS:
+    for name, _ in PARTITIONS:
         directory = scratch / 'rust/firmware'
         directory.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / 'rust/firmware' / name, directory / name)

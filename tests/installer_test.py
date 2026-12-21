@@ -61,16 +61,21 @@ CONTROLS = {
         ('src/session.ts', 'if (firmware.target !== profile.id) return', 'if (false && firmware.target !== profile.id) return'),
     "another device's chip reaches the install survey":
         ('src/session.ts', 'if (device.chip !== romChip(profile)) return', 'if (false && device.chip !== romChip(profile)) return'),
-    'the survey installs on a device it did not identify':
-        ('src/session.ts', 'if (identifyTarget(device.chip, device.flashBytes, table) !== profile.id)',
-         'if (false && identifyTarget(device.chip, device.flashBytes, table) !== profile.id)'),
+    'the survey ignores the identified device':
+        ('src/session.ts', 'if (matched?.id !== profile.id)', 'if (false)'),
     "the install writes at the X3's addresses whatever its device":
-        ('src/session.ts', 'const layout = slotLayout(profile);',
-         'const layout = slotLayout({ ...profile, slots: { ...profile.slots, otadata: 0xe000, offsets: [0x10000, 0x780000] } });'),
+        ('src/partitions.ts', 'const { otadata, bytes: size, offsets: [app0, app1] } = layout.slots;',
+         'const [otadata, size, app0, app1] = [0xe000, 0x770000, 0x10000, 0x780000];'),
+    'the survey installs on an unidentified table':
+        ('src/partitions.ts', '  return null;\n}\n\nexport function slotLayout', '  return slotLayout(profile);\n}\n\nexport function slotLayout'),
+    "the install uses the factory slots for every table":
+        ('src/partitions.ts', 'return slotLayout(layout);', 'return slotLayout(profile);'),
     'identification picks one of two matching devices':
-        ('src/identify.ts', 'return only && others.length === 0 ? only.id', 'return only ? only.id'),
+        ('src/identify.ts', 'return only && others.length === 0 ? only', 'return only ? only'),
     "identification accepts another device's partition table":
-        ('src/identify.ts', '&& isProfileTable(table, profile),', '),'),
+        ('src/partitions.ts', 'if (tableBytes(layout.partitions).every((byte, i) => byte === bytes[i]))', 'if (true)'),
+    'the running image check uses the factory slot size':
+        ('src/image.ts', 'walk(data, slot.size, profile)', 'walk(data, profile.slots.bytes, profile)'),
     "the plan installs beside another device's Newt in the boot slot":
         ('src/slots.ts', "kind === 'invalid' || kind === 'wrong-device')", "kind === 'invalid')"),
     "the page starts the flasher stub on another device's chip":
@@ -89,9 +94,9 @@ CONTROLS = {
     'a Newt release consumes the reserved sectors':
         ('src/image.ts', 'data.length > profile.slots.usableBytes', 'data.length > profile.slots.bytes'),
     'a Newt file chosen as another firmware fills the reserve':
-        ('src/image.ts', 'if (length > imageCeiling(identity, profile))', 'if (length > profile.slots.bytes)'),
+        ('src/image.ts', 'if (length > imageCeiling(identity, profile, largest))', 'if (length > profile.slots.bytes)'),
     'the survey lets a Newt image fill the reserve':
-        ('src/session.ts', 'if (firmware.image.length > imageCeiling(firmware.identity, profile))',
+        ('src/session.ts', 'if (firmware.image.length > imageCeiling(firmware.identity, profile, layout.slots[found.target].size))',
          'if (firmware.image.length > profile.slots.bytes)'),
     'foreign Newt files can be chosen as another firmware':
         ('src/image.ts', "if (identity.kind === 'wrong-device') return { ok: false, problem: 'other-device-newt' };", ''),

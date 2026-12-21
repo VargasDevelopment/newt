@@ -147,7 +147,7 @@ log" button saves the log as one file.
 
 ## Known tables
 
-Each device's table is its profile's `partitions` in the generated registry
+The generated registry lists each device's `partitions` and `alternateLayouts`
 (`src/device-registry.ts`, from `rust/salamander/device/registry.rs`). Only
 the X3 factory table is accepted on an X3. The CrossPoint flasher also accepts
 the X4 table on an X3 (app1 at 0x650000), so some X3s may carry it. The page
@@ -168,16 +168,15 @@ words for Allow on its prompt, its install guide, other firmware for it, what
 its first install promises, and its SD card install, if any
 (`src/card-path.ts` is the X3's).
 
-The registry matches the factory table measured on an EEGO A4 running
-V1.1.7. A unit with that chip, flash size and table passes identification.
-The A4 installs on that factory layout, as the X3 does on its own: with stock
-running from app0, an install writes app1 at `0x510000` and the selection
-sector, and nothing else (`guardWrite`). A Newt image may fill at most the
-4,718,592 usable bytes of the 5 MiB slot. The page never writes the partition
-table, bootloader or NVS. Newt's updates use both slots, so the A4's first
-install promises no spare: the page says Newt replaces EEGO's firmware,
-offers no other firmware, and links the guide's backup section
-(`docs/INSTALL-A4.md`).
+On a 16 MiB EEGO A4 the page accepts the factory table measured on V1.1.7
+and the table written by the CrossPoint 2.1.0 web installer. Both start app0
+at `0x10000`. The factory slots are 5 MiB with app1 at `0x510000`. CrossPoint
+slots are 6.25 MiB with app1 at `0x650000`. The page checks the running
+firmware against the matched slot size and writes only the inactive slot
+and one selection sector. It never writes the table, bootloader or NVS.
+Newt keeps the same 4,718,592-byte limit on both layouts. Its first update
+overwrites the previous firmware. The page offers only Newt and links to
+the backup instructions in `docs/INSTALL-A4.md`.
 
 Both `xteink-x3` and `eego-a4` are released (`released: true`) and offered on
 the public page. Production Vite builds exclude any device marked

@@ -27,6 +27,7 @@
         {"type": 1, "subtype": 3, "offset": 16711680, "size": 65536, "label": "coredump", "flags": 0}
       ],
       "partitionTableSha256": "334c9553e2799107ed33eb9057f8661c6dd757c662a661edac6c73bb99ae7d5e",
+      "alternateLayouts": [],
       "legacyReleaseAlias": true
     },
     {
@@ -53,6 +54,20 @@
         {"type": 1, "subtype": 3, "offset": 16711680, "size": 65536, "label": "coredump", "flags": 0}
       ],
       "partitionTableSha256": "71f9ca09809477ffaf57c3b51cc2ddce1f0c1e0091988832383da868a3bcf994",
+      "alternateLayouts": [
+        {
+          "slots": {"offsets": [65536, 6619136], "bytes": 6553600, "otadata": 57344},
+          "partitions": [
+            {"type": 1, "subtype": 2, "offset": 36864, "size": 20480, "label": "nvs", "flags": 0},
+            {"type": 1, "subtype": 0, "offset": 57344, "size": 8192, "label": "otadata", "flags": 0},
+            {"type": 0, "subtype": 16, "offset": 65536, "size": 6553600, "label": "app0", "flags": 0},
+            {"type": 0, "subtype": 17, "offset": 6619136, "size": 6553600, "label": "app1", "flags": 0},
+            {"type": 1, "subtype": 130, "offset": 13172736, "size": 3538944, "label": "spiffs", "flags": 0},
+            {"type": 1, "subtype": 3, "offset": 16711680, "size": 65536, "label": "coredump", "flags": 0}
+          ],
+          "partitionTableSha256": "bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce"
+        }
+      ],
       "legacyReleaseAlias": false
     }
   ]

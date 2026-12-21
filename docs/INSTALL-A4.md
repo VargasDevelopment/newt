@@ -7,13 +7,13 @@
 
 # Install Newt on your A4
 
-Newt is firmware for the EEGO A4. It replaces EEGO's firmware on your A4.
+Newt is firmware for the EEGO A4. It replaces the firmware on your A4.
 Your books on the card stay as they are. So do your A4's storage layout,
 identity, calibration and power settings: the install writes only Newt and
 the record of which firmware starts.
 
-If you want to keep a copy of EEGO's firmware, [back up your A4](#back-up-your-a4)
-first. Newt can't put EEGO's firmware back for you.
+If you want to keep your current firmware, [back up your A4](#back-up-your-a4)
+first. Newt can't restore it for you.
 
 ## With the install page
 
@@ -51,7 +51,7 @@ change the font, text size, or orientation.
 ## Back up your A4
 
 A backup is a copy of everything in your A4's memory (16 MB). Make it before
-you install if you might want EEGO's firmware again. You need Python and
+you install if you might want your current firmware again. You need Python and
 [esptool](https://docs.espressif.com/projects/esptool/).
 
 1. Connect your A4 and wake it.
@@ -84,8 +84,8 @@ upload it or share it.
 Your books, reading progress and settings stay as they are. Reading never
 needs Wi-Fi.
 
-Newt's first update writes over EEGO's firmware, which the install left in
-your A4's other slot.
+Newt's first update writes over the firmware you were running before you
+installed Newt, such as EEGO's firmware or CrossPoint.
 
 ## If the page refuses
 
@@ -93,8 +93,8 @@ your A4's other slot.
   **Install on your X3**.
 - **"Your A4 is in the middle of a change":** restart it, wait for its home
   screen, then try again.
-- **"This A4 is set up differently":** its storage layout is not the A4's
-  factory one, so nothing was written.
+- **"This A4 is set up differently":** the page didn't recognize its storage
+  layout, so nothing was written.
   [Open an issue](https://github.com/VargasDevelopment/newt/issues) with the
   error message, and keep the debug log in case we ask for it.
 

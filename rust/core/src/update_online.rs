@@ -15,7 +15,7 @@ mod test_builds_tests;
 
 pub const URL_BYTES: usize = 2048;
 pub const READ_BYTES: usize = 2048;
-pub const USABLE_SLOT_BYTES: u32 = salamander_device::CURRENT.slots.usable_bytes;
+pub const USABLE_SLOT_BYTES: u32 = salamander_device::CURRENT.usable_bytes;
 pub const SLOT_HEAD_BYTES: u32 = 512;
 
 /// The Developer page's Test builds choice. On, the check reads this target's

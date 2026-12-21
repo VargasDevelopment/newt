@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! From the repository root, run this example with --write to regenerate the device registry.
 use salamander_device::{
-    APP_MARK_FORMAT, ButtonSet, CATALOG_ORIGIN, Capability, RELEASE_SOURCE, TARGETS, Target, TargetProfile,
+    APP_MARK_FORMAT, ButtonSet, CATALOG_ORIGIN, Capability, PartitionLayout, RELEASE_SOURCE, TARGETS, Target, TargetProfile,
 };
 use std::{env, error::Error, ffi::CStr, fs, process::ExitCode};
 
@@ -46,6 +46,19 @@ fn partitions_json(path: &str) -> Result<String, Box<dyn Error>> {
     Ok(rows.join(",\n"))
 }
 
+fn layout_json(slots: &PartitionLayout, usable: Option<u32>) -> Result<String, Box<dyn Error>> {
+    let reserve = usable.map_or_else(String::new, |bytes| format!(r#", "usableBytes": {bytes}"#));
+    Ok(format!(r#"      "slots": {{"offsets": {offsets:?}, "bytes": {bytes}{reserve}, "otadata": {otadata}}},
+      "partitions": [
+{partitions}
+      ],
+      "partitionTableSha256": {table_sha256:?}"#,
+        offsets = slots.offsets, bytes = slots.bytes, otadata = slots.otadata,
+        partitions = partitions_json(slots.partition_csv)?,
+        table_sha256 = slots.partition_table_sha256.map(|byte| format!("{byte:02x}")).concat(),
+    ))
+}
+
 fn profile_json(profile: TargetProfile) -> Result<String, Box<dyn Error>> {
     let identity = profile.target.identity();
     let display = profile.display;
@@ -67,7 +80,13 @@ fn profile_json(profile: TargetProfile) -> Result<String, Box<dyn Error>> {
     let capabilities = Capability::ALL
         .map(|capability| format!("{}: {}", quoted(capability.key()), profile.has(capability)))
         .join(", ");
-    let slots = profile.slots;
+    let (primary, alternates) = profile.layouts.split_first().ok_or("Missing build layout")?;
+    let alternates = alternates.iter().map(|layout| {
+        let json = layout_json(layout, None)?;
+        let nested = json.replace("\n", "\n    ");
+        Ok(format!("\n        {{\n    {nested}\n        }}"))
+    }).collect::<Result<Vec<_>, Box<dyn Error>>>()?.join(",");
+    let alternates = if alternates.is_empty() { alternates } else { format!("{alternates}\n      ") };
     let mapped = profile.app_image.mapped_ranges.map(|range| [range.start, range.end]);
     Ok(format!(r#"    {{
       "id": {id},
@@ -82,11 +101,8 @@ fn profile_json(profile: TargetProfile) -> Result<String, Box<dyn Error>> {
                   "safe": {{"top": {top}, "right": {right}, "bottom": {bottom}, "left": {left}}}}},
       "input": {{"buttons": {buttons:?}, "hintRail": {rail}, "homeKey": {home_key}, "touch": {touch}}},
       "capabilities": {{{capabilities}}},
-      "slots": {{"offsets": {offsets:?}, "bytes": {bytes}, "usableBytes": {usable_bytes}, "otadata": {otadata}}},
-      "partitions": [
-{partitions}
-      ],
-      "partitionTableSha256": {table_sha256:?},
+{primary},
+      "alternateLayouts": [{alternates}],
       "legacyReleaseAlias": {alias}
     }}"#,
         id = quoted(identity.id), name = quoted(identity.name), short_name = quoted(identity.short_name),
@@ -96,10 +112,8 @@ fn profile_json(profile: TargetProfile) -> Result<String, Box<dyn Error>> {
         width = screen.width, height = screen.height,
         top = safe.top, right = safe.right, bottom = safe.bottom, left = safe.left,
         home_key = input.home_key,
-        offsets = slots.offsets, bytes = slots.bytes, usable_bytes = slots.usable_bytes,
-        otadata = slots.otadata, alias = profile.legacy_release_alias,
-        partitions = partitions_json(profile.partition_csv)?,
-        table_sha256 = profile.partition_table_sha256.map(|byte| format!("{byte:02x}")).concat(),
+        primary = layout_json(primary, Some(profile.usable_bytes))?,
+        alias = profile.legacy_release_alias,
     ))
 }
 

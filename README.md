@@ -13,8 +13,8 @@
 
 Newt is offline-first reading firmware for the Xteink X3 and the EEGO A4. On
 an X3, it installs into the spare app slot, so the firmware you run today stays
-on the device and Newt's Settings can restart into it. On an A4, it replaces
-EEGO's firmware.
+on the device and Newt's Settings can restart into it. On an A4, Newt replaces
+your current firmware, such as EEGO's firmware or CrossPoint.
 
 Newt is actively developed.
 [Suggestions, feedback and bug reports](https://github.com/VargasDevelopment/newt/issues)
@@ -85,9 +85,9 @@ Pick your reader and follow the steps:
   releases marked **Pre-release**; if Latest is an A4-only release, pick the
   newest stable release that lists `newt.bin`).
   [INSTALL.md](docs/INSTALL.md) walks through both.
-- **EEGO A4:** replaces EEGO's firmware while keeping your books on the card
+- **EEGO A4:** replaces your current firmware while keeping your books on the card
   and your A4's storage layout, identity, calibration and power settings. If
-  you might want EEGO's firmware again, back up your A4 before installing. The
+  you might want it back, back up your A4 before installing. The
   A4 has no SD card install. [INSTALL-A4.md](docs/INSTALL-A4.md) walks through
   installing and backing up.
 
@@ -147,8 +147,8 @@ To go back after that, you need its `.bin` file, so get it before you update.
 To come back to Newt from another firmware, install it the same way you
 first did.
 
-On an **EEGO A4**, Newt can't put EEGO's firmware back for you. Make a full
-backup before installing if you might want EEGO's firmware again
+On an **EEGO A4**, Newt can't restore your previous firmware. Make a full
+backup before installing if you might want it again
 ([INSTALL-A4.md](docs/INSTALL-A4.md#back-up-your-a4)).
 
 ## Build from source

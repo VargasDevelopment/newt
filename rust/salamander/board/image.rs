@@ -96,16 +96,16 @@ impl<'sdk> ImagePartitions<'_, 'sdk> {
         Self::bytes(*self.app.get(slot).ok_or(Error::Mode)?)
     }
     pub fn ota_bytes(&self) -> Result<u32, Error> { Self::bytes(self.ota) }
-    /// Whether the partition table the bootloader reads is byte for byte this
-    /// build's, the rule the install page also applies. Only then do the
-    /// registry's slots, otadata and usable cap describe the device; any other
-    /// table (hand-made, torn or repartitioned) is one no build was checked on.
+    /// Both SDK slots must agree with the exact table the bootloader reads,
+    /// including the MD5 entry and erased tail.
     #[cfg(feature = "a4")]
-    pub fn table_is_current(&self) -> bool {
+    pub fn table_is_current(&self, slot_bytes: u32) -> bool {
+        use salamander_device::CURRENT;
         let mut digest = [0; 32];
         // SAFETY: one live 32-byte output for this synchronous call.
         result(unsafe { nb_image_table_sha256(digest.as_mut_ptr()) }).is_ok()
-            && digest == salamander_device::CURRENT.partition_table_sha256
+            && CURRENT.layouts.iter()
+                .any(|layout| layout.bytes == slot_bytes && layout.partition_table_sha256 == digest)
     }
     fn read(partition: *const c_void, at: u32, out: &mut [u8]) -> Result<(), Error> {
         // SAFETY: SDK descriptor and exclusive output cover this synchronous
