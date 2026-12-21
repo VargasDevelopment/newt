@@ -92,6 +92,26 @@ pub fn stats_month_namespace(month: u16) -> Namespace {
     Namespace(n)
 }
 
+/// Inverse of `stats_month_namespace`: parses strict lowercase `smYYYYMM` with
+/// `YYYY` in `2026..=2099` and `MM` in `01..=12` into `FIRST_MONTH..=LAST_MONTH`.
+pub fn parse_stats_month_namespace(name: &str) -> Option<u16> {
+    let b = name.as_bytes();
+    if b.len() != 8 || &b[..2] != b"sm" || !b[2..].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let year = u16::from(b[2] - b'0') * 1000
+        + u16::from(b[3] - b'0') * 100
+        + u16::from(b[4] - b'0') * 10
+        + u16::from(b[5] - b'0');
+    let m = u16::from(b[6] - b'0') * 10 + u16::from(b[7] - b'0');
+    if !(2026..=2099).contains(&year) || !(1..=12).contains(&m) {
+        return None;
+    }
+    let month = year * 12 + m - 1;
+    debug_assert!((FIRST_MONTH..=LAST_MONTH).contains(&month));
+    Some(month)
+}
+
 // The two-slot protocol runs once behind `dyn`; each record kind adds only a
 // thin wrapper that owns its fixed-size buffers. This keeps one copy in flash.
 struct Slots<'a> {

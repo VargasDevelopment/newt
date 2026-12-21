@@ -87,6 +87,17 @@ CONTROLS = (
      "        }\n"
      "        let mut proposed = candidate;\n        let mut progress_store",
      "turn", "does not resolve"),
+    ("archive_rediscovery_bypassed", "core/src/reading_stats_service.rs",
+     '    }) && (!recover_archives\n'
+     '        || store.for_each_namespace_cancellable("sm", &mut check_cancel, &mut |s, n| {\n'
+     '            scan.month(s, n)\n'
+     '        }));',
+     '    }) && (!recover_archives\n'
+     '        || true\n'
+     '        || store.for_each_namespace_cancellable("sm", &mut check_cancel, &mut |s, n| {\n'
+     '            scan.month(s, n)\n'
+     '        }));',
+     "stats_corrupt_ledger_recovers_archive", "active month"),
 )
 
 

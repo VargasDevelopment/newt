@@ -68,6 +68,8 @@ mod statistics_store_tests;
 pub mod external_progress_store;
 
 pub mod reading_stats_service;
+#[cfg(test)]
+mod reading_stats_service_tests;
 pub mod reading_stats_once;
 pub mod stats_service_backend;
 pub mod reading_stats_sync;
