@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Frozen global/source recovery order; CrossInk files are never rewritten.
-use super::{ImportResult, qualified};
+use super::{ImportResult, daily, qualified::{Target, select}};
 use super::io::{Files, Found, Path, read_file};
 use crate::crossink_stats as ci;
 use core::ffi::CStr;
@@ -11,10 +11,13 @@ pub(super) fn read_global<F: Files>(
     copy: &mut ci::CrossInkGlobalCopy,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<bool, ImportResult> {
-    if let Some((slot, size)) = qualified::select(files, root, None, &mut copy.bytes, cancelled)? {
-        copy.status = ci::CrossInkStatus::Imported;
-        copy.candidate = slot;
-        copy.size = size;
+    if let Some(reader) = select(files, root, Target::Global(copy), cancelled)? {
+        if usize::from(copy.size) == ci::GLOBAL_BYTES {
+            let id = reader.split(|&b| b == 0).next().unwrap_or_default();
+            let path = Path::new(&[root.to_bytes(), b"/.crosspoint/daily_reading_", id]);
+            let dir = path.c_str().map_err(|_| ImportResult::Unavailable)?;
+            daily::enrich(files, dir, &mut copy.bytes, cancelled)?;
+        }
         return Ok(true);
     }
     let mut found = false;
@@ -67,10 +70,7 @@ pub(super) fn read_source<F: Files>(
     copy: &mut ci::CrossInkCopy<{ ci::BOOK_BYTES }>,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<bool, ImportResult> {
-    if let Some((slot, size)) = qualified::select(files, root, Some(name), &mut copy.bytes, cancelled)? {
-        copy.status = ci::CrossInkStatus::Imported;
-        copy.candidate = slot;
-        copy.size = size;
+    if select(files, root, Target::Book(name, copy), cancelled)?.is_some() {
         return Ok(true);
     }
     let candidates = [

@@ -47,7 +47,7 @@ pub(super) fn enrich<F: Files>(
     visit_files(files, dir, cancelled, |files, name| {
         if let Some(day) = legacy_day(name) {
             let mut b = [0; 13];
-            if read_entry(files, dir, name, &mut b)? == 13 && b[0] == 1
+            if read_entry(files, dir.to_bytes(), name, &mut b)? == 13 && b[0] == 1
                 && get32(&b, 1) != 0 && get32(&b, 5) <= get32(&b, 1)
                 && crate::wire::fnv1a_seeded(&b[..9], 2_166_136_261 ^ day) == get32(&b, 9)
             {
@@ -69,7 +69,7 @@ pub(super) fn enrich<F: Files>(
         for slot in [b'a', b'b'] {
             file[8] = slot;
             let mut bytes = [0; 264];
-            let n = read_entry(files, dir, &file, &mut bytes)?;
+            let n = read_entry(files, dir.to_bytes(), &file, &mut bytes)?;
             // The a entry handles both slots when present.
             if slot == b'a' && name[8] == b'b' && n != 0 { return Ok(()); }
             if n == bytes.len() && let Some((generation, days)) = month(&bytes, first, count)

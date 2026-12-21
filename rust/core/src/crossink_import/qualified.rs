@@ -7,7 +7,42 @@ use crate::crossink_stats::{self as ci, CrossInkCandidate as Slot};
 use crate::wire::{crc32, get32};
 use core::ffi::CStr;
 
-type Reader = [u8; 21];
+pub(super) type Reader = [u8; 21];
+
+pub(super) enum Target<'a> {
+    Global(&'a mut ci::CrossInkGlobalCopy),
+    Book(&'a [u8], &'a mut ci::CrossInkCopy<{ ci::BOOK_BYTES }>),
+}
+
+impl Target<'_> {
+    fn payload_size(&self, version: u8) -> Option<usize> {
+        let sizes: &[usize] = match self {
+            Self::Global(_) => &[13, 17, ci::GLOBAL_BYTES, 175],
+            Self::Book(..) => &[11, 12, 16, 69, ci::BOOK_BYTES, 75, 91],
+        };
+        sizes.get(usize::from(version.checked_sub(1)?)).copied()
+    }
+
+    fn retain(&mut self, data: &[u8], slot: Slot) {
+        fn set<const N: usize>(copy: &mut ci::CrossInkCopy<N>, data: &[u8], slot: Slot) {
+            copy.bytes[..data.len()].copy_from_slice(data);
+            copy.bytes[data.len()..].fill(0);
+            copy.size = data.len() as u8;
+            copy.status = ci::CrossInkStatus::Imported;
+            // A recovered temp represents the primary CrossInk would promote.
+            // Only legacy v5 book copies have a durable Temp representation.
+            copy.candidate = if slot == Slot::Temp && data.len() != ci::BOOK_BYTES {
+                Slot::Primary
+            } else {
+                slot
+            };
+        }
+        match self {
+            Self::Global(copy) => set(copy, data, slot),
+            Self::Book(_, copy) => set(copy, data, slot),
+        }
+    }
+}
 
 fn reader(id: &[u8]) -> Option<Reader> {
     if id != b"crossink-simulator" {
@@ -25,7 +60,7 @@ pub(super) fn newer(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) > 0
 }
 
-fn owner<F: Files>(files: &mut F, directory: &CStr) -> Result<Option<Reader>, ImportResult> {
+fn owner<F: Files>(files: &mut F, directory: &[u8]) -> Result<Option<Reader>, ImportResult> {
     for name in [b"stats_origin.bin".as_slice(), b"stats_origin.bin.tmp", b"stats_origin.bin.bak"] {
         let mut b = [0; 37];
         if read_entry(files, directory, name, &mut b)? == 37 && b[0] == 1 && get32(&b, 33) == crc32(&b[..33]) {
@@ -46,7 +81,7 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn parse(name: &[u8], global: bool) -> Option<Self> {
+    fn parse(name: &[u8], target: &Target<'_>) -> Option<Self> {
         let (stem, slot) = if let Some(stem) = name.strip_suffix(b".bak") {
             (stem, Slot::Backup)
         } else if let Some(stem) = name.strip_suffix(b".tmp") {
@@ -55,7 +90,7 @@ impl Candidate {
             (name, Slot::Primary)
         };
         let stem = stem.strip_suffix(b".bin")?;
-        let (family, id) = if global {
+        let (family, id) = if matches!(target, Target::Global(_)) {
             (4, stem.strip_prefix(b"global_stats_")?)
         } else if let Some([v @ b'4'..=b'7', b'_', id @ ..]) = stem.strip_prefix(b"stats_v") {
             (v - b'0', id)
@@ -84,17 +119,16 @@ impl Candidate {
 
     // Newt stores the v3/v5 projection. Pace fractions and counter IDs are
     // outside that projection. Validate the entire slot before dropping them.
-    fn project(&mut self, b: &mut [u8], global: bool) -> Option<usize> {
+    fn project(&mut self, b: &mut [u8], target: &Target<'_>) -> Option<usize> {
         let version = *b.first()?;
-        let size = if global {
-            match version { 1 => 13, 2 => 17, 3 => 159, 4 => 175, _ => return None }
-        } else {
-            match version { 1 => 11, 2 => 12, 3 => 16, 4 => 69, 5 => 73, 6 => 75, 7 => 91, _ => return None }
-        };
+        let size = target.payload_size(version)?;
         if self.slot == Slot::Temp && (version != self.family || b.len() != size) {
             return None;
         }
-        let wrappable = if global { version >= 3 } else { version == self.family };
+        let wrappable = match target {
+            Target::Global(_) => version >= 3,
+            Target::Book(..) => version == self.family,
+        };
         if b.len() == size + 8 && wrappable {
             if crc32(&b[..size + 4]) != get32(b, size + 4) {
                 return None;
@@ -103,7 +137,7 @@ impl Candidate {
         } else if b.len() != size {
             return None;
         }
-        if global {
+        if matches!(target, Target::Global(_)) {
             b[0] = version.min(3);
             let n = size.min(ci::GLOBAL_BYTES);
             (ci::classify_cross_ink_global(&b[..n]) == ci::CrossInkFile::Valid).then_some(n)
@@ -123,33 +157,32 @@ impl Candidate {
 
 #[inline(never)]
 pub(super) fn select<F: Files>(
-    files: &mut F, root: &CStr, name: Option<&[u8]>, out: &mut [u8],
+    files: &mut F, root: &CStr, mut target: Target<'_>,
     cancelled: &mut dyn FnMut() -> bool,
-) -> Result<Option<(Slot, u8)>, ImportResult> {
+) -> Result<Option<Reader>, ImportResult> {
     let mut path = Path::new(&[root.to_bytes(), b"/.crosspoint"]);
 
-    if let Some(name) = name {
+    let root_len = path.len;
+    if let Target::Book(name, _) = &target {
         path.append(b"/");
         path.append(name);
     }
     let dir = path.c_str().map_err(|_| Unavailable)?;
     let mut best: Option<Candidate> = None;
-    let mut size = 0;
     // Most cards have one reader. Only consult the migration claim if
     // different readers have valid snapshots, including on a partial copy.
     let mut claim = None;
     visit_files(files, dir, cancelled, |files, file| {
-        let Some(mut next) = Candidate::parse(file, name.is_none()) else { return Ok(()) };
+        let Some(mut next) = Candidate::parse(file, &target) else { return Ok(()) };
         let mut bytes = [0; 183];
-        let len = read_entry(files, dir, file, &mut bytes)?;
+        let len = read_entry(files, dir.to_bytes(), file, &mut bytes)?;
         let Some(data) = bytes.get_mut(..len) else { return Ok(()) };
-        let Some(n) = next.project(data, name.is_none()) else { return Ok(()) };
+        let Some(n) = next.project(data, &target) else { return Ok(()) };
         if let Some(old) = &best {
             if old.reader != next.reader && claim.is_none() {
-                let mut id = owner(files, dir)?;
-                if id.is_none() && name.is_some() {
-                    let root_dir = Path::new(&[root.to_bytes(), b"/.crosspoint"]);
-                    id = owner(files, root_dir.c_str().map_err(|_| Unavailable)?)?;
+                let mut id = owner(files, dir.to_bytes())?;
+                if id.is_none() && matches!(target, Target::Book(..)) {
+                    id = owner(files, &dir.to_bytes()[..root_len])?;
                 }
                 claim = Some(id);
             }
@@ -157,20 +190,9 @@ pub(super) fn select<F: Files>(
                 return Ok(());
             }
         }
-        out[..n].copy_from_slice(&data[..n]);
-        size = n;
+        target.retain(&data[..n], next.slot);
         best = Some(next);
         Ok(())
     })?;
-    let Some(best) = best else { return Ok(None) };
-    out[size..].fill(0);
-    if name.is_none() && size == ci::GLOBAL_BYTES {
-        path.append(b"/daily_reading_");
-        path.append(best.reader.split(|&b| b == 0).next().unwrap_or_default());
-        super::daily::enrich(files, path.c_str().map_err(|_| Unavailable)?, out, cancelled)?;
-    }
-    // The durable global format has no temporary slot. A recovered temp is
-    // the primary snapshot CrossInk would have promoted.
-    let slot = if name.is_none() && best.slot == Slot::Temp { Slot::Primary } else { best.slot };
-    Ok(Some((slot, size as u8)))
+    Ok(best.map(|winner| winner.reader))
 }

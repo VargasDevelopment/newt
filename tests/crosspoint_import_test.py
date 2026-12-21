@@ -137,7 +137,7 @@ def expect_failure(name, run, expected):
         assert expected in str(error), (name, error)
     else:
         raise AssertionError(f"{name} negative control survived")
-    print(f"PASS CrossPoint import negative control: {name}")
+    print(f"PASS history import negative control: {name}")
 
 
 def crossink_v2(firmware, conf=None):
@@ -190,16 +190,16 @@ def crossink_controls(firmware):
                    "changed CrossInk files")
     with rust_preview.dependency_control_batch() as build:
         for name, path, old, new, error in [
-            ("CRC", "qualified.rs", "if crc32(&b[..size + 4]) !=", "if false && crc32(&b[..size + 4]) !=",
+            ("CRC", "crossink_import/qualified.rs", "if crc32(&b[..size + 4]) !=", "if false && crc32(&b[..size + 4]) !=",
              "wrong CrossInk snapshot"),
-            ("aliases", "qualified.rs", "if let Some(old) = &best {",
-             "if let Some(old) = &best { if old.reader != next.reader { "
+            ("aliases", "crossink_import/qualified.rs", "if let Some(old) = &best {",
+             "if let Some(old) = &best { if old.reader != next.reader && let Target::Global(copy) = &mut target { let out = &mut copy.bytes; "
              "let sum = get32(out, 5) + get32(data, 5); crate::wire::put32(out, 5, sum); return Ok(()); }", "wrong CrossInk snapshot"),
-            ("commit", "../crossink_import.rs", "let mut saved = save(effects, store, name, magic, &valid, encoded);",
+            ("commit", "crossink_import.rs", "let mut saved = save(effects, store, name, magic, &valid, encoded);",
              "if name == CROSS_INK_NAMESPACE { return ImportResult::Done; } "
              "let mut saved = save(effects, store, name, magic, &valid, encoded);", "missing durable import"),
         ]:
-            control = build([], optimize=False, dependencies=[("core/src/crossink_import/" + path, old, new)])
+            control = build([], optimize=False, dependencies=[("core/src/" + path, old, new)])
             expect_failure("CrossInk " + name, lambda: crossink_v2(control), error)
 
 

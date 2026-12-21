@@ -212,3 +212,20 @@ fn damaged_pairs_and_invalid_daily_counters_cannot_publish_a_partial_snapshot() 
     let h = history(&mut store);
     assert_eq!((h.newest_day, h.days[0]), (9498, 3));
 }
+
+#[test]
+fn every_supported_book_temp_round_trips_through_the_frozen_record() {
+    for version in 4..=7 {
+        let mut card = Card::default();
+        let name = std::format!("stats_v{version}_crossink-simulator.bin.tmp");
+        let mut data = if version < 6 { book(version) } else { volume(version, 55) };
+        put32(&mut data, 3, 55);
+        card.source(b"a_1", name.as_bytes(), &data);
+        let mut store = Medium::default();
+        let report = run(&mut store, &mut card, &mut Factory::default());
+        assert_eq!((report.result, report.sources), (ImportResult::Done, 1));
+        let copy = store.source(b"a_1").copy;
+        assert_eq!(get32(&copy.bytes, 3), 55);
+        assert_eq!(copy.bytes[0], version.min(5));
+    }
+}

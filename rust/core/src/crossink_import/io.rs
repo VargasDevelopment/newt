@@ -232,10 +232,10 @@ pub(super) fn epub_file(name: &[u8]) -> bool {
 }
 
 pub(super) fn read_entry<F: Files>(
-    files: &mut F, directory: &CStr, name: &[u8], bytes: &mut [u8],
+    files: &mut F, directory: &[u8], name: &[u8], bytes: &mut [u8],
 ) -> Result<usize, ImportResult> {
-    let path = Path::new(&[directory.to_bytes(), b"/", name]);
-    if path.len != directory.to_bytes().len() + 1 + name.len() {
+    let path = Path::new(&[directory, b"/", name]);
+    if path.len != directory.len() + 1 + name.len() {
         return Err(Unavailable);
     }
     let mut n = 0;
