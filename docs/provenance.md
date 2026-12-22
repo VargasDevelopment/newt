@@ -95,7 +95,9 @@ limits consecutive Fast refreshes. The experimental A4 Fast bank adapts
 FreeInk's MIT-licensed [held black](https://github.com/Free-Ink/freeink-sdk/commit/25c6c6c76f8f391c561b03d4b13eb01046b6fc11),
 [UI selection](https://github.com/Free-Ink/freeink-sdk/commit/cdc110f6055843ea7572eb1d61f773e43583f3fb)
 and [short VCOM](https://github.com/Free-Ink/freeink-sdk/commit/5fd2c45e5e77c8e9fb788b61e103ae937152cf50)
-with Newt's ground padding on each source row. A verified A4 Reading wake uses one full
+with Newt's ground padding on each source row. Because static black is held, the
+four-gray pre-clear sends the stock white-to-black row for both previous
+colors. A verified A4 Reading wake uses one full
 equal-plane refresh when the saved page and footer match. Other first B/W
 paints keep the inverse pass. Salamander owns the A4 calibration record,
 idle service, and GPIO6 selection. The standalone cover decoder patch records

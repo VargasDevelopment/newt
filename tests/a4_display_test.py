@@ -144,7 +144,7 @@ inline void nvs_close(nvs_handle_t) {}
     subprocess.run([program], check=True, cwd=root)
     for bank, expected in (
         ("gc", "1ed90690ea30f78caf3e89c96693314e60023dcb9bc0257099d56fadc0ae1ed0"),
-        ("half", "a75544ecb058a2a84b22646e07f8d98b781fbc60eadb6b2dbe865c258ea640c6"),
+        ("half", "4caa86b451020edd8be683ed315c9b98fba2c72b54d94bb77b9a7acf5140ce34"),
         ("gray", "c38ac9c0085d1fe35c50d3632e8d58474a59093a9b03ce25adc84929ffab731b"),
     ):
         assert hashlib.sha256((root / f"{bank}.lut").read_bytes()).hexdigest() == expected, bank
@@ -176,6 +176,10 @@ inline void nvs_close(nvs_handle_t) {}
         (driver.with_suffix(".h"), "_displayCommitted && !_fault", "_displayCommitted", "BUSY fault accepted"),
         (driver, "  if (!completed(bus, \" A4 refresh\")) return;\n  refresh(bus);",
          "  if (!completed(bus, \" A4 refresh\")) return;", "Home or Sleep DRF count"),
+        (driver, "A4_UC8279C_LUT_22, A4_UC8279C_LUT_23,\n                                A4_UC8279C_LUT_23};",
+         "A4_UC8279C_LUT_22, A4_UC8279C_LUT_23,\n                                A4_UC8279C_LUT_24};",
+         "pre-clear depends on the previous image"),
+        (driver, "clearInterval = 0x97;", "clearInterval = 0x00;", "pre-clear B/W selectors"),
         (vcom, "return ucvcom::validReading(value, runMs) ? value : 0;", "(void)runMs; return value;", "invalid AMV sample validated"),
     ):
         original = file.read_text()

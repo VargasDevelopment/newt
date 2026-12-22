@@ -24,6 +24,7 @@ constexpr uint8_t Pof = 0x02, Dslp = 0x07, Old = 0x10, Drf = 0x12, New = 0x13;
 
 struct Row {
     int net = 0;
+    int whiteward = 0;
     std::array<unsigned, 7> groups{};
 };
 
@@ -38,6 +39,7 @@ Row decode(const Bytes& data) {
             const int ticks = data[phase] & 63;
             assert(rail < 3 && "illegal source rail");
             net += rail == 1 ? ticks : rail == 2 ? -ticks : 0;
+            row.whiteward += rail == 2 ? ticks : 0;
             frames += ticks;
         }
         if (frames) {
@@ -55,12 +57,14 @@ struct Paint {
     Bytes old;
     Bytes next;
     size_t command;
+    uint8_t interval;  // CDI; its reset value is not documented, so 0 = unsent.
 
-    int pixel(size_t byte, unsigned bit) const {
+    const Row& drive(size_t byte, unsigned bit) const {
         const bool was = (old[byte] >> bit) & 1;
         const bool is = (next[byte] >> bit) & 1;
-        return bank[was ? (is ? 1 : 3) : (is ? 2 : 4)].net;
+        return bank[was ? (is ? 1 : 3) : (is ? 2 : 4)];
     }
+    int pixel(size_t byte, unsigned bit) const { return drive(byte, bit).net; }
 };
 
 struct Fixture {
@@ -70,6 +74,7 @@ struct Fixture {
     std::array<Bytes, 5> bank;
     Bytes old;
     Bytes next;
+    uint8_t interval = 0;
     size_t scanned = 0;
 
     Fixture() {
@@ -88,8 +93,10 @@ struct Fixture {
             if (c >= 0x20 && c <= 0x24) bank[c - 0x20] = write.bytes;
             if (c == Old) old = write.bytes;
             if (c == New) next = write.bytes;
+            if (c == 0x00) interval = 0;
+            if (c == 0x50) interval = write.bytes.at(0);
             if (c != Drf) continue;
-            Paint paint{{}, old, next, scanned};
+            Paint paint{{}, old, next, scanned, interval};
             assert(old.size() == RamHeight * Stride && next.size() == old.size());
             for (size_t row = 0; row < bank.size(); ++row) {
                 paint.bank[row] = decode(bank[row]);
@@ -120,6 +127,26 @@ struct Fixture {
         auto result = paints();
         assert(!result.empty() && "required B/W refresh skipped");
         check_mirror(result.back());
+        return result;
+    }
+
+    std::vector<Paint> direct(const Bytes& lsb, const Bytes& msb) {
+        panel.beginGrayscale(bus, msb.data(), GrayscaleMode::Direct, RefreshMode::Full, false);
+        panel.copyGrayscaleLsb(bus, lsb.data());
+        panel.copyGrayscaleMsb(bus, msb.data());
+        panel.displayGray(bus, msb.data(), false, nullptr, true);
+        auto result = paints();
+        assert(result.size() == 3 && "Home or Sleep DRF count");
+        for (const auto& clear : {result[0], result[1]}) {
+            assert(clear.interval == 0x97 && "pre-clear B/W selectors");
+            // Held static black must not start whiteward or trail the paper around it.
+            for (size_t byte = 0; byte < clear.next.size(); ++byte) {
+                for (unsigned bit = 0; bit < 8; ++bit) {
+                    const auto& row = clear.drive(byte, bit);
+                    assert(row.net == 12 && row.whiteward == 0 && "pre-clear depends on the previous image");
+                }
+            }
+        }
         return result;
     }
 };
@@ -280,12 +307,7 @@ void gray_ledger(bool dark, bool afterWake) {
     f.scanned = 0;
     auto lsb = f.frame;
     std::reverse(lsb.begin(), lsb.end());
-    f.panel.beginGrayscale(f.bus, f.frame.data(), GrayscaleMode::Direct, RefreshMode::Full, false);
-    f.panel.copyGrayscaleLsb(f.bus, lsb.data());
-    f.panel.copyGrayscaleMsb(f.bus, f.frame.data());
-    f.panel.displayGray(f.bus, f.frame.data(), false, nullptr, true);
-    const auto gray = f.paints();
-    assert(gray.size() == 3 && "Home or Sleep DRF count");
+    const auto gray = f.direct(lsb, f.frame);
     assert(gray[0].next == Bytes(Stride * RamHeight, 0) && gray[0].next == gray[1].next);
     assert(gray[0].command + 1 == gray[1].command);
     std::array<Bytes, 5> half;
@@ -299,7 +321,6 @@ void gray_ledger(bool dark, bool afterWake) {
     assert(f.bus.writes[gray[2].command + 1].bytes == Bytes(Stride * RamHeight, 255));
     assert(f.bus.writes[gray[2].command + 2].command == Pof);
     f.panel.setBackgroundHint(false);
-    assert(gray[0].bank[3].net == 12 && gray[1].bank[3].net == 12 && "half-full pre-clear");
     assert(gray[2].old == f.wire(f.frame) && gray[2].next == f.wire(lsb) && "MSB/LSB selector order");
     for (const auto& row : gray[2].bank) assert(row.net == 0 && "Factory B source balance");
     assert(!f.bus.powered && "FourGray leaves booster off");
@@ -314,6 +335,29 @@ void gray_ledger(bool dark, bool afterWake) {
         assert(change.size() == 1 && change[0].bank[3].net == 36 && change[0].bank[4].net == 0 && "drawer change needs one DU pass");
     }
     init_contract(f.bus, 0x3a);
+}
+
+// A static footer is black in every Reading page. Fast turns hold it at 0 V,
+// so Home's pre-clear is the only drive that prepares it for the gray planes.
+void book_to_home() {
+    constexpr size_t Footer = Stride * (Height - 1);  // First row on the wire.
+    for (unsigned turns = 0; turns <= 5; ++turns) {
+        Fixture f;
+        std::fill(f.frame.begin(), f.frame.end(), 0xff);
+        std::fill_n(f.frame.begin() + Footer, 8, 0x00);
+        f.bw(RefreshMode::Full);
+        for (unsigned i = 0; i < turns; ++i) {
+            f.frame[i] ^= 0xff;
+            const auto turn = f.bw(RefreshMode::Fast);
+            assert(turn.size() == 1 && turn[0].pixel(0, 0) == 0 && "static footer is held or balanced");
+            assert(turn[0].bank[0].groups[0] == (i == 4 ? 52 : 36) && "page turn duration");
+        }
+        const Bytes white(Stride * Height, 0xff);
+        const auto home = f.direct(white, white);
+        for (const auto& clear : {home[0], home[1]})
+            assert(clear.old[0] == 0 && clear.old[8] == 0xff && "Home clears over the retained page");
+        f.direct(white, white);  // Home to Sleep clears over the white reseed.
+    }
 }
 
 void idle_lifecycle() {
@@ -365,6 +409,7 @@ int main() {
     bw_ledger();
     fast_ledger();
     for (bool dark : {false, true}) for (bool afterWake : {false, true}) gray_ledger(dark, afterWake);
+    book_to_home();
     idle_lifecycle();
     measurement();
     reading_wake();
