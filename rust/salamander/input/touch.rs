@@ -154,8 +154,8 @@ impl TouchTracker {
             (State::Idle, Some(point)) => {
                 if !accept_start(point) { return TouchOutcome::None; }
                 self.state = State::Tracking(Contact {
-                    start: point,
                     start_ms: sample.at_ms,
+                    start: point,
                     generation: sample.generation,
                     moved: false,
                 });

@@ -408,20 +408,19 @@ impl TouchDispatch {
                 } else {
                     sample.generation.wrapping_add(1)
                 };
-                let action = match self.tracker.sample_if(sample, active, page_start, self.surface == Surface::Shelf) {
-                    TouchOutcome::Hold(point) => {
-                        let tap = resolve(point, &self.targets, sample.generation, 0)?;
-                        return Some(PanelAction::Tap(ResolvedTap {
-                            action: Action::BookDetails, index: Some(tap.index?),
-                        }));
-                    }
-                    TouchOutcome::Tap(point) => {
-                        let tap = if preserved {
+                let gesture = self.tracker.sample_if(sample, active, page_start, self.surface == Surface::Shelf);
+                let action = match gesture {
+                    TouchOutcome::Tap(point) | TouchOutcome::Hold(point) => {
+                        let mut tap = if preserved {
                             resolve_preserved(point, &self.prior, &self.targets, sample.generation)
                         } else {
                             resolve(point, &self.targets, sample.generation, 0)
-                        };
-                        return tap.map(PanelAction::Tap);
+                        }?;
+                        if matches!(gesture, TouchOutcome::Hold(_)) {
+                            tap.index?;
+                            tap.action = Action::BookDetails;
+                        }
+                        return Some(PanelAction::Tap(tap));
                     }
                     // Pages turn, and so do Books' shelves; menus keep swipes inert.
                     TouchOutcome::Swipe(Direction::Left)

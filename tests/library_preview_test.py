@@ -134,6 +134,22 @@ def boot(firmware, world, keys):
     return dict(re.findall(r"([a-z_]+)=(\d+)", (world / "receipt.txt").read_text()))
 
 
+def centered_add_books(firmware, a4=False):
+    # The ink may have asymmetric side bearings. Check the actual caption on
+    # initial paint and after focus moves in both directions.
+    for keys in ([1], [1, 2], [1, 2, 3]):
+        with tempfile.TemporaryDirectory() as td:
+            world = Path(td)
+            preview_driver.world(firmware, world, preview_driver.parse(["--library-fixture", "four"]), a4)
+            rust_preview.run(firmware, world, keys)
+            _, geometry, data = (world / "frame.pbm").read_bytes().split(b"\n", 2)
+            width = int(geometry.split()[0])
+            center, top = (158, 362) if a4 else (146, 334)
+            ink = [x for x in range(center - 96, center + 96)
+                   if any(data[(y * width + x) // 8] & (128 >> (x % 8)) for y in range(top, top + 28))]
+            assert ink and abs(ink[0] + ink[-1] + 1 - 2 * center) <= 4, f"caption off center after {keys}"
+
+
 def details_preview(firmware):
     with tempfile.TemporaryDirectory() as td:
         world = Path(td)
@@ -156,6 +172,33 @@ def details_preview(firmware):
         book = shelf(firmware, world, "Elsewhere/sample.epub")
         boot(firmware, world, REMOVE)
         assert book.exists(), "removed an EPUB outside Books"
+
+
+def bounded_description(firmware):
+    def render(text):
+        with tempfile.TemporaryDirectory() as td:
+            world = Path(td)
+            book = shelf(firmware, world)
+            with zipfile.ZipFile(book) as archive:
+                opf = archive.read("OEBPS/content.opf")
+            description = b"<dc:description>" + text + b"</dc:description>"
+            write_opf_epub(book, opf.replace(b"</metadata>", description + b"</metadata>"))
+            assert boot(firmware, world, DETAILS)["screen"] == LIBRARY
+            return (world / "frame.pbm").read_bytes()
+
+    plain = render(b"A quiet harbour")
+    assert plain == render(b"&lt;p&gt;A <em>quiet</em> harbour&lt;/p&gt;"), "description markup visible"
+    assert plain != render(b"Another harbour"), "description not shown"
+    assert render(b"A" + b" " * 512 + b"B") == render(b"A" + b" " * 512 + b"C"), "description past capture limit"
+
+
+def refused_close(firmware):
+    with tempfile.TemporaryDirectory() as td:
+        world = Path(td)
+        book = shelf(firmware, world)
+        preview_driver.write_conf(world, {"store.refuse": "card-close:/newt-sd/Newt/Books/sample.epub$", "store.refuse.after": 6})
+        assert boot(firmware, world, REMOVE)["library_count"] == "1"
+        assert book.read_bytes() == preview_driver.SAMPLE.read_bytes()
 
 
 def retained_book(firmware):
@@ -288,7 +331,10 @@ def main():
     assert loading not in states and loading != initial
     assert preview(fixture="long-title")[1]["library_count"] == "1"
     opf_entity_expansion_refusal(firmware_of(binary))
+    centered_add_books(firmware_of(binary))
     details_preview(firmware_of(binary))
+    bounded_description(firmware_of(binary))
+    refused_close(firmware_of(binary))
     retained_book(firmware_of(binary))
     interrupted_removal(firmware_of(binary))
     if negative_controls(__file__):

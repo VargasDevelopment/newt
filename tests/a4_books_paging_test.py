@@ -13,6 +13,7 @@ import host_common
 import preview_driver
 import rust_preview
 from a4_touch_journey_test import native_ink, panel_tap
+from library_preview_test import centered_add_books
 
 LIFT = (65535, 0, 0)
 
@@ -97,6 +98,7 @@ def main():
     firmware = rust_preview.build(a4=True)
     pages(firmware)
     details(firmware)
+    centered_add_books(firmware, a4=True)
     if not args.negative_controls:
         return
     # The press must carry the screen's modality; a cursor's step would not turn the shelf.
