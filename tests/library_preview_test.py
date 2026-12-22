@@ -197,12 +197,23 @@ def bounded_description(firmware):
 
 
 def refused_close(firmware):
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(prefix="newt-refused-close-") as td:
         world = Path(td)
         book = shelf(firmware, world)
         preview_driver.write_conf(world, {"store.refuse": "card-close:/newt-sd/Newt/Books/sample.epub$", "store.refuse.after": 6})
         assert boot(firmware, world, REMOVE)["library_count"] == "1"
         assert book.read_bytes() == preview_driver.SAMPLE.read_bytes()
+    with tempfile.TemporaryDirectory(prefix="newt-refused-sel-") as td:
+        world = Path(td)
+        book = shelf(firmware, world)
+        boot(firmware, world, [1, 1, 0])
+        state_dir = world / "card/Newt/State"
+        state_dir.chmod(0o555)
+        try:
+            assert boot(firmware, world, REMOVE)["library_count"] == "1"
+            assert book.read_bytes() == preview_driver.SAMPLE.read_bytes(), "unlinked EPUB when selection clear failed"
+        finally:
+            state_dir.chmod(0o755)
 
 
 def retained_book(firmware):
@@ -252,8 +263,8 @@ def interrupted_removal(firmware):
 def removal_controls():
     for check, file, old, new, reason in (
         (interrupted_removal, "reader_book_details.rs", "deleting && digest != self.digest", "false", "same-size"),
-        (retained_book, "reader_book_details.rs", 'let _ = files.unlink(c"/newt-sd/Newt/State/newt-selected.nrs");',
-         "// skipped durable selection clear", "cold boot"),
+        (retained_book, "reader_book_details.rs", "if clear_selection",
+         "if false && clear_selection", "cold boot"),
     ):
         try:
             check(rust_preview.control([(file, old, new)], optimize=False))

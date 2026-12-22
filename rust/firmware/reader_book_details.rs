@@ -38,6 +38,10 @@ impl SourcePolicy for Stop<'_, '_> {
     fn result(&self, ok: bool) -> bool { ok && !self.stopped() }
 }
 
+fn unlink_optional(files: &Files<'_>, path: &CStr) -> bool {
+    matches!(files.unlink(path), Ok(()) | Err(newt_native_storage::Error::Missing))
+}
+
 impl Book {
     #[inline(never)]
     fn check(&mut self, io: &UiIo, ui: &mut Application<'_>, queue: &UiQueue<'_>,
@@ -84,11 +88,16 @@ impl Book {
         }
         if !source.still_bound(path) || !source.close() || stop.stopped() { return None; }
         if let Request::Remove { clear_selection } = request {
-            files.unlink(path).ok()?;
-            if clear_selection {
-                let _ = files.unlink(c"/newt-sd/Newt/State/newt-selected.nrs");
-                let _ = files.unlink(c"/newt-sd/Newt/State/newt-resume.nrs");
+            // Clear durable selection/resume records before unlinking the EPUB so
+            // power loss after unlink cannot leave a selection naming a deleted file,
+            // and a failed state unlink aborts before removing the EPUB.
+            if clear_selection
+                && (!unlink_optional(&files, c"/newt-sd/Newt/State/newt-selected.nrs")
+                    || !unlink_optional(&files, c"/newt-sd/Newt/State/newt-resume.nrs"))
+            {
+                return None;
             }
+            files.unlink(path).ok()?;
             for suffix in [b".nlc\0".as_slice(), b".nlc.tmp\0", b".cover-stage.tmp\0"] {
                 let mut cover = [0; 144];
                 if library_name_file(Some(b"/newt-sd/Newt/Covers\0"), Some(name), Some(suffix), Some(&mut cover))
