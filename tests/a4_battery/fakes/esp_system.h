@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <cstdint>
+#include "esp_err.h"
 
-using esp_err_t = int32_t;
 enum esp_reset_reason_t {
     ESP_RST_UNKNOWN = 0,
     ESP_RST_POWERON = 1,

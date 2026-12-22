@@ -35,11 +35,24 @@ struct nb_hw_factory_mac {
 
 int32_t nb_hw_read_battery(struct nb_hw_battery *out);
 #if defined(FREEINK_DEVICE_EEGO_A4) && FREEINK_DEVICE_EEGO_A4
-enum { NB_A4_BATTERY_SAMPLES = 7, NB_A4_BATTERY_RTC_WORDS = 4 };
+enum { NB_A4_BATTERY_SAMPLES = 7, NB_A4_BATTERY_RTC_WORDS = 4, NB_A4_GAUGE_REGISTERS = 8 };
+/* Gauge-less units: one GPIO10 ADC burst. */
 int32_t nb_a4_battery_stabilize(const uint16_t samples_mv[NB_A4_BATTERY_SAMPLES],
                                 uint8_t charging_high_count, uint8_t discard_retained,
                                 uint32_t rtc_words[NB_A4_BATTERY_RTC_WORDS],
                                 struct nb_hw_battery *out);
+/* Units not known to be gauge-less: CW2015 VCELL..CONFIG (0x02..0x08) then
+ * MODE (0x0A), read only with NB_A4_GAUGE_READ. */
+enum nb_a4_gauge_status {
+    NB_A4_GAUGE_READ = 0,
+    NB_A4_GAUGE_FAILED = 1,
+    NB_A4_GAUGE_DEFERRED = 2,
+    NB_A4_GAUGE_UNIDENTIFIED = 3,
+};
+int32_t nb_a4_battery_gauge(const uint8_t registers[NB_A4_GAUGE_REGISTERS], uint8_t status,
+                            uint8_t charging_high_count, uint8_t discard_retained,
+                            uint32_t rtc_words[NB_A4_BATTERY_RTC_WORDS],
+                            struct nb_hw_battery *out);
 #endif
 int32_t nb_hw_free_heap(uint32_t *out);
 int32_t nb_hw_min_free_heap(uint32_t *out);

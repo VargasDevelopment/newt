@@ -16,7 +16,7 @@ from host_objects import compiler_environment
 
 FIXTURE = ROOT / "tests/a4_i2c"
 PORT = ROOT / "rust/salamander/board/native/a4_i2c.cpp"
-CLIENTS = tuple(PORT.with_name(f"a4_{name}.cpp") for name in ("touch", "clock", "frontlight", "panel"))
+CLIENTS = tuple(PORT.with_name(f"a4_{name}.cpp") for name in ("touch", "clock", "frontlight", "panel", "gauge"))
 GSL_INCLUDE = ROOT / "vendor/freeink-sdk/libs/hardware/InputManager/src"
 C3 = ROOT / ".toolchain/platformio/packages/toolchain-riscv32-esp/bin"
 # The upload ends before a Wi-Fi session raises its fence and before an image
@@ -181,6 +181,13 @@ def main():
                 ("board-bus", "a4_startup.h", "if (begun != ESP_OK) return;",
                  "a4_i2c::begin();", "started a client before bus"),
                 ("prepare-cache", "a4_startup.h", "    discard_boot_clock();", "", "clock cached"),
+                ("gauge-begin", "a4_startup.h", "    begin_gauge(gauge);\n", "", "board bus kept a stale gauge answer"),
+                ("begin-error-as-probe", "a4_startup.h", " : ESP_ERR_INVALID_STATE;", " : begun;",
+                 "board bus kept a stale gauge answer"),
+                ("probe-nack-as-fault", "a4_startup.h",
+                 "a4_i2c::probe(a4_i2c::Peripheral::BatteryGauge) :",
+                 "(a4_i2c::probe(a4_i2c::Peripheral::BatteryGauge) == ESP_OK ? ESP_OK : ESP_ERR_INVALID_STATE) :",
+                 "probe NACK did not select the ADC rail"),
                 ("sleep-light", "a4_startup.h", "digitalWrite(profile.i2cFrontlight.enable, LOW);",
                  "digitalWrite(profile.i2cFrontlight.enable, HIGH);", "sleep left the light on"),
                 ("sleep-touch", "a4_startup.h", "{0xe0, 0x88}", "{0xe0, 0x00}", "sleep left touch awake"),

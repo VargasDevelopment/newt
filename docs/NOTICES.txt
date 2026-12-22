@@ -58,8 +58,9 @@ EEGO A4 only: Salamander's A4 clients use FreeInk's GSLX680 touch controller
 firmware table (EEGO_A4_GSL_FIRMWARE, from InputManager's
 src/gsl/EegoA4GslFirmware.h), boot sequence and coordinate calibration, the
 PCF8563 register layout, LM3630A register settings and unlit-unit UID table,
-and the CW2015 GPIO6 rail policy. FreeInkDisplay's UC8279C driver uses
-FreeInk's VCOM auto-measurement and stock waveform tables.
+and BatteryMonitor's CW2015 GPIO6 rail policy, setup sequence, battery
+profile (CW2015_BATINFO) and register decode. FreeInkDisplay's UC8279C
+driver uses FreeInk's VCOM auto-measurement and stock waveform tables.
 
 MIT License
 

@@ -122,6 +122,8 @@ class ControlSelectionTests(unittest.TestCase):
             'rust/salamander/board/a4_battery.rs',
             'rust/salamander/board/native/hardware.cpp',
             'rust/salamander/board/native/hardware.h',
+            'rust/salamander/board/native/a4_gauge.cpp',
+            'rust/salamander/board/native/a4_peripherals.h',
             'rust/firmware/app_runtime/add_books_entry.rs',
         )
         fixture_paths = tuple(
@@ -135,6 +137,11 @@ class ControlSelectionTests(unittest.TestCase):
                 owners = gate_tier.changed_tests(root, [path])
                 self.assertIsNotNone(owners, f'unowned input: {path}')
                 self.assertIn(script, owners)
+        # The battery's own files name no other suite, so they select no other's controls.
+        for path in ('tests/a4_battery/a4_battery_controls.py', 'tests/a4_battery/core_test.rs'):
+            with self.subTest(path=path):
+                self.assertEqual(set(gate_tier.changed_tests(root, [path])) - {'gate_tier_test.py'}, {script})
+        self.assertIn('a4_i2c_test.py', gate_tier.changed_tests(root, ['rust/salamander/board/native/a4_startup.h']))
 
     def test_a4_touch_shards_keep_each_selected_phase_once(self):
         root = gate_plan.ROOT

@@ -100,7 +100,10 @@ A4_CONTROL_INPUTS = {
     'rust/salamander/board/a4_battery.rs': (A4_BATTERY,),
     'rust/salamander/board/native/hardware.cpp': (A4_BATTERY,),
     'rust/salamander/board/native/hardware.h': (A4_BATTERY,),
+    'rust/salamander/board/native/a4_gauge.cpp': (A4_BATTERY,),
+    'rust/salamander/board/native/a4_peripherals.h': (A4_BATTERY,),
     'rust/firmware/app_runtime/add_books_entry.rs': (A4_BATTERY,),
+    'rust/salamander/board/native/a4_startup.h': ('a4_i2c_test.py',),
 }
 # FULL_POSITIVE_SOURCES selects only moved positives. Test inputs and the A4
 # triggers also select controls. Deleted inputs follow the same ownership rules.

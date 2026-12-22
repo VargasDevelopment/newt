@@ -52,6 +52,7 @@ unsigned opened;
 unsigned open_attempts;
 unsigned registered;
 unsigned add_failure_at = 1;
+esp_err_t add_failure_result = ESP_ERR_NO_MEM;
 unsigned transfers;
 unsigned lock_takes;
 unsigned clock_stop_lease;
@@ -66,6 +67,18 @@ std::array<uint8_t, 24> touch_frame;
 std::array<uint8_t, 16> clock_registers{0x00, 0x00, 0x59, 0x58, 0x23, 0x29, 4, 2, 0x24, 0, 0, 0, 0, 0x80, 0, 0};
 int clock_refused_register = -1;
 std::array<uint8_t, 256> light_registers{};
+// A CW2015 awake with stock's profile (FreeInk CW2015_BATINFO, checked by
+// the battery test) resident, as on every boot after the first upload.
+const std::array<uint8_t, 256> gauge_registers = [] {
+    constexpr uint8_t profile[64] = {
+        0x15, 0x7e, 0x7c, 0x5c, 0x64, 0x6a, 0x65, 0x5c, 0x55, 0x53, 0x56, 0x61, 0x6f, 0x66, 0x50, 0x48,
+        0x43, 0x42, 0x40, 0x43, 0x4b, 0x5f, 0x75, 0x7d, 0x52, 0x44, 0x07, 0xae, 0x11, 0x22, 0x40, 0x56,
+        0x6c, 0x7c, 0x85, 0x86, 0x3d, 0x19, 0x8d, 0x1b, 0x06, 0x34, 0x46, 0x79, 0x8d, 0x90, 0x90, 0x46,
+        0x67, 0x80, 0x97, 0xaf, 0x80, 0x9f, 0xae, 0xcb, 0x2f, 0x00, 0x64, 0xa5, 0xb5, 0x11, 0xd0, 0x11};
+    std::array<uint8_t, 256> registers{};
+    std::copy(std::begin(profile), std::end(profile), registers.begin() + 0x10);
+    return registers;
+}();
 unsigned bad_firmware_checks;
 unsigned firmware_writes;
 bool touch_asleep;
@@ -77,6 +90,7 @@ int refused_register = -1;
 unsigned refused_light_writes;
 esp_err_t next_result = ESP_OK;
 esp_err_t frontlight_probe_result = ESP_OK;
+esp_err_t gauge_probe_result = ESP_OK;
 esp_err_t reset_result = ESP_OK;
 void (*during_operation)();
 #ifndef NEWT_PREVIEW_A4
@@ -220,7 +234,7 @@ esp_err_t i2c_del_master_bus(i2c_master_bus_handle_t handle) {
 esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t handle, const i2c_device_config_t* config,
                                    i2c_master_dev_handle_t* out) {
     assert(handle == &bus && config->scl_speed_hz == 400000 && config->scl_wait_us == 1000);
-    if (registered == add_failure_at) return ESP_ERR_NO_MEM;
+    if (registered == add_failure_at) return add_failure_result;
     constexpr uint8_t Expected[] = {BoardConfig::EEGO_A4.touch.i2cAddress, 0x51, 0x36, 0x62};
     assert(registered < devices.size() && config->device_address == Expected[registered]);
     auto& device = devices[registered++];
@@ -248,6 +262,7 @@ esp_err_t i2c_master_probe(i2c_master_bus_handle_t handle, uint16_t address, int
     if (address == 0x36 && frontlight_probe_result != ESP_OK) {
         next_result = std::exchange(frontlight_probe_result, ESP_OK);
     }
+    if (address == 0x62 && gauge_probe_result != ESP_OK) next_result = std::exchange(gauge_probe_result, ESP_OK);
     return transfer(48, budget_ms);
 }
 
@@ -333,6 +348,10 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
         assert((*reg == TouchReg && received == 24) || (clients && *reg == 0xb0 && received == 4));
     } else if (clients && device->address == 0x36) {
         assert(received == 1 && light_on && "read a powered-down light");
+    } else if (clients && device->address == 0x62) {
+        // Boot setup: MODE, then the profile in 8-byte bursts.
+        assert(((*reg == 0x0a && received == 1) || (*reg >= 0x10 && *reg < 0x50 && received == 8)) &&
+               "gauge setup read outside MODE and the profile");
     } else {
         assert(device->address == 0x51 &&
                ((!clients && *reg == ClockReg && received == 7) ||
@@ -354,6 +373,8 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
             std::copy(touch_frame.begin(), touch_frame.end(), data);
         } else if (device->address == 0x36) {
             *data = light_registers[*reg];
+        } else if (device->address == 0x62) {
+            std::copy_n(gauge_registers.begin() + *reg, received, data);
         } else {
             std::copy_n(clock_registers.begin() + *reg, received, data);
         }
@@ -379,6 +400,7 @@ extern "C" void preview_a4_select() {
     preview_clock_mismatch = preview_conf_is("a4.clock", "mismatch") != 0;
     load_preview_clock();
     begin_board_bus();
+    assert(gauge_presence() == GaugePresence::Present && "virtual A4 lost its gauge");
 }
 
 extern "C" void preview_a4_light_pin(int high) { trace_light("hwen %d %u\n", high, nb_millis()); }
@@ -999,8 +1021,19 @@ int main() {
     const uint8_t brightness[] = {0x03, 0x88};
     uint8_t clock[7]{};
     assert(read_register(Peripheral::Clock, ClockReg, clock, sizeof(clock)) == ESP_ERR_INVALID_STATE);
+    begin_gauge(ESP_ERR_NOT_FOUND);
+    // A bus that did not start cannot say whether a gauge is fitted, even
+    // when its own error is the one a probe NACK reports.
+    const auto boot_profile = BoardConfig::ACTIVE;
+    BoardConfig::ACTIVE = BoardConfig::EEGO_A4;
+    add_failure_result = ESP_ERR_NOT_FOUND;
     begin_board_bus();
+    add_failure_result = ESP_ERR_NO_MEM;
     assert(registered == 0 && opened == 0 && open_attempts == 1 && !light_on && "started a client before bus");
+    assert(gauge_presence() == GaugePresence::Unidentified && "board bus kept a stale gauge answer");
+    assert(BoardConfig::ACTIVE.display.powerEnable == -1 && BoardConfig::ACTIVE.sd.powerEnable == -1 &&
+           "failed bus start assigned GPIO6");
+    BoardConfig::ACTIVE = boot_profile;
     board_frame_test();
     auto& profile = BoardConfig::ACTIVE;
     profile = BoardConfig::EEGO_A4;
@@ -1085,6 +1118,27 @@ int main() {
         assert(nb_clock_snapshot(snapshot, sizeof(snapshot)) == NB_IO && "sleep kept the bus published or clock cached");
     });
     std::puts("PASS A4 one-use boot snapshot, expiry, minute, write, sleep and failure");
+    // On a started bus the gauge probe's answer picks the GPIO6 rail and the
+    // battery source together.
+    for (const auto answer : {ESP_OK, ESP_ERR_NOT_FOUND, ESP_ERR_TIMEOUT}) {
+        isolated([answer] {
+            BoardConfig::ACTIVE = BoardConfig::EEGO_A4;
+            gauge_probe_result = answer;
+            begin_board_bus();
+            const auto& board = BoardConfig::ACTIVE;
+            const auto presence = gauge_presence();
+            if (answer == ESP_OK) {
+                assert(presence == GaugePresence::Present && board.sd.powerEnable == 6 &&
+                       board.display.powerEnable == -1 && "probe ACK did not select the gauge and SD rail");
+            } else if (answer == ESP_ERR_NOT_FOUND) {
+                assert(presence == GaugePresence::Absent && board.display.powerEnable == 6 &&
+                       board.sd.powerEnable == -1 && "probe NACK did not select the ADC rail");
+            } else {
+                assert(presence == GaugePresence::Unidentified && board.display.powerEnable == -1 &&
+                       board.sd.powerEnable == -1 && "probe timeout taken as an answer");
+            }
+        });
+    }
     for (auto test : {PanelCase::NoTask, PanelCase::Sample, PanelCase::NoFrame, PanelCase::Uncommitted,
                       PanelCase::NoCard,
                       PanelCase::Update, PanelCase::Loan, PanelCase::Idle, PanelCase::Sleep, PanelCase::Gray,
