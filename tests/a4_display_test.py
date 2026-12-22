@@ -144,7 +144,7 @@ inline void nvs_close(nvs_handle_t) {}
     subprocess.run([program], check=True, cwd=root)
     for bank, expected in (
         ("gc", "1ed90690ea30f78caf3e89c96693314e60023dcb9bc0257099d56fadc0ae1ed0"),
-        ("half", "a75544ecb058a2a84b22646e07f8d98b781fbc60eadb6b2dbe865c258ea640c6"),
+        ("half", "4caa86b451020edd8be683ed315c9b98fba2c72b54d94bb77b9a7acf5140ce34"),
         ("gray", "c38ac9c0085d1fe35c50d3632e8d58474a59093a9b03ce25adc84929ffab731b"),
     ):
         assert hashlib.sha256((root / f"{bank}.lut").read_bytes()).hexdigest() == expected, bank
@@ -159,6 +159,10 @@ inline void nvs_close(nvs_handle_t) {}
          "restored VCOM"),
         (driver, "  if (bwBaseline) writeFrame(bus, CMD_DTM1, bwBaseline);", "  (void)bwBaseline;", "missing post-DRF DTM1 mirror"),
         (driver, "  } else if (!fast) {\n    // Equal planes", "  } else if (false) {\n    // Equal planes", "full refresh OLD = NEW"),
+        (driver, "holdBlack ? 36 + tail", "holdBlack ? 50 + tail", "Fast VCOM duration"),
+        (driver, "holdBlack ? A4_UC8279C_FAST_LUT_21", "false ? A4_UC8279C_FAST_LUT_21", "Fast BB pulse"),
+        (driver, "record[3] = frames -", "record[3] = 50 -", "group differs from VCOM"),
+        (driver, "RefreshMode::Fast && !_firstRefreshPending &&", "RefreshMode::Fast &&", "cold requires GC"),
         (driver, "_consecutiveFast < MAX_CONSECUTIVE_FAST", "true", "stationary black Fast cadence"),
         (driver, "!_redriveAfterGray && !afterGray3 &&", "!afterGray3 &&", "gray-to-B/W is a full bipolar refresh"),
         (driver, "A4_UC8279C_GRAY_LUT + i * A4_UC8279C_GRAY_RECORD_LENGTH, A4_UC8279C_GRAY_RECORD_LENGTH);",
@@ -172,6 +176,10 @@ inline void nvs_close(nvs_handle_t) {}
         (driver.with_suffix(".h"), "_displayCommitted && !_fault", "_displayCommitted", "BUSY fault accepted"),
         (driver, "  if (!completed(bus, \" A4 refresh\")) return;\n  refresh(bus);",
          "  if (!completed(bus, \" A4 refresh\")) return;", "Home or Sleep DRF count"),
+        (driver, "A4_UC8279C_LUT_22, A4_UC8279C_LUT_23,\n                                A4_UC8279C_LUT_23};",
+         "A4_UC8279C_LUT_22, A4_UC8279C_LUT_23,\n                                A4_UC8279C_LUT_24};",
+         "pre-clear depends on the previous image"),
+        (driver, "clearInterval = 0x97;", "clearInterval = 0x00;", "pre-clear B/W selectors"),
         (vcom, "return ucvcom::validReading(value, runMs) ? value : 0;", "(void)runMs; return value;", "invalid AMV sample validated"),
     ):
         original = file.read_text()
