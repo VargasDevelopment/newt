@@ -224,7 +224,8 @@ impl Producer<'_> {
         for button in SCAN {
             let pressed = io.was_pressed(button);
             let (event, priority) = if button == Button::Confirm && !cfg!(feature = "a4")
-                && (self.confirm.is_some() || pressed && self.shared.state.load(SeqCst) & BOOK_TILE != 0)
+                && (self.confirm.is_some()
+                    || pressed && self.shared.state.load(SeqCst) & (BOOK_TILE | OPENING) == BOOK_TILE)
             {
                 let (now, down) = io.confirm_sample();
                 let start = *self.confirm.get_or_insert(now);
@@ -543,6 +544,21 @@ mod clockwise_back_tests {
             producer.poll_once(&mut io);
             assert_eq!(io.tail, None);
         }
+    }
+
+    #[test]
+    #[cfg(not(feature = "a4"))]
+    fn confirm_queued_during_book_open_stays_ordinary_confirm() {
+        let mut shared = Shared::new();
+        let (mut producer, mut control) = shared.split();
+        control.set_book_tile(true);
+        let event = control.with_book_open(100, |_control, _| {
+            let mut io = FakeIo::new(Button::Confirm, false);
+            producer.poll_once(&mut io);
+            PhysicalEvent { code: io.tail.take().expect("queued confirm during open") }
+        });
+        assert_eq!(event.code, Button::Confirm as u8);
+        assert_eq!(control.consume_physical(event, Screen::Home), Consumption::Action(Action::Activate));
     }
 
     #[test]
