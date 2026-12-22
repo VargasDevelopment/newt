@@ -252,8 +252,8 @@ def interrupted_removal(firmware):
 def removal_controls():
     for check, file, old, new, reason in (
         (interrupted_removal, "reader_book_details.rs", "deleting && digest != self.digest", "false", "same-size"),
-        (retained_book, "reader_image_boot.rs", "if book_on_card(store, &identity.filename)",
-         "if false && book_on_card(store, &identity.filename)", "cold boot"),
+        (retained_book, "reader_book_details.rs", 'let _ = files.unlink(c"/newt-sd/Newt/State/newt-selected.nrs");',
+         "// skipped durable selection clear", "cold boot"),
     ):
         try:
             check(rust_preview.control([(file, old, new)], optimize=False))

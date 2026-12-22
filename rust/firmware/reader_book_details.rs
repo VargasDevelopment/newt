@@ -19,7 +19,7 @@ pub struct Book {
     digest: [u8; 32],
 }
 
-enum Request { Inspect, Remove }
+enum Request { Inspect, Remove { clear_selection: bool } }
 
 struct Stop<'a, 'q> {
     queue: &'a UiQueue<'q>,
@@ -57,7 +57,7 @@ impl Book {
         let mut source = Source::new(&files, stop);
         if !source.open(path, EXTERNAL_MAX_BYTES) { return None; }
         let facts = source.binding();
-        let deleting = matches!(request, Request::Remove);
+        let deleting = matches!(request, Request::Remove { .. });
         if deleting && (!removable || !self.page.deletion_selected()
             || CStr::from_bytes_until_nul(&self.name).ok()?.to_bytes_with_nul() != name
             || !facts.same(self.facts)) { return None; }
@@ -83,8 +83,12 @@ impl Book {
             page.describe(name, facts.size as u32);
         }
         if !source.still_bound(path) || !source.close() || stop.stopped() { return None; }
-        if deleting {
+        if let Request::Remove { clear_selection } = request {
             files.unlink(path).ok()?;
+            if clear_selection {
+                let _ = files.unlink(c"/newt-sd/Newt/State/newt-selected.nrs");
+                let _ = files.unlink(c"/newt-sd/Newt/State/newt-resume.nrs");
+            }
             for suffix in [b".nlc\0".as_slice(), b".nlc.tmp\0", b".cover-stage.tmp\0"] {
                 let mut cover = [0; 144];
                 if library_name_file(Some(b"/newt-sd/Newt/Covers\0"), Some(name), Some(suffix), Some(&mut cover))
@@ -132,11 +136,13 @@ impl Runtime {
         events: &Events<'_, '_>,
     ) -> bool {
         let VisitState::Details(mut book) = core::mem::take(&mut ui.visit) else { return false; };
+        let deleting_active = self.selection.active()
+            && book.name.eq_ignore_ascii_case(&self.selection.identity().filename);
         let removed = home.with_storage_io(|home, io| {
             self.idle_for_details() && book.mount == home.bus.board.sd_mount_generation()
-                && book.check(io, ui, events.queue, logical, Request::Remove).is_some()
+                && book.check(io, ui, events.queue, logical, Request::Remove { clear_selection: deleting_active }).is_some()
         }).unwrap_or(false);
-        if removed && self.selection.active() && book.name.eq_ignore_ascii_case(&self.selection.identity().filename) {
+        if removed && deleting_active {
             use newt_core::save_notice::{ReaderIssue, ResumeIssue, SelectionIssue, SourceIssue};
             self.clear_exit_metadata();
             self.saves.clear_recovery();

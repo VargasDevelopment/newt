@@ -67,7 +67,7 @@ impl Runtime {
         }
         let (loaded, unavailable) = home.with_state_store(|_, store| {
             let loaded = SelectedBookStore::new(store).load();
-            (super::boot::present_selection(store, loaded), store.reading_state_unavailable())
+            (loaded, store.reading_state_unavailable())
         });
         let silent = if !matches!(loaded, Load::Loaded(_)) && unavailable {
             if loaded == Load::Empty { true } else {
