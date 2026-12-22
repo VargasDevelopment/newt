@@ -15,6 +15,20 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.16.0
+
+### Feat
+- **a4**: read the CW2015 fuel gauge for 1% battery (NEWT-400) (#523)
+- **stats**: rediscover monthly archives when NWTS ledger is lost (NEWT-405) (#521)
+- **stats**: import CrossInk 2.0 reading history on the card (NEWT-404) (#520)
+### Fix
+- **storage**: route Record::path through a single stats_namespace decision (#524)
+- **reader**: prefer mounted card selection after deep-wake card swap (NEWT-414) (#522)
+- **quick-start**: add EEGO A4 reading controls guidance (NEWT-411) (#518)
+- **stats**: verify and save titles before idle content identification (NEWT-407, NEWT-408) (#517)
+- **release**: refuse X3 receipts whose status is not PASS (NEWT-409) (#519)
+- **installer**: preserve validated URL fragment in count opt-out link (NEWT-410) (#516)
+
 ## v0.15.1
 
 ### Fix
