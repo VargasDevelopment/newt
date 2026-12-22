@@ -159,6 +159,10 @@ pub struct StatsLease {
     pub counters: StatsCounters,
     pub facts: BookFacts,
 }
+#[path = "reading_stats_recovery.rs"]
+mod recovery;
+pub use recovery::{RecoveredArchives, seed_ledger_with_archives};
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StatsSeed {
     pub milliseconds: u64,

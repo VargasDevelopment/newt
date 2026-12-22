@@ -103,12 +103,59 @@ static bool side_name_of(const char *side, const char *file) {
     return strcmp(side + n + 9u, ".tmp") == 0 || strcmp(side + n + 9u, ".bad") == 0;
 }
 
+/* FatFs f_rename deletes the old LFN+SFN slots after writing the new entry.
+ * If a sector tear splits the LFN 0xE5 delete from the SFN 0xE5 delete, the
+ * orphaned SFN survives with lfn_count == 0. Exempt ONLY the exact on-disk
+ * directory slot (sfn.lba, sfn.offset, 32-byte raw SFN) that `run->operation`
+ * held as a full `side_name_of(..., live->full_path)` right before deleting it. */
+static bool torn_rename_sfn(const Run *run, const ColdEntry *entry, const ColdEntry *live) {
+    if (entry->lfn_count != 0 || entry->parent_cluster != live->parent_cluster
+        || entry->file_size != live->file_size
+        || entry->start_cluster != live->start_cluster
+        || entry->chain_len != live->chain_len) {
+        return false;
+    }
+    const WriteLog *log = &run->operation;
+    for (uint32_t w = 0; w < log->count; ++w) {
+        const WriteLogEntry *we = &log->entries[w];
+        if (we->lba != entry->sfn.lba
+            || we->data[entry->sfn.offset] != 0xE5u
+            || memcmp(we->prev + entry->sfn.offset, entry->sfn.raw, 32u) != 0) {
+            continue;
+        }
+        SectorDisk pre;
+        ColdSnapshot snap;
+        bool matched = false;
+        if (sector_disk_init(&pre, run->disk.base)) {
+            if (sector_disk_apply_cut(&pre, log, w) && cold_snapshot_capture(&pre, &snap)) {
+                for (uint32_t i = 0; i < snap.count; ++i) {
+                    const ColdEntry *prev = &snap.entries[i];
+                    if (prev->sfn.lba == entry->sfn.lba && prev->sfn.offset == entry->sfn.offset
+                        && memcmp(prev->sfn.raw, entry->sfn.raw, 32u) == 0
+                        && side_name_of(prev->full_path, live->full_path)) {
+                        matched = true;
+                        break;
+                    }
+                }
+                cold_snapshot_free(&snap);
+            }
+            sector_disk_free(&pre);
+        }
+        if (matched) return true;
+    }
+    return false;
+}
+
 /* FatFs f_rename writes the new entry before freeing the old one, so a cut
  * between them leaves both owning one chain. reading_state.rs never deletes
  * or writes a stale side name, so only that exact pair may share. */
-static bool shared_by_rename(const ColdEntry *a, const ColdEntry *b) {
-    return a->start_cluster == b->start_cluster && a->chain_len == b->chain_len
-        && (side_name_of(a->full_path, b->full_path) || side_name_of(b->full_path, a->full_path));
+static bool shared_by_rename(const Run *run, const ColdEntry *entry, const ColdEntry *live) {
+    if (entry->start_cluster != live->start_cluster || entry->chain_len != live->chain_len) {
+        return false;
+    }
+    return side_name_of(entry->full_path, live->full_path)
+        || side_name_of(live->full_path, entry->full_path)
+        || torn_rename_sfn(run, entry, live);
 }
 
 static bool live_record_file(const ColdEntry *entry) {
@@ -152,7 +199,7 @@ static bool structure_ok(const Run *run, const char *label) {
         for (uint32_t c = 0; !damage && c < entry->chain_len; ++c) {
             uint32_t cluster = entry->chain[c];
             const ColdEntry *live = cluster < clusters && owner[cluster] ? &snap.entries[owner[cluster] - 1u] : NULL;
-            if (live && !shared_by_rename(entry, live)) {
+            if (live && !shared_by_rename(run, entry, live)) {
                 damage = "cluster shared with ";
                 other = live->full_path;
             }
@@ -437,9 +484,23 @@ static bool run_scenario(const SeedBundle *seed, uint32_t scenario, Counts *coun
     }
     ok = ok && run.operation.count > 0 && cold_snapshot_capture(&run.disk, &after);
     if (ok) {
+        /* Negative-control invariant: an unrelated matching-prefix short-name
+         * alias sharing a live record's cluster must never be exempted. */
+        for (uint32_t i = 0; ok && i < after.count; ++i) {
+            const ColdEntry *live = &after.entries[i];
+            if (!live_record_file(live)) continue;
+            ColdEntry alias = *live;
+            alias.lfn_count = 0;
+            snprintf(alias.full_path, sizeof alias.full_path, "%s/N~1.BAD", live->parent_path);
+            memcpy(alias.sfn.raw, "N~1     BAD", 11u);
+            if (shared_by_rename(&run, &alias, live)) {
+                ok = fail(&run, "unrelated matching-prefix alias was exempted");
+            }
+            break;
+        }
         run.classes = (MetaClassifierCtx){&before, &after};
         Horizon all = {{EVERY, EVERY}, {0, 0}, {0, 0}};
-        ok = judge(&run, &all, true, "clean") && run_faults(&run, counts);
+        ok = ok && judge(&run, &all, true, "clean") && run_faults(&run, counts);
     }
     if (ok) {
         printf("PASS reading-state [%s/%s]: %" PRIu32 " writes, %" PRIu32 " sync windows, "

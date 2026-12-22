@@ -485,23 +485,16 @@ pub fn fold_marked_stats<B: NamespaceBackend>(
     report
 }
 
-struct SeedScan<'a, 'c> {
+struct SeedScan<'a> {
     open: Option<&'a StatsDigest>,
-    cancelled: Option<&'c mut dyn FnMut() -> bool>,
     seed: StatsSeed,
     open_facts: Option<Namespace>,
+    archives: RecoveredArchives,
     failed: bool,
-    stopped: bool,
+    unsupported: bool,
 }
-impl SeedScan<'_, '_> {
-    fn proceed(&mut self) -> bool {
-        self.stopped = self.stopped || self.cancelled.as_mut().is_some_and(|c| c());
-        !self.stopped
-    }
+impl SeedScan<'_> {
     fn progress<B: NamespaceBackend>(&mut self, store: &mut B, name: &str) -> bool {
-        if !self.proceed() {
-            return false;
-        }
         let mut digest = [0; 32];
         let mut read = BlobRead::Failed;
         if store.begin(name, true) == StorageOpen::Opened {
@@ -547,9 +540,6 @@ impl SeedScan<'_, '_> {
         true
     }
     fn facts<B: NamespaceBackend>(&mut self, store: &mut B, name: &str) -> bool {
-        if !self.proceed() {
-            return false;
-        }
         let mut digest = [0; 32];
         let mut facts = BookFacts::default();
         let loaded = StatsStore::new(store).load_named_book(name, &mut digest, &mut facts);
@@ -569,6 +559,28 @@ impl SeedScan<'_, '_> {
             self.seed.lease.facts = unknown_book_facts();
         }
         true
+    }
+    fn month<B: NamespaceBackend>(&mut self, store: &mut B, name: &str) -> bool {
+        let Some(month) = parse_stats_month_namespace(name) else {
+            return true;
+        };
+        let mut block = StatsMonth::default();
+        match StatsStore::new(store).load_month(month, &mut block) {
+            StatsLoad::Loaded => {
+                self.archives.observe(block);
+                true
+            }
+            StatsLoad::Unsupported => {
+                self.unsupported = true;
+                false
+            }
+            StatsLoad::Unavailable => {
+                self.failed = true;
+                false
+            }
+            // Fault rule: leave corrupt monthly archives untouched and recover valid months.
+            StatsLoad::Corrupt | StatsLoad::Absent => true,
+        }
     }
 }
 #[inline(never)]
@@ -591,8 +603,8 @@ pub fn seed_stats<B: NamespaceBackend>(
         return report;
     }
     let seed = match cancelled.as_mut() {
-        Some(c) => count_saved_stats(store, open, Some(&mut **c)),
-        None => count_saved_stats(store, open, None),
+        Some(c) => scan_saved_stats(store, open, Some(&mut **c), true),
+        None => scan_saved_stats(store, open, None, true),
     };
     let seeded = match seed {
         Ok(ledger) => ledger,
@@ -610,32 +622,65 @@ pub fn seed_stats<B: NamespaceBackend>(
     report
 }
 
-/// The same cancellable count serves first use and the durable Home seed.
-/// A Reading history visit never admits a write or repairs the ledger.
+/// First-use read-only count for Reading history before Home persists a ledger.
+/// Never admits a write, repairs the ledger, or scans monthly archives.
 #[inline(never)]
 pub fn count_saved_stats<B: NamespaceBackend>(
     store: &mut B,
     open: Option<&StatsDigest>,
     cancelled: Option<&mut dyn FnMut() -> bool>,
 ) -> Result<StatsLedger, StatsResult> {
+    scan_saved_stats(store, open, cancelled, false)
+}
+
+#[inline(never)]
+fn scan_saved_stats<B: NamespaceBackend>(
+    store: &mut B,
+    open: Option<&StatsDigest>,
+    mut cancelled: Option<&mut dyn FnMut() -> bool>,
+    recover_archives: bool,
+) -> Result<StatsLedger, StatsResult> {
     let mut scan = SeedScan {
         open,
-        cancelled,
         seed: StatsSeed::default(),
         open_facts: open.map(stats_book_namespace),
+        archives: RecoveredArchives::default(),
         failed: false,
-        stopped: false,
+        unsupported: false,
     };
     if let Some(d) = open {
         scan.seed.open = true;
         scan.seed.lease.digest = *d;
     }
-    let listed = store.for_each_namespace("nb", &mut |s, n| scan.progress(s, n))
-        && store.for_each_namespace("sb", &mut |s, n| scan.facts(s, n));
-    if !listed || scan.failed || scan.stopped {
-        return Err(if scan.stopped { StatsResult::Cancelled } else { StatsResult::Unavailable });
+    let mut stopped = false;
+    let mut check_cancel = || {
+        if !stopped && cancelled.as_mut().is_some_and(|c| c()) {
+            stopped = true;
+        }
+        stopped
+    };
+    let listed = store.for_each_namespace_cancellable("nb", &mut check_cancel, &mut |s, n| {
+        scan.progress(s, n)
+    }) && store.for_each_namespace_cancellable("sb", &mut check_cancel, &mut |s, n| {
+        scan.facts(s, n)
+    }) && (!recover_archives
+        || store.for_each_namespace_cancellable("sm", &mut check_cancel, &mut |s, n| {
+            scan.month(s, n)
+        }));
+    if scan.unsupported {
+        return Err(StatsResult::Unsupported);
     }
-    Ok(seed_ledger(&scan.seed))
+    if stopped {
+        return Err(StatsResult::Cancelled);
+    }
+    if !listed || scan.failed {
+        return Err(StatsResult::Unavailable);
+    }
+    Ok(if recover_archives {
+        seed_ledger_with_archives(&scan.seed, &scan.archives)
+    } else {
+        seed_ledger(&scan.seed)
+    })
 }
 
 pub fn read_result(loaded: StatsLoad) -> StatsResult {

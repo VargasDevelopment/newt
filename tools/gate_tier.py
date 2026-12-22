@@ -75,7 +75,9 @@ PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',),
                  ),
                  'producer_fill_policy_test.py': ('rust/tests/reader_checkpoint/board_fake.c',),
                  'record_save_cancel_test.py': ('rust/native-storage/tests/record_save_cancel.rs',),
-                 'preview_reader_work_full_test.py': ('reader-work-baseline.json',)}
+                 'preview_reader_work_full_test.py': ('reader-work-baseline.json',),
+                 # Included only by rust/native-storage/src/reading_state.rs #[cfg(test)].
+                 'rust:foundation': ('rust/tests/sd_reading_state/fixtures.rs',)}
 EXTRA_TEST_INPUTS = tuple(path for paths in PACKET_INPUTS.values() for path in paths)
 # tests/ files whose text can name another tests/ file
 TEXT = frozenset(('.py', '.h', '.hpp', '.inc', '.cpp', '.c', '.json', '.txt', '.md'))

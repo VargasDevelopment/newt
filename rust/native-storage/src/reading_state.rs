@@ -20,7 +20,7 @@
 //! Statistics live in `<Stats>/`, and a damaged statistics file waits for
 //! set_aside or repair_in_place.
 use crate::text::Text;
-use crate::{Directory, Error, Kind, Native, Open, Result};
+use crate::{Error, Kind, Native, Open, Result};
 use newt_sdk_heap::Fixed;
 #[path = "active.rs"]
 mod active;
@@ -29,17 +29,20 @@ use core::fmt::Write as _;
 use newt_core::durable::{Backend, BlobRead, DurableWrite, SLOT_KEYS, StorageOpen};
 #[path = "quick_start_namespace.rs"]
 mod namespace;
-use namespace::{numbered_namespace, reading_state_namespace, stats_namespace};
+use namespace::{reading_state_namespace, stats_namespace};
 use newt_core::reading_stats_store::StatsBackend;
 use newt_core::reading_state_namespace::restoration_ack_namespace;
 use newt_core::sd_record::{
     FILE_BYTES, HEADER_BYTES, PAYLOAD_BYTES, RECORD_BYTES, SECTOR_BYTES, header, intact, seal, seal_with_model,
 };
-use newt_core::stats_service_backend::NamespaceBackend;
 
 /// Firmware folders (NEWT_READING_STATE_ROOT "/newt-sd/Newt").
 pub const FIRMWARE_STATE: &str = "/newt-sd/Newt/State";
 pub const FIRMWARE_STATS: &str = "/newt-sd/Newt/Stats";
+
+#[path = "reading_state/listing.rs"]
+mod listing;
+pub use listing::MAX_LISTING_ENTRIES;
 
 // The original's `char file[80]` and its `sizeof file+16` side names.
 type FileName = Text<80>;
@@ -635,19 +638,6 @@ impl Record {
     }
 }
 
-enum Listing<T> {
-    Opened(T, [u8; 2]),
-    Empty,
-    Refused,
-}
-
-enum Entry {
-    Name([u8; 15]),
-    Skip,
-    End,
-    Failed,
-}
-
 struct SdReadingState<'s, N: Native, M: StateMedium<N>> {
     facts: &'s mut StateFacts,
     medium: &'s mut M,
@@ -822,60 +812,6 @@ impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
             .is_some_and(|(active, io, facts)| active.repair(io, facts, name, payload));
         self.finish(ok)
     }
-
-    fn open_listing(&mut self, prefix: &str) -> Listing<N::Listing>
-    where
-        N: Directory,
-    {
-        self.end();
-        let stats = prefix == "sb" || prefix == "ci";
-        if (!stats && prefix != "nb") || !self.mounted() {
-            return Listing::Refused;
-        }
-        match self
-            .io
-            .call(|n| n.open_dir(if stats { M::STATS } else { M::STATE }))
-        {
-            Ok(listing) => Listing::Opened(listing, [prefix.as_bytes()[0], prefix.as_bytes()[1]]),
-            Err(Error::Missing) => Listing::Empty,
-            Err(_) => {
-                self.facts.note(self.io.errno);
-                Listing::Refused
-            }
-        }
-    }
-
-    fn next_listed(&mut self, listing: &mut N::Listing, prefix: [u8; 2]) -> Entry
-    where
-        N: Directory,
-    {
-        self.io.errno = None;
-        let mut entry = [0; 19];
-        match self.io.call(|n| n.read_dir(listing, &mut entry)) {
-            Err(_) => {
-                self.facts.note(self.io.errno);
-                Entry::Failed
-            }
-            Ok(None) => Entry::End,
-            // `<prefix><13 hex>.nrs`; temps and set-aside files carry other suffixes.
-            Ok(Some(length)) if length == entry.len() && entry[15..] == *b".nrs" => {
-                let mut stem = [0; 15];
-                stem.copy_from_slice(&entry[..15]);
-                match core::str::from_utf8(&stem) {
-                    Ok(name) if numbered_namespace(name, prefix, 13, true) => Entry::Name(stem),
-                    _ => Entry::Skip,
-                }
-            }
-            Ok(Some(_)) => Entry::Skip,
-        }
-    }
-
-    fn close_listing(&mut self, listing: N::Listing)
-    where
-        N: Directory,
-    {
-        let _ = self.io.call(|n| n.close_dir(listing));
-    }
 }
 
 impl<N: Native, M: StateMedium<N>> Drop for SdReadingState<'_, N, M> {
@@ -1006,46 +942,6 @@ impl<L: Backend, N: Native, M: StateMedium<N>> StatsBackend for ReadingStateRout
     fn repair_in_place(&mut self, name: &str, payload: &[u8]) -> bool {
         self.end();
         self.state.repair_in_place(name, payload)
-    }
-}
-
-impl<L: Backend, N: Native + Directory, M: StateMedium<N>> NamespaceBackend
-    for ReadingStateRouter<'_, L, N, M>
-{
-    fn for_each_namespace(
-        &mut self,
-        prefix: &str,
-        visitor: &mut dyn FnMut(&mut Self, &str) -> bool,
-    ) -> bool {
-        self.end();
-        let (mut listing, prefix) = match self.state.open_listing(prefix) {
-            Listing::Opened(listing, prefix) => (listing, prefix),
-            Listing::Empty => return true,
-            Listing::Refused => return false,
-        };
-        let mut ok = true;
-        loop {
-            match self.state.next_listed(&mut listing, prefix) {
-                Entry::Name(stem) => {
-                    // next_listed admitted only ASCII hex stems.
-                    let Ok(name) = core::str::from_utf8(&stem) else {
-                        continue;
-                    };
-                    if !visitor(self, name) {
-                        ok = false;
-                        break;
-                    }
-                }
-                Entry::Skip => {}
-                Entry::End => break,
-                Entry::Failed => {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        self.state.close_listing(listing);
-        ok
     }
 }
 

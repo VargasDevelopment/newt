@@ -119,6 +119,10 @@ const SCENARIOS: &[Scenario] = &[
     // Recovery sets the corrupt ledger aside, then reseeds without a month.
     stats_case(c"stats_corrupt_ledger", &[Select, Save(1, true), Seed, Save(2, true), Fold(0), CorruptLedger],
         &[Fold(0), Seed], read_through(2), [None, None]),
+    // Recovery sets the corrupt ledger aside, then rediscovers the archived month.
+    stats_case(c"stats_corrupt_ledger_recovers_archive",
+        &[Select, Save(1, true), Seed, Save(2, true), Fold(0), Save(3, true), Fold(40), CorruptLedger],
+        &[Fold(40), Seed], read_through(3), [None, Some((0, 1))]),
 ];
 
 fn book() -> u64 {
@@ -294,6 +298,17 @@ impl<B: StatsBackend> StatsBackend for Traced<B> {
 impl<B: NamespaceBackend> NamespaceBackend for Traced<B> {
     fn for_each_namespace(&mut self, prefix: &str, visitor: &mut dyn FnMut(&mut Self, &str) -> bool) -> bool {
         self.0.for_each_namespace(prefix, &mut |inner, name| {
+            // SAFETY: Traced is repr(transparent) over B.
+            visitor(unsafe { &mut *(inner as *mut B).cast::<Self>() }, name)
+        })
+    }
+    fn for_each_namespace_cancellable(
+        &mut self,
+        prefix: &str,
+        cancelled: &mut dyn FnMut() -> bool,
+        visitor: &mut dyn FnMut(&mut Self, &str) -> bool,
+    ) -> bool {
+        self.0.for_each_namespace_cancellable(prefix, cancelled, &mut |inner, name| {
             // SAFETY: Traced is repr(transparent) over B.
             visitor(unsafe { &mut *(inner as *mut B).cast::<Self>() }, name)
         })

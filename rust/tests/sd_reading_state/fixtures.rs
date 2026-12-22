@@ -10,6 +10,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use newt_core::durable::{Commit, SleepScreenCodec, commit_bytes, commit_publish};
+use newt_core::stats_service_backend::NamespaceBackend;
 
 const STATE: &str = "data/newt-sd/Newt/State";
 const SELECTED: &str = "data/newt-sd/Newt/State/newt-selected.nrs";
@@ -462,9 +463,259 @@ fn listing_visits_only_numbered_records_and_stops_on_request() {
     }));
     assert_eq!(seen, ["nb0000000000001", "nb0000000000002"]);
     assert!(!router.for_each_namespace("nb", &mut |_, _| false));
-    assert!(!router.for_each_namespace("sm", &mut |_, _| true));
-    // No Stats folder yet: an empty listing.
+    assert!(!router.for_each_namespace("st", &mut |_, _| true));
+    assert!(!router.for_each_namespace("xx", &mut |_, _| true));
+    // No Stats folder yet: an empty listing for sb and sm.
     assert!(router.for_each_namespace("sb", &mut |_, _| false));
+    assert!(router.for_each_namespace("sm", &mut |_, _| false));
+}
+
+#[test]
+fn sm_listing_admits_only_valid_month_archives_and_checks_cancel_on_every_entry() {
+    const STATS: &str = "data/newt-sd/Newt/Stats";
+    let mut bench = Bench::new();
+    for valid in ["sm202601.nrs", "sm202706.nrs", "sm209912.nrs"] {
+        plant(&mut bench.model, &alloc::format!("{STATS}/{valid}"), vec![]);
+    }
+    for rejected in [
+        "sm202512.nrs",
+        "sm210001.nrs",
+        "sm202600.nrs",
+        "sm202613.nrs",
+        "sm20261a.nrs",
+        "SM202601.nrs",
+        "sm202601.NRS",
+        "sm202601.nrs.00000001.tmp",
+        "sm202601.nrs.00000001.bad",
+        "sm20261.nrs",
+        "sm2026010.nrs",
+        "sb0000000000001.nrs",
+        "newt-stats.nrs",
+    ] {
+        plant(&mut bench.model, &alloc::format!("{STATS}/{rejected}"), vec![]);
+    }
+
+    let mut router = bench.router();
+    let mut seen = Vec::new();
+    assert!(router.for_each_namespace("sm", &mut |_, name| {
+        seen.push(name.to_string());
+        true
+    }));
+    assert_eq!(seen, ["sm202601", "sm202706", "sm209912"]);
+
+    // Cancellation must fire on skipped non-matching entries (before reaching sm202601)
+    // and still close the directory listing cleanly.
+    let mut cancel_checks = 0usize;
+    let mut visited = 0usize;
+    assert!(!router.for_each_namespace_cancellable(
+        "sm",
+        &mut || {
+            cancel_checks += 1;
+            cancel_checks >= 2
+        },
+        &mut |_, _| {
+            visited += 1;
+            true
+        },
+    ));
+    assert_eq!(cancel_checks, 2);
+    assert_eq!(visited, 0);
+    drop(router);
+    assert!(
+        bench
+            .model
+            .trace
+            .last()
+            .is_some_and(|line| line.starts_with("closedir "))
+    );
+}
+
+#[test]
+fn listing_enforces_bounded_entry_cap_and_closes_handle() {
+    const STATS: &str = "data/newt-sd/Newt/Stats";
+    let mut bench = Bench::new();
+    bench.model.dirs.insert(STATS.to_string());
+    for i in 0..MAX_LISTING_ENTRIES {
+        let path = alloc::format!("{STATS}/skip-{i:05}");
+        bench.model.files.insert(path, model::File::default());
+    }
+    {
+        let mut router = bench.router();
+        assert!(router.for_each_namespace_cancellable("sm", &mut || false, &mut |_, _| true));
+    }
+    bench.model.files.insert(
+        alloc::format!("{STATS}/skip-{MAX_LISTING_ENTRIES:05}"),
+        model::File::default(),
+    );
+    bench.model.trace.clear();
+    {
+        let mut router = bench.router();
+        assert!(!router.for_each_namespace_cancellable("sm", &mut || false, &mut |_, _| true));
+        // Ordinary "sm" listing is also bounded by the archive cap.
+        assert!(!router.for_each_namespace("sm", &mut |_, _| true));
+        // Cancellation is checked before the cap on the overflow entry itself.
+        let mut checks = 0usize;
+        let mut cancelled_on_overflow = false;
+        assert!(!router.for_each_namespace_cancellable(
+            "sm",
+            &mut || {
+                checks += 1;
+                if checks > MAX_LISTING_ENTRIES {
+                    cancelled_on_overflow = true;
+                    true
+                } else {
+                    false
+                }
+            },
+            &mut |_, _| true,
+        ));
+        assert!(cancelled_on_overflow);
+        assert_eq!(checks, MAX_LISTING_ENTRIES + 1);
+        // Existing unbounded listing (e.g. CrossInk "ci") is unaffected by the recovery cap.
+        assert!(router.for_each_namespace("ci", &mut |_, _| true));
+    }
+    assert!(
+        bench
+            .model
+            .trace
+            .last()
+            .is_some_and(|line| line.starts_with("closedir "))
+    );
+}
+
+#[test]
+fn corrupt_ledger_recovers_archives_across_cold_boot_via_sd_router() {
+    use newt_core::reading_stats::{
+        FIRST_MONTH, LEDGER_BYTES, StatsMonth, StatsState, empty_stats_month, encode_month,
+    };
+    use newt_core::reading_stats_service::{StatsResult, seed_stats};
+    use newt_core::reading_stats_store::{StatsLoad, StatsStore};
+
+    const STATS: &str = "data/newt-sd/Newt/Stats";
+    let mut bench = Bench::new();
+    let mut jan = empty_stats_month(FIRST_MONTH);
+    jan.day_seconds[3] = 300;
+    jan.bucket_seconds[0] = 300;
+    jan.pages = 5;
+    let mut mar = empty_stats_month(FIRST_MONTH + 2);
+    mar.day_seconds[9] = 600;
+    mar.bucket_seconds[2] = 600;
+    mar.pages = 12;
+    plant(
+        &mut bench.model,
+        &alloc::format!("{STATS}/sm202601.nrs"),
+        file("sm202601", &[(1, 0, record("slot0", 1, &encode_month(&jan, 1)))]),
+    );
+    let corrupt_feb = vec![0x77; FILE_BYTES];
+    plant(
+        &mut bench.model,
+        &alloc::format!("{STATS}/sm202602.nrs"),
+        corrupt_feb.clone(),
+    );
+    plant(
+        &mut bench.model,
+        &alloc::format!("{STATS}/sm202603.nrs"),
+        file("sm202603", &[(1, 0, record("slot0", 1, &encode_month(&mar, 1)))]),
+    );
+    let bad_ledger = [0xee; LEDGER_BYTES];
+    plant(
+        &mut bench.model,
+        &alloc::format!("{STATS}/newt-stats.nrs"),
+        file(
+            "newt_stats",
+            &[
+                (1, 0, record("slot0", 1, &bad_ledger)),
+                (2, 0, record("slot1", 2, &bad_ledger)),
+            ],
+        ),
+    );
+    {
+        let mut router = bench.router();
+        let report = seed_stats(&mut router, None, None);
+        assert_eq!((report.result, report.seconds, report.pages), (StatsResult::Done, 900, 17));
+    }
+    // Cold boot: drop RAM state and buffered writes.
+    bench.model.power();
+    bench.facts = StateFacts::new();
+    // Corrupt ledger was preserved as .bad; corrupt sm202602.nrs was left untouched.
+    assert!(
+        bench
+            .model
+            .files
+            .keys()
+            .any(|k| k.starts_with(&alloc::format!("{STATS}/newt-stats.nrs.")) && k.ends_with(".bad"))
+    );
+    assert_eq!(bench.durable(&alloc::format!("{STATS}/sm202602.nrs")), corrupt_feb);
+    let mut router = bench.router();
+    let mut state = StatsState::default();
+    assert_eq!(StatsStore::new(&mut router).load_ledger(&mut state), StatsLoad::Loaded);
+    let ledger = *state.seeded().unwrap();
+    assert_eq!(ledger.oldest_month(), FIRST_MONTH);
+    assert_eq!(ledger.newest_month(), FIRST_MONTH + 2);
+    assert_eq!(*ledger.month(), mar);
+    assert_eq!((ledger.total_seconds(), ledger.total_pages()), (900, 17));
+    let mut restored_jan = StatsMonth::default();
+    assert_eq!(
+        StatsStore::new(&mut router).load_month(FIRST_MONTH, &mut restored_jan),
+        StatsLoad::Loaded
+    );
+    assert_eq!(restored_jan, jan);
+}
+
+#[test]
+fn pending_barrier_defers_sm_archive_recovery_with_zero_archive_writes() {
+    use newt_core::reading_stats::{FIRST_MONTH, MONTH_BYTES, empty_stats_month, encode_month};
+    use newt_core::reading_stats_service::{StatsResult, seed_stats};
+    use newt_core::wire::{fnv1a, put32};
+
+    const STATS: &str = "data/newt-sd/Newt/Stats";
+    let mut bench = Bench::new();
+    // Plant an unrelated State file and trigger a failed sync so barrier_owed() is true.
+    plant(
+        &mut bench.model,
+        SELECTED,
+        file("newt_selected", &[(1, 0, record("slot0", 1, b"AAAA"))]),
+    );
+    bench.fault(Op::Sync, 1, 3, Effect::Errno("EIO"), 0);
+    {
+        let mut router = bench.router();
+        assert_eq!(router.begin("newt_selected", false), StorageOpen::Opened);
+        assert_eq!(commit(&mut router, "slot0", b"BBBB"), Commit::Unconfirmed);
+        router.end();
+    }
+    bench.model.faults.clear();
+    assert!(bench.facts.barrier_owed());
+
+    // Plant an Unsupported (v2) archive and a valid-header corrupt-payload archive.
+    let mut v2 = encode_month(&empty_stats_month(FIRST_MONTH), 1);
+    put32(&mut v2, 4, 2);
+    let sum = fnv1a(&v2[..MONTH_BYTES - 4]);
+    put32(&mut v2, MONTH_BYTES - 4, sum);
+    let v2_path = alloc::format!("{STATS}/sm202601.nrs");
+    let v2_bytes = file("sm202601", &[(1, 0, record("slot0", 1, &v2))]);
+    plant(&mut bench.model, &v2_path, v2_bytes.clone());
+
+    let corrupt_path = alloc::format!("{STATS}/sm202602.nrs");
+    let corrupt_bytes = file("sm202602", &[(1, 0, record("slot0", 1, &[0xaa; MONTH_BYTES]))]);
+    plant(&mut bench.model, &corrupt_path, corrupt_bytes.clone());
+
+    bench.model.trace.clear();
+    {
+        let mut router = bench.router();
+        let report = seed_stats(&mut router, None, None);
+        assert_eq!(report.result, StatsResult::Unavailable);
+    }
+    assert!(
+        !bench.model.trace.iter().any(|line| {
+            (line.starts_with("open ") && (line.contains("sm202601") || line.contains("sm202602")))
+                || line.starts_with("write ")
+                || line.starts_with("sync ")
+        }),
+        "pending barrier opened or wrote sm archives: {:?}",
+        bench.model.trace
+    );
+    assert_eq!(bench.durable(&v2_path), v2_bytes);
+    assert_eq!(bench.durable(&corrupt_path), corrupt_bytes);
 }
 
 #[test]

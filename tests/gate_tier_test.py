@@ -392,6 +392,7 @@ class ControlSelectionTests(unittest.TestCase):
                 'salamander_board_leaves_test.py', 'salamander_update_https_test.py')),
             ('tools/large_epub_corpus.py', ('large_epub_corpus_test.py',)),
             ('reader-work-baseline.json', ('preview_reader_work_full_test.py',)),
+            ('rust/tests/sd_reading_state/fixtures.rs', ('rust:foundation',)),
             ('rust/tests/family_dispatch_test.py', tuple(sorted({
                 'family_dispatch_test.py', 'rust:foundation',
                 *('rust:' + family for family in gate_plan.ADAPTER_FAMILIES)}))),
