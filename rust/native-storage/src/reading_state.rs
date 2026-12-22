@@ -48,10 +48,10 @@ pub use listing::MAX_LISTING_ENTRIES;
 type FileName = Text<80>;
 
 /// The card file holding namespace `name`.
-fn file_name<N: Native, M: StateMedium<N>>(name: &str) -> Option<FileName> {
+fn file_name<N: Native, M: StateMedium<N>>(name: &str, stats: bool) -> Option<FileName> {
     let mut file = FileName::empty();
     let written = file
-        .write_str(if stats_namespace(name) { M::STATS } else { M::STATE })
+        .write_str(if stats { M::STATS } else { M::STATE })
         .is_ok()
         && file.write_char('/').is_ok()
         && name
@@ -211,7 +211,7 @@ impl Record {
 
     fn path<N: Native, M: StateMedium<N>>(&mut self, name: &str) -> bool {
         self.stats = stats_namespace(name);
-        let Some(file) = file_name::<N, M>(name) else {
+        let Some(file) = file_name::<N, M>(name, self.stats) else {
             return false;
         };
         self.file = file;
@@ -778,7 +778,7 @@ impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
     /// True only when a mounted card answers that `name` has no file. A
     /// damaged file, which a read-only open reports as Missing, is not absent.
     fn absent(&mut self, name: &str) -> bool {
-        file_name::<N, M>(name).is_some_and(|file| self.file_at(&file) == Some(false))
+        file_name::<N, M>(name, stats_namespace(name)).is_some_and(|file| self.file_at(&file) == Some(false))
     }
 
     /// A mounted card's answer whether a regular file is at `path`. No card,
