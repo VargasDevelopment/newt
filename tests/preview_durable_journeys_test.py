@@ -47,6 +47,13 @@ def resume(binary, world, page, kind='power-on', picture=False):
         assert step.work['refreshes'] == 1, f'{label} unexpected paints: {step.work}'
         assert 0 < step.work['opens'] <= opens and 0 < step.work['reads'] <= reads, f'{label} I/O: {step.work}'
         count = sum(row.startswith('card-stat ') for row in calls[index])
+        if index == 0 and kind == 'power-on':
+            # Check for a deleted selection before restoring progress. Account
+            # for that single probe separately from the reader's I/O budget.
+            book = '/newt-sd/Newt/Books/book.epub'
+            before_open = calls[index][:calls[index].index('card-open ' + book)]
+            assert before_open.count('card-stat ' + book) == 1, 'missing or repeated selection probe'
+            count -= 1
         assert count <= stats, f'{label} used {count} stats, expected at most {stats}'
         if not picture:
             step.warm_open()
