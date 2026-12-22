@@ -127,6 +127,13 @@ impl Runtime {
                 }
                 match selected {
                     Load::Loaded(identity) => {
+                        // The EPUB itself is authoritative after removal, even
+                        // if power failed immediately after unlink. Keep the
+                        // digest records intact for a later re-add.
+                        let mut path = [0; BOOK_PATH_BYTES];
+                        if book_path(&identity.filename, &mut path).and_then(|p| store.file_at(p)) == Some(false) {
+                            return;
+                        }
                         self.restore_boot_identity(&identity);
                         let mut peer = None;
                         let loaded = self.load_progress(store, trace,

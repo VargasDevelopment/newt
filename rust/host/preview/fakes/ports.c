@@ -256,6 +256,7 @@ void np_gate_exit(void *gate) { (void)gate; }
 void np_update(void *input) { (void)input; }
 uint8_t np_physical_power(void *input) { (void)input; return 0; }
 uint8_t np_logical_power(void *input) { (void)input; return 0; }
+uint8_t np_confirm_down(void *input) { (void)input; return held == 1 || held == 254; }
 uint8_t np_pressed(void *input, uint8_t button) { (void)input; return held == button; }
 static uint8_t push(struct event event, int front) {
     if (owner.count == 32) return 0;
@@ -518,10 +519,20 @@ size_t nsc_write(const uint8_t *data, size_t length) {
 
 /* ---- time: every wait is fake time, and the idle hook ---- */
 static void press(uint8_t button) {
-    held = button;
+    held = button == 254 ? 1 : button;
     in_task = 1;
     swapcontext(&ui_context, &task_context);
+    if (button == 254) {
+        held = 254;
+        preview_advance(600);
+        in_task = 1;
+        swapcontext(&ui_context, &task_context);
+    }
     held = -1;
+    if (button == 1 || button == 254) {
+        in_task = 1;
+        swapcontext(&ui_context, &task_context);
+    }
 }
 #ifdef NEWT_PREVIEW_A4
 static void preview_a4_step(uint8_t code, unsigned step) {

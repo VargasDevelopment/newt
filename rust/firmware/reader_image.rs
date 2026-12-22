@@ -93,6 +93,8 @@ mod picture_work;
 mod standalone_open;
 #[path = "reader_book_titles.rs"]
 mod book_titles;
+#[path = "reader_book_details.rs"]
+pub(crate) mod book_details;
 pub(crate) use book_titles::resolve_titles;
 #[path = "reader_image_open.rs"]
 mod open;

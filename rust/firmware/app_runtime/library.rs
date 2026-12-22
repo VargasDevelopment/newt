@@ -81,6 +81,7 @@ impl Application<'_> {
                 catalog.outside(), catalog.copies(), omitted.full, omitted.names, omitted.folders, u8::from(omitted.stopped),
                 report.entries, report.folders, report.compared, list, report.walks, report.runs, clock.millis().wrapping_sub(started)));
         }
+        self.visit = crate::rest_app::VisitState::Shelf(home.bus.board.sd_mount_generation());
         self.catalog = Some(catalog);
         result.map(|_| ())
     }
@@ -101,7 +102,15 @@ impl Application<'_> {
         self.home_cover.release();
         let mut bar = home.clock.read_system_bar(&mut home.bus, &self.info, false);
         bar.modality = self.displayed.modality.current();
-        let painted = if let Some(page) = self.library.add_books_page {
+        let painted = if let crate::rest_app::VisitState::Details(book) = &self.visit {
+            self.shelf_covers.invalidate();
+            if let Some(touch) = self.displayed.touch.get() {
+                book.page.render(logical, &bar, touch.stage(newt_core::frame::SCREEN));
+            } else {
+                book.page.render(logical, &bar, &mut ());
+            }
+            LibraryPaint { includes_cover: false, view: 0, any_making: false }
+        } else if let Some(page) = self.library.add_books_page {
             self.shelf_covers.invalidate();
             if let Some(touch) = self.displayed.touch.get() {
                 newt_library_current_ui::render_add_books_to(page, logical, &bar, touch.stage(newt_core::frame::SCREEN));

@@ -113,6 +113,108 @@ def selection_problem(binary):
         return "the first book did not resume its own place"
 
 
+HOLD_OPEN = 254  # Hold Confirm for 600 ms through the physical input producer.
+DETAILS = [1, HOLD_OPEN]
+PROMPT = DETAILS + [3, 1]
+REMOVE = PROMPT + [3, 1]
+
+
+def shelf(firmware, world, path="Newt/Books/sample.epub"):
+    preview_driver.world(firmware, world, preview_driver.parse(["--library-fixture", "empty", "--telemetry", "sample"]))
+    book = world / "card" / path
+    book.parent.mkdir(parents=True, exist_ok=True)
+    book.write_bytes(preview_driver.SAMPLE.read_bytes())
+    return book
+
+
+def boot(firmware, world, keys):
+    preview_driver.fresh(world)
+    preview_driver.set_clock(world, False, (2026, 11, 3, 12, 0))
+    rust_preview.run(firmware, world, keys)
+    return dict(re.findall(r"([a-z_]+)=(\d+)", (world / "receipt.txt").read_text()))
+
+
+def details_preview(firmware):
+    with tempfile.TemporaryDirectory() as td:
+        world = Path(td)
+        book = shelf(firmware, world)
+        boot(firmware, world, [1])  # Finish idle cover generation before tracing.
+        preview_driver.write_conf(world, {"card.trace": "/Books/sample.epub", "card.trace.reads": 1})
+        boot(firmware, world, [1])
+        trace = world / "card-trace.txt"
+        assert not trace.exists() or "read " not in trace.read_text(), "shelf read the EPUB"
+        assert boot(firmware, world, DETAILS)["screen"] == LIBRARY, "hold opened the book"
+        assert "read " in trace.read_text(), "hold did not inspect the EPUB"
+        page = (world / "frame.pbm").read_bytes()
+        boot(firmware, world, PROMPT)
+        assert book.exists() and page != (world / "frame.pbm").read_bytes()
+        boot(firmware, world, PROMPT + [1])
+        assert book.exists() and page == (world / "frame.pbm").read_bytes(), "Cancel was not the default"
+        assert boot(firmware, world, DETAILS + [1])["reader_open"] == "1"
+    with tempfile.TemporaryDirectory() as td:
+        world = Path(td)
+        book = shelf(firmware, world, "Elsewhere/sample.epub")
+        boot(firmware, world, REMOVE)
+        assert book.exists(), "removed an EPUB outside Books"
+
+
+def retained_book(firmware):
+    with tempfile.TemporaryDirectory() as td:
+        world = Path(td)
+        book = shelf(firmware, world)
+        root = world / "card/Newt"
+        boot(firmware, world, [1, 1, 3, 7, 3, 0])
+        records = [*root.glob("State/nb*.nrs"), *root.glob("Stats/*.nrs")]
+        before = {p: p.read_bytes() for p in records}
+        assert any(p.name.startswith("nb") for p in records) and any(p.name.startswith("st") for p in records)
+        cover = root / "Covers/sample.epub.nlc"
+        pending = cover.with_suffix(".nlc.tmp")
+        pending.write_bytes(b"unfinished")
+        assert cover.exists()
+        assert boot(firmware, world, REMOVE + [0])["current_book"] == "0", "active book still selected"
+        assert not book.exists() and not cover.exists() and not pending.exists(), "removal incomplete"
+        home = (world / "frame.pbm").read_bytes()
+        boot(firmware, world, [])
+        assert (world / "frame.pbm").read_bytes() == home, "cold boot restored deleted book"
+        assert before == {p: p.read_bytes() for p in records}, "removal changed reading history or progress"
+        book.write_bytes(preview_driver.SAMPLE.read_bytes())
+        reopened = boot(firmware, world, [1, 1])
+        assert reopened["reader_open"] == "1" and int(reopened["actual_character"]) > 0
+        assert set(records) == {*root.glob("State/nb*.nrs"), *root.glob("Stats/*.nrs")}, "duplicate records"
+
+
+def interrupted_removal(firmware):
+    for removed in (False, True):
+        with tempfile.TemporaryDirectory() as td:
+            world = Path(td)
+            book = shelf(firmware, world)
+            fault = ({"card.remove.read": "Books/sample.epub", "card.remove.after_press": 6} if removed else
+                     {"card.edit": "/newt-sd/Newt/Books/sample.epub", "card.edit.on": "Books/sample.epub",
+                      "card.edit.after_press": 6})
+            preview_driver.write_conf(world, fault)
+            boot(firmware, world, REMOVE)
+            if removed:
+                assert (world / "removed-card/Newt/Books/sample.epub").read_bytes() == preview_driver.SAMPLE.read_bytes()
+            else:
+                assert book.exists(), "removed a same-size replacement"
+                assert book.read_bytes() != preview_driver.SAMPLE.read_bytes()
+
+
+def removal_controls():
+    for check, file, old, new, reason in (
+        (interrupted_removal, "reader_book_details.rs", "deleting.then_some(self.digest)", "None", "same-size"),
+        (retained_book, "reader_image_boot.rs", "if book_path(&identity.filename, &mut path).and_then",
+         "if false && book_path(&identity.filename, &mut path).and_then", "cold boot"),
+    ):
+        try:
+            check(rust_preview.control([(file, old, new)], optimize=False))
+        except AssertionError as error:
+            assert reason in str(error), error
+        else:
+            raise AssertionError(f"removal control survived: {reason}")
+        print(f"PASS removal control: {reason}")
+
+
 def main():
     binary = Path(sys.argv[1]) if len(sys.argv) == 2 else rust_preview.cli(rust_preview.build())
     preview = previewer(binary)
@@ -186,7 +288,11 @@ def main():
     assert loading not in states and loading != initial
     assert preview(fixture="long-title")[1]["library_count"] == "1"
     opf_entity_expansion_refusal(firmware_of(binary))
+    details_preview(firmware_of(binary))
+    retained_book(firmware_of(binary))
+    interrupted_removal(firmware_of(binary))
     if negative_controls(__file__):
+        removal_controls()
         # The control opens the first book whatever Library selected.
         control = rust_preview.build(edits=[("reader_image_work.rs",
             "self.open_candidate_image(home, ui, logical, &mut events, index)",

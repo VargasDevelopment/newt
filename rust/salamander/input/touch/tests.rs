@@ -136,3 +136,22 @@ fn stale_lift_does_not_commit_a_queued_tap() {
     let lift = TouchSample { at_ms: 40, point: None, ..down };
     assert_eq!(tracker.sample(lift, 1), TouchOutcome::None);
 }
+
+#[test]
+fn only_stationary_current_shelf_holds_fire_once() {
+    for (elapsed, dx, active, expected) in [
+        (599, 0, 0, TouchOutcome::Tap(START)),
+        (600, 32, 0, TouchOutcome::Hold(START)),
+        (620, 33, 0, TouchOutcome::None),
+        (620, 0, 1, TouchOutcome::None),
+    ] {
+        let mut tracker = TouchTracker::new(TouchThresholds::default());
+        let start = u32::MAX - 100;
+        let mut send = |at, point, generation| tracker.sample_if(
+            TouchSample { at_ms: start.wrapping_add(at), point, generation: 0 }, generation, |_| true, true);
+        assert_eq!(send(0, Some(START), 0), TouchOutcome::None);
+        let held = send(elapsed, Some(Point { x: START.x + dx, ..START }), active);
+        let lift = send(elapsed, None, active);
+        assert_eq!((held, lift), if elapsed < 600 { (TouchOutcome::None, expected) } else { (expected, TouchOutcome::None) });
+    }
+}

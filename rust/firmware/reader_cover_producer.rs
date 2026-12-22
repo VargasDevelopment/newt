@@ -7,7 +7,7 @@ use core::ffi::CStr;
 use newt_core::{app::Screen,frame::Frame,reader_scheduler::YieldCadence};
 use newt_input_policy::native::UiQueue;
 #[path="cover_memory.rs"] mod memory;
-#[path="cover_io.rs"] mod io;
+#[path="cover_io.rs"] pub(super) mod io;
 #[path="cover_member.rs"] mod member;
 #[path="cover_xml.rs"] mod xml;
 #[path="cover_decode.rs"] mod decode;

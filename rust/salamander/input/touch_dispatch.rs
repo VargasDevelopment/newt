@@ -408,7 +408,13 @@ impl TouchDispatch {
                 } else {
                     sample.generation.wrapping_add(1)
                 };
-                let action = match self.tracker.sample_if(sample, active, page_start) {
+                let action = match self.tracker.sample_if(sample, active, page_start, self.surface == Surface::Shelf) {
+                    TouchOutcome::Hold(point) => {
+                        let tap = resolve(point, &self.targets, sample.generation, 0)?;
+                        return Some(PanelAction::Tap(ResolvedTap {
+                            action: Action::BookDetails, index: Some(tap.index?),
+                        }));
+                    }
                     TouchOutcome::Tap(point) => {
                         let tap = if preserved {
                             resolve_preserved(point, &self.prior, &self.targets, sample.generation)
@@ -437,7 +443,7 @@ impl TouchDispatch {
 /// A stale or inapplicable index cannot fall through to the previous selection.
 pub fn action_with_selection(tap: ResolvedTap, select: impl FnOnce(u8) -> bool) -> Option<Action> {
     match tap.index {
-        Some(index) if tap.action == Action::Activate && select(index) => Some(Action::Activate),
+        Some(index) if matches!(tap.action, Action::Activate | Action::BookDetails) && select(index) => Some(tap.action),
         Some(_) => None,
         None => Some(tap.action),
     }

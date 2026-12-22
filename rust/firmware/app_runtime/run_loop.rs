@@ -401,6 +401,11 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 reader.consumed_input(physical, button, action, before.2, before.0, ui.app.screen, before.1);
             }
             if INPUT_CAPS.touch.is_some() && !changed && !moved { ui.displayed.resume_touch(events.control); }
+            // Show the destructive choice before accepting a new navigation sequence.
+            if matches!(&ui.visit, crate::rest_app::VisitState::Details(book) if book.page.confirming()) {
+                events.queue.discard_navigation(events.control.back_button());
+                break;
+            }
             if left_updated || ui.app.screen == Screen::Sleeping { break; }
         }
         // A press that left the shown page retires its targets before anything
@@ -535,6 +540,7 @@ pub fn paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Re
     #[cfg(feature = "a4")]
     if !super::frontlight::welcome_showing(ui) { home.light.end_breath(&mut home.bus.board); }
     ui.settle_press(reader);
+    sync_back_button(ui, events.control);
     if ui.app.screen != Screen::Library {
         ui.shelf_covers.invalidate();
     }
@@ -573,6 +579,9 @@ pub fn paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Re
 }
 
 fn sync_back_button(ui: &Application<'_>, control: &input::UiControl<'_>) {
+    control.set_book_tile(ui.app.screen == Screen::Library && !ui.library.add_books_focused
+        && ui.library.add_books_page.is_none() && !ui.visit.in_details()
+        && ui.catalog.as_ref().is_some_and(|c| ui.library.selected < c.size()));
     control.set_clockwise_back(app::clockwise_book(ui.app.screen, ui.displayed.orientation()));
 }
 
@@ -727,7 +736,8 @@ fn input_screen(screen: Screen) -> input::Screen {
 const fn core_action(action: input::Action) -> Action {
     match action { input::Action::Previous => Action::Previous, input::Action::Next => Action::Next,
         input::Action::Activate => Action::Activate, input::Action::Back => Action::Back,
-        input::Action::Sleep => Action::Sleep, input::Action::Read => Action::Read }
+        input::Action::Sleep => Action::Sleep, input::Action::Read => Action::Read,
+        input::Action::BookDetails => Action::BookDetails }
 }
 // Bind Salamander's physical-to-logical system-screen map to ButtonContract's PhysicalInput.
 const _: () = {

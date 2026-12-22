@@ -51,6 +51,7 @@ void Buttons::update() {
 void np_update(void *input) { static_cast<Buttons*>(input)->update(); }
 uint8_t np_physical_power(void *) { return Buttons::physical_power(); }
 uint8_t np_logical_power(void *input) { return static_cast<Buttons*>(input)->power(); }
+uint8_t np_confirm_down(void *) { return 0; }
 uint8_t np_pressed(void *input, uint8_t button) { return static_cast<Buttons*>(input)->pressed(button); }
 #else
 static_assert(InputManager::BTN_BACK == 0 && InputManager::BTN_CONFIRM == 1 &&
@@ -62,6 +63,9 @@ uint8_t np_physical_power(void *input) {
 }
 uint8_t np_logical_power(void *input) {
     return static_cast<InputManager*>(input)->isPressed(InputManager::BTN_POWER);
+}
+uint8_t np_confirm_down(void *input) {
+    return static_cast<InputManager*>(input)->isPressed(InputManager::BTN_CONFIRM);
 }
 uint8_t np_pressed(void *input, uint8_t button) {
     return static_cast<InputManager*>(input)->wasPressed(button);

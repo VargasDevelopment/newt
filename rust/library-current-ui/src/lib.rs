@@ -11,6 +11,8 @@ use newt_system_ui::{
     Card, HitTargetSink, PAGE_CLIP, SystemButtons, SystemPage, clamped_list_buttons, draw_frosted_system_header, draw_system_footer,
 };
 use newt_ui_canvas::{HomePlane, UiCanvas, text_width};
+mod details;
+pub use details::{Details, DetailIntent};
 pub const SHELF_BOOKS: usize = 4;
 pub const COVER_WIDTH: i32 = 144;
 pub const COVER_HEIGHT: i32 = 188;
@@ -220,7 +222,7 @@ fn draw_cover(
     source.end(files);
     complete
 }
-fn cover_focus(c: &mut UiCanvas<'_>, title: &[u8], slot: usize, focused: bool) {
+fn cover_focus(c: &mut UiCanvas<'_>, title: Option<&[u8]>, slot: usize, focused: bool) {
     let (x, y) = SHELF.origin(slot);
     if focused {
         for inset in 0..3 {
@@ -241,7 +243,14 @@ fn cover_focus(c: &mut UiCanvas<'_>, title: &[u8], slot: usize, focused: bool) {
             );
         }
     }
-    c.text(x - 24, y + TITLE_BAND_TOP, Some(title), 21, focused, 192, true);
+    let left = if title.is_none() {
+        caption_left(x, b"Add books", focused)
+    } else { x - 24 };
+    c.text(left, y + TITLE_BAND_TOP, Some(title.unwrap_or(b"Add books")), 21, focused, 192, true);
+}
+
+fn caption_left(x: i32, label: &[u8], focused: bool) -> i32 {
+    x + COVER_WIDTH / 2 - text_width(Some(label), 21, focused).min(192) / 2
 }
 fn cover_slot(
     frame: &mut Frame,
@@ -281,7 +290,7 @@ fn cover_slot(
             c.text(x + 16, y + 139, Some(b"No cover"), 21, false, 112, true);
         }
     }
-    cover_focus(c, title, slot, focused);
+    cover_focus(c, Some(title), slot, focused);
     status
 }
 
@@ -368,7 +377,7 @@ fn add_books_tile(frame: &mut Frame, slot: usize, tile: Card, focused: bool) {
     draw_cover_panel(c, tile);
     c.rect(x + 48, y + 91, 48, 6, true);
     c.rect(x + 69, y + 70, 6, 48, true);
-    cover_focus(c, b"Add books", slot, focused);
+    cover_focus(c, None, slot, focused);
 }
 
 fn selected_details(
@@ -385,7 +394,14 @@ fn selected_details(
             let mut label = Counter { bytes: [0; 48], used: 0 };
             let _ = if count == 1 { label.write_str("1 book") } else { write!(label, "{count} books") };
             let width = text_width(Some(&label.bytes), 18, false);
-            c.text(s.right() - width, s.counter_top + 5, Some(&label.bytes), 18, false, width, true);
+            if paged || note(Some(catalog), state).is_some() {
+                c.text(s.right() - width, s.counter_top + 5, Some(&label.bytes), 18, false, width, true);
+            } else {
+                c.text(s.left, s.title_top, Some(&label.bytes), 21, false, s.width, true);
+            }
+            if note(Some(catalog), state).is_none() {
+                c.text(s.left, s.rule_top + 66, Some(b"Hold a book for details"), 18, false, s.width, true);
+            }
         }
         let notice = note(Some(catalog), state);
         if count == 0 || notice.is_some() || paged {
@@ -407,8 +423,15 @@ fn selected_details(
         return;
     }
     c.rect(s.left, s.rule_top, s.width, 1, true);
+    if catalog.size() > 0 {
+        let hint = if newt_core::frame::INPUT_CAPS.has_touch() { b"Hold a book for details".as_slice() }
+            else { b"Hold Open for details" };
+        c.text(s.left, s.note_top + 26, Some(hint), 18, false, s.width, true);
+    }
     if state.add_books_focused {
-        if catalog.size() == 0 {
+        if let Some(line) = state.message {
+            c.paragraph(s.left, s.title_top, Some(line), 21, s.width, s.text_bottom);
+        } else if catalog.size() == 0 {
             c.text(s.left, s.title_top, Some(b"Your shelf is empty"), 24, true, s.width, true);
             c.paragraph(s.left, s.body_top, Some(b"Copy EPUB books anywhere on your card, or use Add books."), 21, s.width, s.text_bottom);
         } else {
@@ -604,10 +627,10 @@ fn paint_focus(
         let canvas = &mut shelf_canvas(frame);
         clear_focus(canvas, focus);
         if visual < state.tile_offset() {
-            cover_focus(canvas, b"Add books", focus, focus == slot);
+            cover_focus(canvas, None, focus, focus == slot);
         } else {
             let title = display_name(catalog.filename(files, visual - state.tile_offset()));
-            cover_focus(canvas, &title, focus, focus == slot);
+            cover_focus(canvas, Some(&title), focus, focus == slot);
         }
     }
     let canvas = &mut shelf_canvas(frame);

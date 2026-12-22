@@ -23,6 +23,10 @@ const DEFER_POWER: u32 = 0x0800_0000;
 const POWER: u32 = 1 << 13;
 const BACK_COUNT: u32 = POWER - 1;
 const POWER_COUNT: u32 = BACK_COUNT << 13;
+const BOOK_TILE: u32 = 1 << 26;
+const BOOK_OPEN: u8 = 0x81;
+const BOOK_HOLD: u8 = 0x82;
+const HOLD_MS: u32 = 600;
 const CANCEL_BACK: u8 = 0x80;
 pub const OPEN_BUDGET_MS: u32 = 20_000;
 pub const POLL_MS: u32 = 15;
@@ -63,6 +67,7 @@ pub enum Action {
     Back,
     Sleep,
     Read,
+    BookDetails,
 }
 pub const fn action_for_button(button: Button, screen: Screen) -> Action {
     match button {
@@ -179,6 +184,7 @@ impl Shared {
             Producer {
                 shared,
                 power_ready: false,
+                confirm: None,
             },
             UiControl {
                 shared,
@@ -193,6 +199,7 @@ impl Shared {
 pub struct Producer<'a> {
     shared: &'a Shared,
     power_ready: bool,
+    confirm: Option<u32>,
 }
 /// SDK/RTOS transport calls only. No application dispatch or parser reentry.
 pub trait InputIo {
@@ -200,6 +207,8 @@ pub trait InputIo {
     fn power_physically_pressed(&mut self) -> bool;
     fn power_logically_pressed(&mut self) -> bool;
     fn was_pressed(&mut self, button: Button) -> bool;
+    fn confirm_down(&mut self) -> bool { false }
+    fn millis(&self) -> u32 { 0 }
     fn observe_physical(&mut self);
     fn try_send_tail(&mut self, event: &PhysicalEvent) -> bool;
     /// One xQueueSendToFront(..., portMAX_DELAY) attempt, which may fail.
@@ -213,10 +222,22 @@ impl Producer<'_> {
             self.power_ready = true;
         }
         for button in SCAN {
-            if !io.was_pressed(button) || (button == Button::Power && !self.power_ready) {
-                continue;
-            }
-            let (event, priority) = self.queue_input(button);
+            let pressed = io.was_pressed(button);
+            let (event, priority) = if button == Button::Confirm && !cfg!(feature = "a4")
+                && (pressed || self.confirm.is_some()) && self.shared.state.load(SeqCst) & BOOK_TILE != 0
+            {
+                let now = io.millis();
+                let start = *self.confirm.get_or_insert(now);
+                let long = now.wrapping_sub(start) >= HOLD_MS;
+                if !long && io.confirm_down() { continue; }
+                self.confirm = None;
+                (PhysicalEvent { code: if long { BOOK_HOLD } else { BOOK_OPEN } }, false)
+            } else {
+                if button == Button::Confirm { self.confirm = None; }
+                if !pressed || (button == Button::Power && !self.power_ready) { continue; }
+                self.confirm = None;
+                self.queue_input(button)
+            };
             io.observe_physical();
             if !io.try_send_tail(&event) {
                 if priority {
@@ -343,6 +364,10 @@ impl UiControl<'_> {
             self.shared.state.fetch_and(!CLOCKWISE, SeqCst);
         }
     }
+    pub fn set_book_tile(&self, enabled: bool) {
+        if enabled { self.shared.state.fetch_or(BOOK_TILE, SeqCst); }
+        else { self.shared.state.fetch_and(!BOOK_TILE, SeqCst); }
+    }
     pub fn back_button(&self) -> Button {
         if self.shared.state.load(SeqCst) & CLOCKWISE != 0 {
             Button::Right
@@ -390,6 +415,12 @@ impl UiControl<'_> {
             return Consumption::CancelBack {
                 dispatch_back: matches!(screen, Screen::EpubReading | Screen::Library),
             };
+        }
+        if matches!(event.code, BOOK_OPEN | BOOK_HOLD) {
+            if screen != Screen::Library || self.shared.state.load(SeqCst) & BOOK_TILE == 0 {
+                return Consumption::Ignored;
+            }
+            return Consumption::Action(if event.code == BOOK_HOLD { Action::BookDetails } else { Action::Activate });
         }
         let button = match event.code {
             0 => Button::Back,
@@ -459,13 +490,15 @@ mod clockwise_back_tests {
 
     struct FakeIo {
         pressed: Option<Button>,
+        now: u32,
+        down: bool,
         full: bool,
         tail: Option<u8>,
         front: Option<u8>,
     }
     impl FakeIo {
         fn new(pressed: Button, full: bool) -> Self {
-            Self { pressed: Some(pressed), full, tail: None, front: None }
+            Self { pressed: Some(pressed), now: 0, down: true, full, tail: None, front: None }
         }
     }
     impl InputIo for FakeIo {
@@ -473,6 +506,8 @@ mod clockwise_back_tests {
         fn power_physically_pressed(&mut self) -> bool { false }
         fn power_logically_pressed(&mut self) -> bool { false }
         fn was_pressed(&mut self, button: Button) -> bool { self.pressed == Some(button) }
+        fn confirm_down(&mut self) -> bool { self.down }
+        fn millis(&self) -> u32 { self.now }
         fn observe_physical(&mut self) {}
         fn try_send_tail(&mut self, event: &PhysicalEvent) -> bool {
             if self.full { return false; }
@@ -484,6 +519,32 @@ mod clockwise_back_tests {
             true
         }
         fn delay_ms(&mut self, _ms: u32) {}
+    }
+
+    #[test]
+    #[cfg(not(feature = "a4"))]
+    fn confirm_waits_only_for_a_book_and_never_repeats_after_a_hold() {
+        for (tile, time, expected) in [(false, 0, Action::Activate), (true, 599, Action::Activate),
+            (true, 600, Action::BookDetails)] {
+            let mut shared = Shared::new();
+            let (mut producer, mut control) = shared.split();
+            let mut io = FakeIo::new(Button::Confirm, false);
+            control.set_book_tile(tile);
+            producer.poll_once(&mut io);
+            io.pressed = None;
+            if tile {
+                assert_eq!(io.tail, None);
+                io.now = time;
+                io.down = time == 600;
+                producer.poll_once(&mut io);
+            }
+            let event = PhysicalEvent { code: io.tail.take().unwrap() };
+            let screen = if tile { Screen::Library } else { Screen::Home };
+            assert_eq!(control.consume_physical(event, screen), Consumption::Action(expected));
+            io.down = false;
+            producer.poll_once(&mut io);
+            assert_eq!(io.tail, None);
+        }
     }
 
     #[test]

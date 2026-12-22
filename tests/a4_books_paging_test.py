@@ -66,11 +66,37 @@ def pages(firmware):
     print("PASS A4 Books paging: Next and Previous turn whole shelves, stop at the ends, and open the second shelf's book")
 
 
+def details(firmware):
+    for duration, actions, expected in (
+        (160, [], "open"), (640, [], "details"), (640, [590], "open"),
+        (640, [680, 590], "cancel"), (640, [680, 680], "remove"),
+    ):
+        with host_common.native_fixture_root() as world:
+            rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+            book = world / "card/Newt/Books/sample.epub"
+            book.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(preview_driver.SAMPLE, book)
+            steps = [panel_tap(112, 658), (*panel_tap(350, 250)[:2], duration)]
+            steps.extend(panel_tap(270, y) for y in actions)
+            (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in steps))
+            rust_preview.run(firmware, world, list(range(10, 10 + len(steps))))
+            reading = "STATUS screen=4 " in (world / "receipt.txt").read_text()
+            assert reading == (expected == "open"), f"unexpected reader after {expected}"
+            assert book.exists() == (expected != "remove"), f"wrong file state after {expected}"
+            if expected == "details":
+                page = (world / "frame.pbm").read_bytes()
+            if expected == "cancel":
+                assert page == (world / "frame.pbm").read_bytes(), "Cancel did not restore details"
+    print("PASS A4 Books tap, hold, open, Cancel and confirmed removal")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--negative-controls", action="store_true")
     args = parser.parse_args()
-    pages(rust_preview.build(a4=True))
+    firmware = rust_preview.build(a4=True)
+    pages(firmware)
+    details(firmware)
     if not args.negative_controls:
         return
     # The press must carry the screen's modality; a cursor's step would not turn the shelf.
