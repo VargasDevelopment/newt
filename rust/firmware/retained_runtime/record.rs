@@ -1,4 +1,4 @@
-//! RTC v7 retained sleep record policy.
+//! RTC v8 retained sleep record policy.
 //! MIT; see LICENSE. No RTC access, allocation, or durable authority.
 #![forbid(unsafe_code)]
 
@@ -7,7 +7,7 @@ use newt_core::preferences::{Orientation, PACKED_SETTINGS, ViewSettings};
 use newt_core::progress::{Locator, Progress};
 
 pub const MAGIC: u32 = 0x4e57_5433;
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 pub const WORDS: usize = 17;
 pub const BYTES: usize = 68;
 
@@ -90,11 +90,17 @@ impl SleepRecord {
         }
         hash
     }
-    pub const ATTEMPTED_SHIFT: u32 = 4;
+    /// Bit 4: the SD selection's card commit was still owed at sleep. The
+    /// wake keeps the warm choice over the card's only while the card still
+    /// holds that book.
+    pub const SELECTION_PENDING: u32 = 1 << 4;
+    pub const ATTEMPTED_SHIFT: u32 = 5;
     pub const MAX_ATTEMPTED_DELTA: u32 = u32::MAX >> Self::ATTEMPTED_SHIFT;
+    const FLAG_BITS: u32 = (1 << Self::ATTEMPTED_SHIFT) - 1;
 
-    /// Bits 2/3 preserve uncertainty; bits 4..=31 carry the attempted-sequence
-    /// delta for unconfirmed book/recovery records; low-bit value 3 is rejected.
+    /// Bits 2/3 preserve uncertainty, bit 4 is SELECTION_PENDING; bits 5..=31
+    /// carry the attempted-sequence delta for unconfirmed book/recovery
+    /// records; low-bit value 3 is rejected.
     pub const fn recovery_kind(&self) -> Option<Recovery> {
         match self.recovery & 3 {
             0 => Some(Recovery::Ordinary),
@@ -103,7 +109,11 @@ impl SleepRecord {
             _ => None,
         }
     }
-    /// An ordinary Home record carries the route and save notices only.
+    pub const fn selection_pending(&self) -> bool {
+        self.recovery & Self::SELECTION_PENDING != 0
+    }
+    /// An ordinary Home record carries the route, save notices and selection
+    /// state only.
     pub(crate) fn retains_book(&self) -> bool {
         self.resume_screen == Screen::EpubReading as u32
             || self.recovery_kind() != Some(Recovery::Ordinary)
@@ -118,7 +128,7 @@ impl SleepRecord {
                 .wrapping_add(self.recovery >> Self::ATTEMPTED_SHIFT)
         }
     }
-    /// Pack the attempted-sequence delta into bits 4..=31 of `recovery` for an
+    /// Pack the attempted-sequence delta into bits 5..=31 of `recovery` for an
     /// unconfirmed book/recovery record without growing the 68-byte RTC record.
     pub fn stamp_attempted(&mut self, attempted_sequence: u32) {
         let delta = if !self.retains_book() || self.checkpoint_saved != 0 {
@@ -126,13 +136,13 @@ impl SleepRecord {
         } else {
             let forward = attempted_sequence.wrapping_sub(self.sequence);
             if forward < 0x8000_0000 {
-                // >268M unconfirmed advances is unreachable in practice; saturation caps delta at 2^28-1, understating higher attempts instead of wrapping.
+                // >134M unconfirmed advances is unreachable in practice; saturation caps delta at 2^27-1, understating higher attempts instead of wrapping.
                 forward.min(Self::MAX_ATTEMPTED_DELTA)
             } else {
                 0
             }
         };
-        self.recovery = (self.recovery & 15) | (delta << Self::ATTEMPTED_SHIFT);
+        self.recovery = (self.recovery & Self::FLAG_BITS) | (delta << Self::ATTEMPTED_SHIFT);
         self.checksum = self.checksum();
     }
     /// Raw discriminator bit; does not authenticate a cold record.
@@ -305,7 +315,7 @@ pub fn validate(record: &SleepRecord, expected_book: u64, expected_sd_source: bo
         return Status::Reserved;
     }
     if !record.retains_book() {
-        if record.recovery & !15 != 0
+        if record.recovery & !SleepRecord::FLAG_BITS != 0
             || record.book_low != 0
             || record.book_high != 0
             || record.spine != 0
@@ -321,7 +331,7 @@ pub fn validate(record: &SleepRecord, expected_book: u64, expected_sd_source: bo
             return Status::Reserved;
         }
     } else {
-        if record.checkpoint_saved != 0 && record.recovery & !15 != 0 {
+        if record.checkpoint_saved != 0 && record.recovery & !SleepRecord::FLAG_BITS != 0 {
             return Status::Reserved;
         }
         if expected_book == 0

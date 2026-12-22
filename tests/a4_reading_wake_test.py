@@ -174,7 +174,7 @@ def wake(firmware, root):
             ("font-corrupt", "boot", "home.preferences.view_restored", "true"),
             ("stale", "boot", "self.saved.same_checkpoint(&record.progress())", "true"),
             ("timer", "boot", "boot.gpio_wake", "true"),
-            ("recovery", "boot", "record.recovery == 0", "true"),
+            ("recovery", "boot", "record.recovery & !SleepRecord::SELECTION_PENDING == 0", "true"),
             ("unconfirmed", "boot", "record.checkpoint_saved == 1", "true"),
             ("different", "picture", "ui.displayed.matches_wake(Some(Record::crc(logical)))", "!ui.displayed.valid"),
             ("battery-changed", "paint", "ui.displayed.matches_wake(page)", "!ui.displayed.valid"),

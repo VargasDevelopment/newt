@@ -8,7 +8,7 @@ mod card;
 mod commit;
 #[path = "selection_authority/progress.rs"]
 mod progress;
-pub use card::CardObservation;
+pub use card::{CardObservation, WarmCheck};
 use crate::{save_notice::{ReadingSaveNotice, SelectionIssue, SourceIssue}, sd_resume::SdResumeRecord};
 
 /// Explicit bitmask flags; never relies on native struct or bitfield layout.
@@ -52,6 +52,9 @@ impl SelectionAuthority {
     pub fn flags_mut(&mut self) -> &mut u16 { &mut self.flags }
     pub fn active(&self) -> bool { self.has(flag::ACTIVE) }
     pub fn saved_progress_present(&self) -> bool { self.has(flag::SAVED_PRESENT) }
+    /// The card may not hold this selection: its commit is still owed. A
+    /// mismatch or read failure (SAVE_FAILED alone) is not commit history.
+    pub fn commit_pending(&self) -> bool { self.active() && self.has(flag::COMMIT_OWED) }
     pub fn selection_blocked(&self) -> bool { !self.active() && self.has(flag::UNAVAILABLE) }
     pub fn storage_diagnostic(&self) -> SelectionIssue {
         if self.has(flag::SAVE_FAILED) { SelectionIssue::Unverified }

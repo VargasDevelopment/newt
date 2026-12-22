@@ -298,6 +298,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
          uses=(ROOT / ".build/rust-preview/a4",))
     test("preview_reader_upgrade_home_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_wake_progress_test.py", preview, after=("compile newt-preview",))
+    test("preview_deep_wake_card_swap_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_font_test.py", preview, after=("compile newt-preview",))
     test("preview_installer_setup_test.py", preview, after=("compile newt-preview",))
     test("preview_reader_finish_test.py", preview, after=("compile newt-preview",))

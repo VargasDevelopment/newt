@@ -325,14 +325,20 @@ impl Runtime {
             };
             if !admission.ready() { *deferred = true; return false; }
             if this.selection.flags() & flag::COMMIT_OWED != 0 {
+                // A retry may follow a card swap, even with a session kept
+                // from an earlier read: name only a book this card holds.
+                let held = super::boot::book_on_card(store, &this.selection.identity().filename) == Some(true);
                 let authority = SleepResumeStore::new(store).load();
                 if !admission.ready() { *deferred = true; return false; }
+                // Unconfirmed, as a refused write: still owed, not verified.
+                if !held { *this.selection.flags_mut() |= flag::SAVE_FAILED; }
                 let protected = match authority {
                     Load::Loaded(intent) => intent.book,
                     Load::Empty => 0,
                     _ => { this.saves.set_resume(ResumeIssue::Unavailable); return false; }
                 };
                 this.saves.set_resume(ResumeIssue::None);
+                if !held { return false; }
                 let committed = {
                     let _commit = trace.scope(crate::reader_action::ActionStage::SelectionCommit);
                     this.selection.commit_selection(store, &mut || verified, protected,

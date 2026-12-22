@@ -323,11 +323,22 @@ buffer is added. The detailed copy is:
 - `Home save unconfirmed. Restart may reopen book.`
 
 Warm RTC restoration writes live progress into the recovery owner, independently
-of durable acknowledged progress loaded at startup. RTC v7 carries Page and
-Destination uncertainty in existing recovery bits; the record stays 68 bytes.
+of durable acknowledged progress loaded at startup. RTC v8 carries Page and
+Destination uncertainty, and whether the book selection's commit was still
+owed, in existing recovery bits; the record stays 68 bytes.
 Reopening/publishing a page cannot clear either uncertainty. A verified retry
 retires only the acknowledged part, and Sleep repaints when destination wording
 changes. Cold power-on still uses the durable authority and never RTC.
+
+A deep wake reads the card's own selection before it trusts the RTC copy. When
+the card names a different book, or answers that it holds no selection file,
+and the selection's commit was not owed at sleep, the card wins: the wake
+discards the whole sleep record and lands on Home with the card's selection,
+as a deep wake with no RTC copy does. A commit owed at sleep counts only while
+the card still holds the chosen book. A missing card, a damaged, unreadable or
+corrupt record, or a selection whose commit is owed keeps the RTC copy with its
+honest unavailable or unconfirmed state; an owed commit stays owed until the
+card confirms it, and is never written to a card without the book.
 
 Recovery selection leaves acknowledged progress unchanged. The save boundary
 captures a valid live or last-good tracker after an unconfirmed save, including

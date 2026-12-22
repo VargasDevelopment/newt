@@ -750,9 +750,9 @@ CASES = [
          '        (self.title, self.data)')]),
     (no_progress_wake_matches_home, [
         ('reader_image_boot.rs',
-         'Ok(loaded) => self.projection.defer(self.selection.book_id(), self.saved.locator, '
+         'Ok(Ok(loaded)) => self.projection.defer(self.selection.book_id(), self.saved.locator, '
          'loaded == Load::Loaded(())),',
-         'Ok(_) => self.projection.defer(self.selection.book_id(), self.saved.locator, true),')]),
+         'Ok(Ok(_)) => self.projection.defer(self.selection.book_id(), self.saved.locator, true),')]),
     (card_returns_after_wake_open, [
         ('reader_image_action.rs',
          'self.recovery.as_mut()\n'
