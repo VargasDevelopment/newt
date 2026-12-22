@@ -32,7 +32,11 @@ inline void select_gpio6(esp_err_t gauge) {
 
 inline void begin_board_bus() {
     const auto begun = a4_i2c::begin();
-    select_gpio6(begun == ESP_OK ? a4_i2c::probe(a4_i2c::Peripheral::BatteryGauge) : begun);
+    // A bus that failed to start says nothing about the gauge, even when its
+    // error is the ESP_ERR_NOT_FOUND a probe NACK would return.
+    const auto gauge = begun == ESP_OK ? a4_i2c::probe(a4_i2c::Peripheral::BatteryGauge) : ESP_ERR_INVALID_STATE;
+    select_gpio6(gauge);
+    begin_gauge(gauge);
     if (begun != ESP_OK) return;
     begin_clock();
     bool present = false;

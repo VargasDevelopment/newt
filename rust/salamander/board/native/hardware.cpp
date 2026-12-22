@@ -15,6 +15,7 @@
 #include <esp_attr.h>
 #include <esp_system.h>
 #include "../../input/native/a4_input_compile_contract.h"
+#include "a4_peripherals.h"
 #else
 static_assert(FREEINK_DEVICE_X3 && !FREEINK_DEVICE_X4);
 #endif
@@ -36,6 +37,12 @@ static_assert(BoardConfig::EEGO_A4.batteryChargeStatusActiveHigh);
 RTC_NOINIT_ATTR uint32_t a4BatteryWords[NB_A4_BATTERY_RTC_WORDS];
 static_assert(sizeof(a4BatteryWords) == 16);
 bool a4BatteryBootChecked = false;
+using salamander::a4::GaugeRead;
+static_assert(salamander::a4::GaugeRegisters == NB_A4_GAUGE_REGISTERS);
+static_assert(uint8_t(GaugeRead::Registers) == NB_A4_GAUGE_READ &&
+              uint8_t(GaugeRead::Failed) == NB_A4_GAUGE_FAILED &&
+              uint8_t(GaugeRead::Deferred) == NB_A4_GAUGE_DEFERRED &&
+              uint8_t(GaugeRead::Unidentified) == NB_A4_GAUGE_UNIDENTIFIED);
 
 bool a4_reset_preserves_battery() {
     const auto reason = esp_reset_reason();
@@ -59,15 +66,26 @@ int32_t nb_hw_read_battery(struct nb_hw_battery *out) {
 #if FREEINK_DEVICE_EEGO_A4
     constexpr auto& profile = BoardConfig::EEGO_A4;
     pinMode(profile.batteryChargeStatus, INPUT);
-    uint16_t samples[NB_A4_BATTERY_SAMPLES];
-    uint8_t charging_high = 0;
-    for (auto& sample : samples) {
-        sample = a4_sample_millivolts();
-        charging_high += uint8_t(digitalRead(profile.batteryChargeStatus) == HIGH);
-    }
+    const auto charging = [] { return uint8_t(digitalRead(profile.batteryChargeStatus) == HIGH); };
     const bool discard_retained = !a4BatteryBootChecked && !a4_reset_preserves_battery();
     a4BatteryBootChecked = true;
-    return nb_a4_battery_stabilize(samples, charging_high, uint8_t(discard_retained), a4BatteryWords, out);
+    uint8_t charging_high = 0;
+    // Only on a gauge-less unit does GPIO6 power the GPIO10 divider. A gauged
+    // unit's GPIO6 powers the card, and a boot probe fault cannot tell which,
+    // so neither reads the ADC: a failed or unidentified gauge is unknown.
+    if (salamander::a4::gauge_presence() == salamander::a4::GaugePresence::Absent) {
+        uint16_t samples[NB_A4_BATTERY_SAMPLES];
+        for (auto& sample : samples) {
+            sample = a4_sample_millivolts();
+            charging_high += charging();
+        }
+        return nb_a4_battery_stabilize(samples, charging_high, uint8_t(discard_retained), a4BatteryWords, out);
+    }
+    for (int i = 0; i < NB_A4_BATTERY_SAMPLES; ++i) charging_high += charging();
+    uint8_t registers[NB_A4_GAUGE_REGISTERS];
+    const auto read = salamander::a4::read_gauge(registers);
+    return nb_a4_battery_gauge(registers, uint8_t(read), charging_high, uint8_t(discard_retained),
+                               a4BatteryWords, out);
 #else
     const auto status = battery.readStatus();
     *out = {status.percentage, status.millivolts,
