@@ -18,9 +18,22 @@ type Store<'s, 'io> = ReadingStateRouter<'s, NvsBlobBackend<'s, crate::sdk::Sdk5
 
 /// The mounted card's answer whether this book's file is on it; `None` when
 /// it gives none.
-pub(super) fn book_on_card(store: &mut Store<'_, '_>, name: &[u8]) -> Option<bool> {
+pub(super) fn book_on_card<L: newt_core::durable::Backend, N: Native, M: newt_native_storage::reading_state::StateMedium<N>>(
+    store: &mut ReadingStateRouter<'_, L, N, M>, name: &[u8],
+) -> Option<bool> {
     let mut buf = [0; BOOK_PATH_BYTES];
     store.file_at(book_path(name, &mut buf)?)
+}
+
+// The selected record is a resume hint. Unlink may be the last operation
+// before a power loss. Keep progress, but never restore a known missing file.
+pub(super) fn present_selection<L: newt_core::durable::Backend, N: Native, M: newt_native_storage::reading_state::StateMedium<N>>(
+    store: &mut ReadingStateRouter<'_, L, N, M>, selected: Load<SdResumeRecord>,
+) -> Load<SdResumeRecord> {
+    match selected {
+        Load::Loaded(ref identity) if book_on_card(store, &identity.filename) == Some(false) => Load::Empty,
+        other => other,
+    }
 }
 
 pub(super) struct NoCancel;
@@ -125,15 +138,8 @@ impl Runtime {
                     *self.selection.flags_mut() |= flag::SAMPLE_CHOSEN;
                     return;
                 }
-                match selected {
+                match present_selection(store, selected) {
                     Load::Loaded(identity) => {
-                        // The EPUB itself is authoritative after removal, even
-                        // if power failed immediately after unlink. Keep the
-                        // digest records intact for a later re-add.
-                        let mut path = [0; BOOK_PATH_BYTES];
-                        if book_path(&identity.filename, &mut path).and_then(|p| store.file_at(p)) == Some(false) {
-                            return;
-                        }
                         self.restore_boot_identity(&identity);
                         let mut peer = None;
                         let loaded = self.load_progress(store, trace,

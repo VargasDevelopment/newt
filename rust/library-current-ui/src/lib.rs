@@ -423,7 +423,7 @@ fn selected_details(
         return;
     }
     c.rect(s.left, s.rule_top, s.width, 1, true);
-    if catalog.size() > 0 {
+    if catalog.size() > 0 && !state.add_books_focused {
         let hint = if newt_core::frame::INPUT_CAPS.has_touch() { b"Hold a book for details".as_slice() }
             else { b"Hold Open for details" };
         c.text(s.left, s.note_top + 26, Some(hint), 18, false, s.width, true);

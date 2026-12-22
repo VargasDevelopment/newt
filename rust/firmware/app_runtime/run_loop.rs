@@ -263,7 +263,9 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 if physical || cfg!(feature = "dev-usb") { ui.begin_press(reader); }
                 let action = match item {
                     QueueItem::Physical(event) => {
-                        match events.control.consume_physical(event, input_screen(ui.app.screen)) {
+                        // A queued shelf release must never activate a details row.
+                        let screen = if ui.visit.in_details() { input::Screen::Other } else { input_screen(ui.app.screen) };
+                        match events.control.consume_physical(event, screen) {
                             Consumption::Action(action) => Some(action),
                             Consumption::CancelBack { dispatch_back } => {
                                 #[cfg(feature = "dev-usb")]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! One bounded visit, with no live descriptor between the two decisions.
-use super::{Runtime, ReaderBacking, ReaderCheckpoint, BOOK_PATH_BYTES, book_path, standalone_open,
-    cover_producer::io::{Control, Files, Source}};
+use super::{Runtime, ReaderBacking, ReaderCheckpoint, BOOK_PATH_BYTES, book_path, millis, YieldCadence,
+    cover_producer::io::{Control, Files, Source, CRC_BYTES}};
 use crate::{app_image::{Application, Events, Home}, rest_app::VisitState};
 use core::ffi::CStr;
 use newt_core::{admission::EXTERNAL_MAX_BYTES, frame::Frame, xml_session::SourcePolicy};
@@ -19,13 +19,19 @@ pub struct Book {
     digest: [u8; 32],
 }
 
-enum Request<'a> { Inspect(&'a mut Frame), Remove }
+enum Request { Inspect, Remove }
 
-struct Stop<'a, 'q>(&'a UiQueue<'q>);
+struct Stop<'a, 'q> {
+    queue: &'a UiQueue<'q>,
+    cadence: YieldCadence,
+    started: u32,
+}
 impl Control for Stop<'_, '_> {
     // The lift following an A4 hold can still be in the panel queue.
-    fn stopped(&self) -> bool { self.0.peek_button().is_some() }
-    fn yield_now(&self) {}
+    fn stopped(&self) -> bool {
+        self.queue.peek_button().is_some() || millis().wrapping_sub(self.started) >= newt_input_policy::OPEN_BUDGET_MS
+    }
+    fn yield_now(&self) { self.cadence.service(millis(), || crate::app_power::delay_ms(1), millis); }
 }
 impl SourcePolicy for Stop<'_, '_> {
     fn cancelled(&self) -> bool { self.stopped() }
@@ -34,15 +40,18 @@ impl SourcePolicy for Stop<'_, '_> {
 
 impl Book {
     #[inline(never)]
-    fn check(&mut self, io: &UiIo, ui: &mut Application<'_>, stop: &Stop<'_, '_>,
-        request: Request<'_>,
+    fn check(&mut self, io: &UiIo, ui: &mut Application<'_>, queue: &UiQueue<'_>,
+        scratch: &mut Frame, request: Request,
     ) -> Option<()> {
+        use newt_phased_reader::imported_revision::RevisionHasher;
+        let stop = &Stop { queue, cadence: YieldCadence::new(), started: millis() };
         let catalog = ui.catalog.as_mut()?;
         let name = catalog.filename(&mut LibraryFiles::new(io), ui.library.selected)?;
         let mut buf = [0; BOOK_PATH_BYTES];
         let path = book_path(name, &mut buf)?;
-        let removable = path.get(.."/newt-sd/Newt/Books/".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("/newt-sd/Newt/Books/"))
-            && !path.contains(':');
+        // Encoded subfolders are allowed only beneath the canonical directory.
+        const BOOKS: &[u8] = b"/newt-sd/Newt/Books/";
+        let removable = path.as_bytes().get(..BOOKS.len()).is_some_and(|p| p.eq_ignore_ascii_case(BOOKS));
         let path = CStr::from_bytes_until_nul(&buf).ok()?;
         let files = Files::new(io, None);
         let mut source = Source::new(&files, stop);
@@ -52,11 +61,17 @@ impl Book {
         if deleting && (!removable || !self.page.deletion_selected()
             || CStr::from_bytes_until_nul(&self.name).ok()?.to_bytes_with_nul() != name
             || !facts.same(self.facts)) { return None; }
-        let digest = standalone_open::verify(&mut source, deleting.then_some(self.digest),
-            &|| crate::app_power::delay_ms(1), &|| !stop.stopped(), None).ok()?;
-        if let Request::Inspect(scratch) = request {
-            self.facts = facts;
+        if removable {
+            // SAFETY: the mounted UI operation owns the live SDK for this pass.
+            let mut hash = unsafe { crate::reader_hash::MbedHasher::new(None) };
+            let mut digest = [0; 32];
+            if !hash.begin() { return None; }
+            source.blocks(&mut scratch[..CRC_BYTES], &mut |chunk| hash.update(chunk))?;
+            if !hash.finish(&mut digest) || deleting && digest != self.digest { return None; }
             self.digest = digest;
+        }
+        if !deleting {
+            self.facts = facts;
             self.name[..name.len()].copy_from_slice(name);
             let page = &mut self.page;
             page.removable = removable;
@@ -70,7 +85,7 @@ impl Book {
         if !source.still_bound(path) || !source.close() || stop.stopped() { return None; }
         if deleting {
             files.unlink(path).ok()?;
-            for suffix in [b".nlc\0".as_slice(), b".nlc.tmp\0"] {
+            for suffix in [b".nlc\0".as_slice(), b".nlc.tmp\0", b".cover-stage.tmp\0"] {
                 let mut cover = [0; 144];
                 if library_name_file(Some(b"/newt-sd/Newt/Covers\0"), Some(name), Some(suffix), Some(&mut cover))
                     && let Ok(path) = CStr::from_bytes_until_nul(&cover)
@@ -101,12 +116,12 @@ impl Runtime {
             if !self.idle_for_details() || mount != home.bus.board.sd_mount_generation() { return None; }
             let mut book = Fixed::try_new_with(|| Book { page: Details::new(), name: [0; 96],
                 mount, facts: Facts::default(), digest: [0; 32] })?;
-            book.check(io, ui, &Stop(events.queue), Request::Inspect(logical))?;
+            book.check(io, ui, events.queue, logical, Request::Inspect)?;
             Some(book)
         });
         if let Ok(Some(book)) = book {
             ui.visit = VisitState::Details(book);
-        } else {
+        } else if events.queue.peek_button().is_none() {
             ui.library.message = Some(b"Check the SD card and try again.");
         }
         true
@@ -119,10 +134,16 @@ impl Runtime {
         let VisitState::Details(mut book) = core::mem::take(&mut ui.visit) else { return false; };
         let removed = home.with_storage_io(|home, io| {
             self.idle_for_details() && book.mount == home.bus.board.sd_mount_generation()
-                && book.check(io, ui, &Stop(events.queue), Request::Remove).is_some()
+                && book.check(io, ui, events.queue, logical, Request::Remove).is_some()
         }).unwrap_or(false);
         if removed && self.selection.active() && book.name.eq_ignore_ascii_case(&self.selection.identity().filename) {
+            use newt_core::save_notice::{ReaderIssue, ResumeIssue, SelectionIssue, SourceIssue};
             self.clear_exit_metadata();
+            self.saves.clear_recovery();
+            self.saves.set_source(SourceIssue::None);
+            self.saves.set_reader(ReaderIssue::None);
+            self.saves.set_selection(SelectionIssue::None);
+            self.saves.set_resume(ResumeIssue::None);
             self.selection.reset(&mut || {}, &mut || self.projection.clear_title());
             self.checkpoint = ReaderCheckpoint::new();
             self.saved = Default::default();
@@ -130,9 +151,11 @@ impl Runtime {
             self.note_home_cover_changed();
             #[cfg(feature = "embedded-sample")]
             self.load_sample_home(home);
+            self.publish_notice_image(ui);
         }
         drop(book);
         if ui.scan_library(home, self, logical, events.control, events.action).is_err() { crate::app_power::stop(); }
+        self.note_books_image(home, ui, events.action);
         if !removed { ui.library.message = Some(b"Delete unconfirmed. Check the SD card."); }
         true
     }

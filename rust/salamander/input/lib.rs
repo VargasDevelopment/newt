@@ -224,7 +224,7 @@ impl Producer<'_> {
         for button in SCAN {
             let pressed = io.was_pressed(button);
             let (event, priority) = if button == Button::Confirm && !cfg!(feature = "a4")
-                && (pressed || self.confirm.is_some()) && self.shared.state.load(SeqCst) & BOOK_TILE != 0
+                && (self.confirm.is_some() || pressed && self.shared.state.load(SeqCst) & BOOK_TILE != 0)
             {
                 let now = io.millis();
                 let start = *self.confirm.get_or_insert(now);
@@ -233,7 +233,6 @@ impl Producer<'_> {
                 self.confirm = None;
                 (PhysicalEvent { code: if long { BOOK_HOLD } else { BOOK_OPEN } }, false)
             } else {
-                if button == Button::Confirm { self.confirm = None; }
                 if !pressed || (button == Button::Power && !self.power_ready) { continue; }
                 self.confirm = None;
                 self.queue_input(button)
@@ -417,7 +416,7 @@ impl UiControl<'_> {
             };
         }
         if matches!(event.code, BOOK_OPEN | BOOK_HOLD) {
-            if screen != Screen::Library || self.shared.state.load(SeqCst) & BOOK_TILE == 0 {
+            if screen != Screen::Library || event.code == BOOK_HOLD && self.shared.state.load(SeqCst) & BOOK_TILE == 0 {
                 return Consumption::Ignored;
             }
             return Consumption::Action(if event.code == BOOK_HOLD { Action::BookDetails } else { Action::Activate });

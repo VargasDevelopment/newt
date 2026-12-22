@@ -15,7 +15,7 @@ pub(crate) fn render_page(
     } else if state.no_card {
         (b"No SD card", b"Insert the card to see your books.", Some(b"Open reads the built-in sample instead."))
     } else if catalog.is_none_or(|c| c.status() != LibraryStatus::Ok) {
-        (b"Books are unavailable", b"The card could not be read.", Some(b"Original books have not been changed."))
+        (b"Books are unavailable", b"The card could not be read.", state.message.is_none().then_some(b"Original books have not been changed."))
     } else if catalog.is_some_and(|c| c.size() == 0) && !state.add_books_available {
         (b"Your shelf is empty", b"Add EPUB books anywhere on your card.", Some(b"Back returns to Home."))
     } else {

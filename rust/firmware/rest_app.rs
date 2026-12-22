@@ -187,6 +187,7 @@ impl RestApp<'_, '_> {
             if let VisitState::Details(book) = self.visit {
                 use library::DetailIntent;
                 match book.page.dispatch(action) {
+                    DetailIntent::Ignore => return Dispatch { changed: false, work: Work::None },
                     DetailIntent::Stay => return Dispatch { changed: true, work: Work::None },
                     DetailIntent::Remove => return Dispatch { changed: true, work: Work::DeleteBook },
                     DetailIntent::Leave | DetailIntent::Open => {

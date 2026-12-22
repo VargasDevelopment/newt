@@ -15,7 +15,7 @@ pub struct Details {
     delete: bool,
 }
 
-pub enum DetailIntent { Stay, Leave, Open, Remove }
+pub enum DetailIntent { Ignore, Stay, Leave, Open, Remove }
 
 impl Details {
     pub const fn new() -> Self {
@@ -35,8 +35,8 @@ impl Details {
 
     pub fn dispatch(&mut self, action: Action) -> DetailIntent {
         match action {
-            Action::Next if self.removable => self.delete = true,
-            Action::Previous => self.delete = false,
+            Action::Next if self.removable && !self.delete => self.delete = true,
+            Action::Previous if self.delete => self.delete = false,
             Action::Activate if self.deletion_selected() => return DetailIntent::Remove,
             Action::Activate if self.delete => {
                 self.confirming = true;
@@ -48,7 +48,7 @@ impl Details {
             }
             Action::Activate => return DetailIntent::Open,
             Action::Back | Action::Sleep => return DetailIntent::Leave,
-            _ => {}
+            _ => return DetailIntent::Ignore,
         }
         DetailIntent::Stay
     }
@@ -76,8 +76,7 @@ impl Details {
 
     pub fn render(&self, frame: &mut Frame, bar: &SystemBar, targets: &mut impl HitTargetSink) {
         let title = if self.confirming { b"Delete book".as_slice() } else { b"Book details" };
-        let buttons = SystemButtons { back: Some(b"Back"), confirm: Some(b"Select"),
-            previous: self.removable.then_some(b"Up"), next: self.removable.then_some(b"Down") };
+        let buttons = clamped_list_buttons(Some(b"Back"), Some(b"Select"), self.delete as u32, 1 + self.removable as u32);
         let mut page = SystemPage::primary(Some(frame), bar, buttons, Some(title), targets);
         let c = page.canvas();
         let top = PAGE_BODY_TOP + 10;

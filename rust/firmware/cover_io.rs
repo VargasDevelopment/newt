@@ -122,25 +122,33 @@ impl<'a> Source<'a> {
             else{s.regular() && s.size == self.binding.size}) { return true; }
         self.faulted.set(true); false
     }
-    /// The CRC-32 of the whole bound file, read in `block`-sized steps. The
-    /// handle is checked before and after the pass, not per read: per-read
-    /// fstats and 1 KiB steps made a pass cost three card operations per KiB
-    /// (#74). Comparing whole-book CRCs is what catches a change that keeps
-    /// the size, which a per-read fstat on FAT cannot see either.
     pub fn crc(&mut self, block: &mut [u8]) -> Option<u32> {
+        let mut crc = u32::MAX;
+        self.blocks(block, &mut |bytes| {
+            crc = newt_core::cover::crc(crc, bytes);
+            true
+        })?;
+        Some(!crc)
+    }
+
+    /// Verify the handle around a whole-file pass. Per-read fstats made a
+    /// pass cost three card operations per KiB (#74) without catching edits
+    /// that keep the size on FAT. The caller compares the whole-file result.
+    pub fn blocks(&mut self, block: &mut [u8], accept: &mut dyn FnMut(&[u8]) -> bool) -> Option<()> {
         if block.is_empty() || !self.valid() { return None; }
-        let (mut at, mut crc) = (0, u32::MAX);
+        let mut at = 0;
         while at < self.size() {
             if !self.control.poll() { return None; }
             let take = block.len().min((self.size()-at) as usize);
             match self.files.read_at(self.fd,at,&mut block[..take]) {
                 Ok(got) if got != 0 && got <= take => {
-                    crc = newt_core::cover::crc(crc,&block[..got]); at += got as u64;
+                    if !accept(&block[..got]) { return None; }
+                    at += got as u64;
                 }
                 _ => { self.faulted.set(true); return None; }
             }
         }
-        (self.valid() && self.control.poll()).then_some(crc ^ u32::MAX)
+        (self.valid() && self.control.poll()).then_some(())
     }
     pub fn still_bound(&self, path: &CStr) -> bool {
         if !self.control.poll() || !self.valid() || !self.control.poll() { return false; }

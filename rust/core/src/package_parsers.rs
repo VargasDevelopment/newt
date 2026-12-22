@@ -360,7 +360,7 @@ impl Handler for Package<'_, '_> {
                 Field::Language => Some(&mut self.metadata.language),
                 Field::Identifier => Some(&mut self.metadata.identifier),
                 Field::Description => {
-                    if let Some(out) = self.description.take() { out[..text.len()].copy_from_slice(text); }
+                    if !text.is_empty() && let Some(out) = self.description.take() { out[..text.len()].copy_from_slice(text); }
                     None
                 }
                 Field::None => None,

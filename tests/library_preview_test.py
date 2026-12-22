@@ -159,6 +159,10 @@ def details_preview(firmware):
         boot(firmware, world, [1])
         trace = world / "card-trace.txt"
         assert not trace.exists() or "read " not in trace.read_text(), "shelf read the EPUB"
+        boot(firmware, world, [1, 2, 1])
+        add = (world / "frame.pbm").read_bytes()
+        boot(firmware, world, [1, 2, HOLD_OPEN])
+        assert add == (world / "frame.pbm").read_bytes(), "hold changed Add books"
         assert boot(firmware, world, DETAILS)["screen"] == LIBRARY, "hold opened the book"
         assert "read " in trace.read_text(), "hold did not inspect the EPUB"
         page = (world / "frame.pbm").read_bytes()
@@ -181,7 +185,7 @@ def bounded_description(firmware):
             book = shelf(firmware, world)
             with zipfile.ZipFile(book) as archive:
                 opf = archive.read("OEBPS/content.opf")
-            description = b"<dc:description>" + text + b"</dc:description>"
+            description = b"<dc:description/> <dc:description>" + text + b"</dc:description>"
             write_opf_epub(book, opf.replace(b"</metadata>", description + b"</metadata>"))
             assert boot(firmware, world, DETAILS)["screen"] == LIBRARY
             return (world / "frame.pbm").read_bytes()
@@ -212,10 +216,12 @@ def retained_book(firmware):
         assert any(p.name.startswith("nb") for p in records) and any(p.name.startswith("st") for p in records)
         cover = root / "Covers/sample.epub.nlc"
         pending = cover.with_suffix(".nlc.tmp")
+        stage = cover.with_suffix(".cover-stage.tmp")
+        stage.write_bytes(b"interrupted")
         pending.write_bytes(b"unfinished")
         assert cover.exists()
         assert boot(firmware, world, REMOVE + [0])["current_book"] == "0", "active book still selected"
-        assert not book.exists() and not cover.exists() and not pending.exists(), "removal incomplete"
+        assert not book.exists() and not cover.exists() and not pending.exists() and not stage.exists(), "removal incomplete"
         home = (world / "frame.pbm").read_bytes()
         boot(firmware, world, [])
         assert (world / "frame.pbm").read_bytes() == home, "cold boot restored deleted book"
@@ -245,9 +251,9 @@ def interrupted_removal(firmware):
 
 def removal_controls():
     for check, file, old, new, reason in (
-        (interrupted_removal, "reader_book_details.rs", "deleting.then_some(self.digest)", "None", "same-size"),
-        (retained_book, "reader_image_boot.rs", "if book_path(&identity.filename, &mut path).and_then",
-         "if false && book_path(&identity.filename, &mut path).and_then", "cold boot"),
+        (interrupted_removal, "reader_book_details.rs", "deleting && digest != self.digest", "false", "same-size"),
+        (retained_book, "reader_image_boot.rs", "if book_on_card(store, &identity.filename)",
+         "if false && book_on_card(store, &identity.filename)", "cold boot"),
     ):
         try:
             check(rust_preview.control([(file, old, new)], optimize=False))
