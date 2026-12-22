@@ -85,6 +85,7 @@ pub enum PanelEvent {
 pub enum TouchOutcome {
     None,
     Tap(Point),
+    Hold(Point),
     Swipe(Direction),
     LeftEdgeBack,
 }
@@ -107,6 +108,7 @@ impl Default for TouchThresholds {
 }
 
 struct Contact {
+    start_ms: u32,
     start: Point,
     generation: u32,
     moved: bool,
@@ -132,12 +134,12 @@ impl TouchTracker {
     /// generation at a screen transition or refresh boundary. Resolve any
     /// returned tap against the sample generation, even if dispatch is deferred.
     pub fn sample(&mut self, sample: TouchSample, active_generation: u32) -> TouchOutcome {
-        self.sample_if(sample, active_generation, |_| true)
+        self.sample_if(sample, active_generation, |_| true, false)
     }
 
     // Decide ownership on Down, even when the lift comes after a refresh.
     pub(super) fn sample_if(&mut self, sample: TouchSample, active_generation: u32,
-        accept_start: impl FnOnce(Point) -> bool,
+        accept_start: impl FnOnce(Point) -> bool, holds: bool,
     ) -> TouchOutcome {
         let next = if sample.point.is_some() { State::UntilLift } else { State::Idle };
         let state = core::mem::replace(&mut self.state, next);
@@ -152,6 +154,7 @@ impl TouchTracker {
             (State::Idle, Some(point)) => {
                 if !accept_start(point) { return TouchOutcome::None; }
                 self.state = State::Tracking(Contact {
+                    start_ms: sample.at_ms,
                     start: point,
                     generation: sample.generation,
                     moved: false,
@@ -166,6 +169,10 @@ impl TouchTracker {
                     if travel >= u32::from(self.thresholds.swipe_distance) {
                         return self.swipe(contact.start, dx, dy);
                     }
+                }
+                if holds && !contact.moved && sample.at_ms.wrapping_sub(contact.start_ms) >= crate::HOLD_MS {
+                    // The replacement state already suppresses the rest of this contact.
+                    return TouchOutcome::Hold(contact.start);
                 }
                 self.state = State::Tracking(contact);
             }

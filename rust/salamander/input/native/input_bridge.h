@@ -19,6 +19,7 @@ struct np_event { uint32_t ticket; uint8_t button; };
 void np_update(void *input);
 uint8_t np_physical_power(void *input);
 uint8_t np_logical_power(void *input);
+uint8_t np_confirm_down(void *input);
 uint8_t np_pressed(void *input, uint8_t button);
 /* Y DEV only: same gate backing, a scoped loan under the existing portMUX.
  * The Rust caller must release without SDK I/O, wait, callback or reentry. */

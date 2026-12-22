@@ -229,7 +229,7 @@ impl<'sdk> ModeUi<'sdk> {
             let action = match input::action_for_button(key, input::Screen::Other) {
                 input::Action::Previous => Action::Previous, input::Action::Next => Action::Next,
                 input::Action::Activate => Action::Activate, input::Action::Back => Action::Back,
-                input::Action::Sleep => Action::Sleep, input::Action::Read => Action::Read };
+                input::Action::Sleep => Action::Sleep, input::Action::Read => Action::Read, input::Action::BookDetails => continue };
             return Ok(Some((action, button == 4 || button == 5, physical)));
         }
         Ok(None)

@@ -15,14 +15,17 @@ use newt_tiny_app::{self as tiny, Definition, State, install::Choice, pause::Poc
 use crate::app_runtime::card_app::Prompt;
 use crate::computer_setup::{Phase as SetupPhase, Setup};
 
-/// Mutually exclusive per-visit screen state: Computer Setup runs only on
-/// `Screen::QuickStart` and Reading history runs only on `Screen::Stats`.
-/// Overlapping them adds zero bytes to `Application` during reading or idle.
+/// Setup, history and Books never overlap. The metadata allocation lives
+/// only from a successful hold until the reader leaves Book details.
 pub enum VisitState {
     Setup(Setup),
     History(HistoryVisit),
+    Shelf(u16),
+    Details(newt_sdk_heap::Fixed<crate::reader_image::book_details::Book>),
 }
 
+// Host pointers can require extra alignment. Both device ABIs use 32 bits.
+#[cfg(target_pointer_width = "32")]
 const _: () = assert!(core::mem::size_of::<VisitState>() == core::mem::size_of::<Setup>());
 
 impl Default for VisitState {
@@ -30,10 +33,12 @@ impl Default for VisitState {
 }
 
 impl VisitState {
+    pub fn in_details(&self) -> bool { matches!(self, Self::Details(_)) }
+
     pub fn setup_phase(&self) -> SetupPhase {
         match self {
             Self::Setup(setup) => setup.phase,
-            Self::History(_) => SetupPhase::Idle,
+            _ => SetupPhase::Idle,
         }
     }
 
@@ -66,7 +71,7 @@ impl VisitState {
     pub fn with_history<R>(&mut self, f: impl FnOnce(&mut HistoryVisit) -> R) -> R {
         let mut history = match self {
             Self::History(history) => *history,
-            Self::Setup(_) => HistoryVisit::default(),
+            _ => HistoryVisit::default(),
         };
         let out = f(&mut history);
         *self = Self::History(history);
@@ -80,6 +85,8 @@ impl VisitState {
 pub enum Work {
     None,
     EnterLibrary,
+    BookDetails,
+    DeleteBook,
     OpenSelection(usize),
     OpenSample,
     OpenReader,
@@ -177,6 +184,23 @@ impl RestApp<'_, '_> {
     /// selection is borrowed directly; no Home backend is opened for a press.
     /// `count` is the current catalog size, never a second catalog snapshot.
     pub fn dispatch_library(&mut self, action: Action, count: usize, modality: RuntimeModality) -> Dispatch {
+            if let VisitState::Details(book) = self.visit {
+                use library::DetailIntent;
+                match book.page.dispatch(action) {
+                    DetailIntent::Ignore => return Dispatch { changed: false, work: Work::None },
+                    DetailIntent::Stay => return Dispatch { changed: true, work: Work::None },
+                    DetailIntent::Remove => return Dispatch { changed: true, work: Work::DeleteBook },
+                    DetailIntent::Leave | DetailIntent::Open => {
+                        *self.visit = VisitState::Shelf(book.mount);
+                        if action == Action::Back { return Dispatch { changed: true, work: Work::None }; }
+                    }
+                }
+            }
+            if action == Action::BookDetails && !self.library.add_books_focused && self.library.selected < count
+                && self.library.add_books_page.is_none() {
+                library::invalidate_frame(self.library);
+                return Dispatch { changed: true, work: Work::BookDetails };
+            }
             let intent = library::dispatch(self.library, count, action, modality);
             let work = match intent {
                 LibraryIntent::Open => Work::OpenSelection(self.library.selected),

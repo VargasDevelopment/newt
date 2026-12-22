@@ -7,7 +7,7 @@
 pub enum HomeSection { #[default] Books, Stats, Settings }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action { Previous, Next, Activate, Back, Sleep, Read }
+pub enum Action { Previous, Next, Activate, Back, Sleep, Read, BookDetails }
 /// Whether `screen` currently shows a clockwise book frame on the panel.
 pub fn clockwise_book(screen: Screen, shown: crate::preferences::Orientation) -> bool {
     matches!(screen, Screen::EpubReading | Screen::Reading)

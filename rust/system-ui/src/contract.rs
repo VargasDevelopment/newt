@@ -79,7 +79,7 @@ pub const fn button_slot(action: Action) -> Option<ButtonSlot> {
         Action::Activate => Some(ButtonSlot::Confirm),
         Action::Previous => Some(ButtonSlot::Previous),
         Action::Next => Some(ButtonSlot::Next),
-        Action::Sleep | Action::Read => None,
+        Action::Sleep | Action::Read | Action::BookDetails => None,
     }
 }
 
@@ -91,13 +91,14 @@ impl ActionSet {
     pub const EMPTY: Self = Self(0);
     /// Ordinary system screens accept Power/Sleep without a bottom-bar pill.
     pub const SYSTEM_SLEEP: Self = Self::single(Action::Sleep);
-    pub const ALL_ACTIONS: [Action; 6] = [
+    pub const ALL_ACTIONS: [Action; 7] = [
         Action::Back,
         Action::Activate,
         Action::Previous,
         Action::Next,
         Action::Sleep,
         Action::Read,
+        Action::BookDetails,
     ];
 
     const fn bit(action: Action) -> u8 {

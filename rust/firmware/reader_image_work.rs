@@ -43,6 +43,8 @@ impl Runtime {
         }
         match work {
             Work::None => false,
+            Work::BookDetails => self.details(home, ui, logical, events),
+            Work::DeleteBook => self.delete_book(home, ui, logical, events),
             Work::EnterLibrary => {
                 // Frozen openLibrary: browse, scan, then note the card.
                 if self.close_runtime(home).is_err() { crate::app_power::stop(); }
@@ -243,6 +245,7 @@ impl Runtime {
         logical: &mut Frame, events: &mut Events<'_, '_>,
         delay: &mut u32,
     ) -> bool {
+        if ui.visit.in_details() { return false; }
         // Leave idle writes (metadata, seeding, import and streaks) for Home.
         if ui.app.screen == Screen::Stats {
             let crate::rest_app::VisitState::History(visit) = &mut ui.visit else { return false; };

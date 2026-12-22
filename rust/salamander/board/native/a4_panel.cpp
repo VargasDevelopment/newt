@@ -121,7 +121,10 @@ int travel(TouchPoint point) {
 
 // Keep both the excursion (no false tap on return) and endpoint.
 void motion(TouchPoint point, uint32_t now, bool lift) {
-    if (!coalescing && !different(point, last_point)) return;
+    // Wake the Rust tracker once for a stationary finger, even without motion.
+    const bool wake = !lift && !held && now - down_at >= 600;
+    if (!wake && !coalescing && !different(point, last_point)) return;
+    if (wake) held = true;
     if (!lift && uxQueueMessagesWaiting(queue) >= MotionLimit) {
         if (!coalescing || travel(point) > travel(farthest)) farthest = point;
         coalescing = true;

@@ -52,7 +52,7 @@ fn dispatch_networks<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Ac
             view.network_focus -= 1; return UpdateIntent::Repaint; }
         Action::Next => { if u32::from(view.network_focus) + 1 >= rows { return UpdateIntent::None; }
             view.network_focus += 1; return UpdateIntent::Repaint; }
-        Action::Read => return UpdateIntent::None,
+        Action::Read | Action::BookDetails => return UpdateIntent::None,
         Action::Activate => {}
     }
     if view.network_focus == 0 { return scan_networks(view); }
@@ -69,7 +69,7 @@ fn dispatch_password<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Ac
     match action {
         Action::Back => { view.page = UpdatePage::Networks; return UpdateIntent::Repaint; }
         Action::Sleep => return UpdateIntent::Exit,
-        Action::Read => return UpdateIntent::None,
+        Action::Read | Action::BookDetails => return UpdateIntent::None,
         Action::Previous | Action::Next => {
             (view.key_row, view.key_column) = keyboard::moved(view.symbols, view.shifted,
                 view.key_row, view.key_column, action == Action::Next, vertical);

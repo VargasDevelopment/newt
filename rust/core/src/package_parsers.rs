@@ -149,6 +149,7 @@ enum Field {
     Author,
     Language,
     Identifier,
+    Description,
 }
 struct Package<'a, 'b> {
     mode: Mode,
@@ -158,6 +159,7 @@ struct Package<'a, 'b> {
     manifest_depth: usize,
     spine_depth: usize,
     capture: TextCapture,
+    description: Option<&'a mut [u8; 256]>,
     field: Field,
     metadata: Metadata,
     toc_id: Option<CStringRef>,
@@ -191,6 +193,7 @@ impl<'a, 'b> Package<'a, 'b> {
             manifest_depth: 0,
             spine_depth: 0,
             capture: TextCapture::default(),
+            description: None,
             field: Field::None,
             metadata: Metadata::default(),
             toc_id: None,
@@ -241,7 +244,9 @@ impl<'a, 'b> Package<'a, 'b> {
 }
 impl Handler for Package<'_, '_> {
     fn start_element(&mut self, name: &[u8], atts: &mut dyn Attributes) {
-        if local_is(name, b"metadata") {
+        if matches!(self.field, Field::Description) {
+            self.capture.add(b" ");
+        } else if local_is(name, b"metadata") {
             self.metadata_depth += 1;
         } else if local_is(name, b"manifest") {
             self.manifest_depth += 1;
@@ -269,7 +274,9 @@ impl Handler for Package<'_, '_> {
                 }
             }
         } else if self.metadata_depth > 0 && self.mode == Mode::Count {
-            self.field = if local_is(name, b"title") {
+            self.field = if self.description.is_some() && local_is(name, b"description") {
+                Field::Description
+            } else if local_is(name, b"title") {
                 Field::Title
             } else if local_is(name, b"creator") {
                 Field::Author
@@ -337,7 +344,9 @@ impl Handler for Package<'_, '_> {
         }
     }
     fn end_element(&mut self, name: &[u8]) {
-        if local_is(name, b"metadata") {
+        if matches!(self.field, Field::Description) && !local_is(name, b"description") {
+            self.capture.add(b" ");
+        } else if local_is(name, b"metadata") {
             self.metadata_depth = self.metadata_depth.saturating_sub(1);
         } else if local_is(name, b"manifest") {
             self.manifest_depth = self.manifest_depth.saturating_sub(1);
@@ -350,6 +359,10 @@ impl Handler for Package<'_, '_> {
                 Field::Author => Some(&mut self.metadata.author),
                 Field::Language => Some(&mut self.metadata.language),
                 Field::Identifier => Some(&mut self.metadata.identifier),
+                Field::Description => {
+                    if !text.is_empty() && let Some(out) = self.description.take() { out[..text.len()].copy_from_slice(text); }
+                    None
+                }
                 Field::None => None,
             };
             if !text.is_empty() {
@@ -402,8 +415,10 @@ pub fn parse_package<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
 /// neither a manifest allocation nor a second pass over the package.
 pub fn parse_metadata<S: BookSource + ?Sized, B: ParserBackend + ?Sized>(
     workflow: &mut Workflow<'_, S, B>, entry: &Checked, arena: &mut Arena<'_>,
+    description: Option<&mut [u8; 256]>,
 ) -> Option<Metadata> {
     let mut counter = Package::new(Mode::Count, arena, b"", &mut [], &mut []);
+    counter.description = description;
     (workflow.pass(entry, &mut counter) == Status::Ok && counter.error == Status::Ok)
         .then_some(counter.metadata)
 }

@@ -303,3 +303,26 @@ fn pager_targets_stop_short_of_any_page_counter() {
     let short = (PAGE_CLIP.x + PAGE_CLIP.width / 2 - 50, 100);
     assert_eq!([false, true].map(|forward| pager_target(forward, short).width), [PAGER_TARGET; 2]);
 }
+
+#[test]
+fn caption_centres_the_measured_run_including_bold_and_clipped_labels() {
+    let tile = SHELF.tile(0);
+    for bold in [false, true] {
+        for label in [b"Add books".as_slice(), b"Add", b"An alternate label wider than the caption"] {
+            let left = crate::caption_left(tile.x, label, bold);
+            let width = newt_ui_canvas::text_width(Some(label), 21, bold).min(192);
+            assert_eq!(left + width / 2, tile.x + tile.width / 2);
+        }
+    }
+}
+
+#[test]
+fn details_strip_html_and_controls_without_reading_past_the_capture() {
+    let mut page = crate::Details::new();
+    let html = b"<p>Hello\n <b>there</b></p>\t world!";
+    page.description[..html.len()].copy_from_slice(html);
+    page.describe(b"fallback.epub\0", 1025);
+    assert_eq!(newt_core::xml_input::c_bytes(&page.description), b"Hello there world!");
+    assert_eq!(newt_core::xml_input::c_bytes(&page.title), b"fallback.epub");
+    assert_eq!(newt_core::xml_input::c_bytes(&page.filename), "fallback.epub · 2 KB".as_bytes());
+}

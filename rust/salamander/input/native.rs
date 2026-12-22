@@ -18,6 +18,8 @@ unsafe extern "C" {
     fn np_update(input: *mut c_void);
     fn np_physical_power(input: *mut c_void) -> u8;
     fn np_logical_power(input: *mut c_void) -> u8;
+    fn np_confirm_down(input: *mut c_void) -> u8;
+    fn nb_millis() -> u32;
     fn np_pressed(input: *mut c_void, button: u8) -> u8;
     #[cfg(not(feature = "rust-app"))]
     fn np_observe(gate: *mut c_void);
@@ -151,6 +153,11 @@ impl InputIo for PollIo {
     }
     fn was_pressed(&mut self, button: Button) -> bool {
         unsafe { np_pressed(self.input.as_ptr(), button as u8) != 0 }
+    }
+    fn confirm_sample(&mut self) -> (u32, bool) {
+        // SAFETY: the input task exclusively owns this initialized SDK handle.
+        // Both reads return scalars and retain no pointer.
+        unsafe { (nb_millis(), np_confirm_down(self.input.as_ptr()) != 0) }
     }
     fn observe_physical(&mut self) {
         #[cfg(not(feature = "rust-app"))]

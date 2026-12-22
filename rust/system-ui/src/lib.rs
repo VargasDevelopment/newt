@@ -407,7 +407,7 @@ pub fn dispatch_list_overlay(
         }
         Action::Activate => ListOverlayResult::Picked,
         Action::Back => ListOverlayResult::Cancelled,
-        Action::Sleep | Action::Read => ListOverlayResult::Unhandled,
+        Action::Sleep | Action::Read | Action::BookDetails => ListOverlayResult::Unhandled,
     }
 }
 pub fn list_overlay_buttons(list: &ListOverlay<'_>, focus: u8) -> SystemButtons<'static> {

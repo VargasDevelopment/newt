@@ -11,6 +11,9 @@ pub(super) fn select(ui: &mut Application<'_>, reader: &mut impl Reader, index: 
             return ui.visit.with_history(|h| h.select_tap(index, days));
         }
         Screen::Library => {
+            if let crate::rest_app::VisitState::Details(book) = &mut ui.visit {
+                return book.page.select(index);
+            }
             let count = ui.catalog.as_ref().map_or(0, |catalog| catalog.size());
             return ui.library.select_slot(count, index);
         }

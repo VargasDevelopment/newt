@@ -347,8 +347,21 @@ pub fn book_metadata(
     policy: &dyn newt_core::xml_session::SourcePolicy, scratch: &mut [u8],
     show: impl FnOnce(&[u8], &[u8]),
 ) -> Option<()> {
-    let (arena, m) = read_metadata(source, backend, policy, scratch)?;
+    let (arena, m) = read_metadata(source, backend, policy, scratch, None)?;
     show(arena.c_string(m.title?)?, m.author.and_then(|a| arena.c_string(a)).unwrap_or_default());
+    Some(())
+}
+
+/// Only the details screen requests description text. A missing title does
+/// not suppress the author or description.
+pub fn book_details(
+    source: &mut dyn newt_core::zip_window::source::BookSource, backend: &mut impl ParserBackend,
+    policy: &dyn newt_core::xml_session::SourcePolicy, scratch: &mut [u8],
+    description: &mut [u8; 256], show: impl FnOnce(&[u8], &[u8]),
+) -> Option<()> {
+    let (arena, m) = read_metadata(source, backend, policy, scratch, Some(description))?;
+    show(m.title.and_then(|t| arena.c_string(t)).unwrap_or_default(),
+        m.author.and_then(|a| arena.c_string(a)).unwrap_or_default());
     Some(())
 }
 
@@ -357,6 +370,7 @@ pub fn book_metadata(
 fn read_metadata<'a>(
     source: &mut dyn newt_core::zip_window::source::BookSource, backend: &'a mut impl ParserBackend,
     policy: &dyn newt_core::xml_session::SourcePolicy, scratch: &'a mut [u8],
+    description: Option<&mut [u8; 256]>,
 ) -> Option<(Arena<'a>, newt_core::package_parsers::Metadata)> {
     use newt_core::{cover::{Member, MetadataStatus, discovery::locate}, package_parsers as package};
     let mut parts = Parts(scratch);
@@ -371,7 +385,7 @@ fn read_metadata<'a>(
         || package::parse_container(&mut xml, &member.entry, &mut arena, &mut path) != Status::Ok
         || locate(xml.source, arena.c_string(path?)?, &mut member) != MetadataStatus::Ok
         || member.entry.uncompressed_size > 256 * 1024 { return None; }
-    let m = package::parse_metadata(&mut xml, &member.entry, &mut arena)?;
+    let m = package::parse_metadata(&mut xml, &member.entry, &mut arena, description)?;
     Some((arena, m))
 }
 
