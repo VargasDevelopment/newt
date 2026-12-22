@@ -8,6 +8,12 @@
 // `// target=eego-a4` or `// target=xteink-x3`; unmarked changes apply to both.
 namespace newt {
 inline constexpr WhatsNewUpdate kWhatsNew[] = {
+    {"Dec 22, 2026",
+     {"More precise battery readings on the EEGO A4.", // target=eego-a4
+      "Import reading history from CrossInk 2.0.",
+      "Improved reliability of reading history and monthly archives.",
+      "Fixed a book reopening issue when swapping SD cards during sleep.",
+      "A4 reading controls are now included in Quick Start."}}, // target=eego-a4
     {"Dec 21, 2026",
      {"Install and update Newt on an EEGO A4 coming from CrossPoint 2.1."}}, // target=eego-a4
     {"Dec 21, 2026",
@@ -20,8 +26,5 @@ inline constexpr WhatsNewUpdate kWhatsNew[] = {
     {"Dec 10, 2026",
      {"More reliable reading progress on Home.", // target=xteink-x3
       "Improved the layout of the Other firmware hint in Settings."}}, // target=xteink-x3
-    {"Dec 9, 2026",
-     {"Install Newt directly from your SD card, even if your X3 can't connect over USB.", // target=xteink-x3
-      "Clearer guidance when switching firmware or trying to install an older version of Newt."}}, // target=xteink-x3
 };
 }  // namespace newt
