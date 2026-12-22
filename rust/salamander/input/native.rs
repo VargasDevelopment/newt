@@ -154,10 +154,11 @@ impl InputIo for PollIo {
     fn was_pressed(&mut self, button: Button) -> bool {
         unsafe { np_pressed(self.input.as_ptr(), button as u8) != 0 }
     }
-    fn confirm_down(&mut self) -> bool {
-        unsafe { np_confirm_down(self.input.as_ptr()) != 0 }
+    fn confirm_sample(&mut self) -> (u32, bool) {
+        // SAFETY: the input task exclusively owns this initialized SDK handle.
+        // Both reads return scalars and retain no pointer.
+        unsafe { (nb_millis(), np_confirm_down(self.input.as_ptr()) != 0) }
     }
-    fn millis(&self) -> u32 { unsafe { nb_millis() } }
     fn observe_physical(&mut self) {
         #[cfg(not(feature = "rust-app"))]
         unsafe { np_observe(self.gate) }

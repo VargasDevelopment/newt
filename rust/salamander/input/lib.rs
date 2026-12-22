@@ -207,8 +207,8 @@ pub trait InputIo {
     fn power_physically_pressed(&mut self) -> bool;
     fn power_logically_pressed(&mut self) -> bool;
     fn was_pressed(&mut self, button: Button) -> bool;
-    fn confirm_down(&mut self) -> bool { false }
-    fn millis(&self) -> u32 { 0 }
+    /// Poll time and current level after the same SDK update.
+    fn confirm_sample(&mut self) -> (u32, bool) { (0, false) }
     fn observe_physical(&mut self);
     fn try_send_tail(&mut self, event: &PhysicalEvent) -> bool;
     /// One xQueueSendToFront(..., portMAX_DELAY) attempt, which may fail.
@@ -226,10 +226,10 @@ impl Producer<'_> {
             let (event, priority) = if button == Button::Confirm && !cfg!(feature = "a4")
                 && (self.confirm.is_some() || pressed && self.shared.state.load(SeqCst) & BOOK_TILE != 0)
             {
-                let now = io.millis();
+                let (now, down) = io.confirm_sample();
                 let start = *self.confirm.get_or_insert(now);
                 let long = now.wrapping_sub(start) >= HOLD_MS;
-                if !long && io.confirm_down() { continue; }
+                if !long && down { continue; }
                 self.confirm = None;
                 (PhysicalEvent { code: if long { BOOK_HOLD } else { BOOK_OPEN } }, false)
             } else {
@@ -505,8 +505,7 @@ mod clockwise_back_tests {
         fn power_physically_pressed(&mut self) -> bool { false }
         fn power_logically_pressed(&mut self) -> bool { false }
         fn was_pressed(&mut self, button: Button) -> bool { self.pressed == Some(button) }
-        fn confirm_down(&mut self) -> bool { self.down }
-        fn millis(&self) -> u32 { self.now }
+        fn confirm_sample(&mut self) -> (u32, bool) { (self.now, self.down) }
         fn observe_physical(&mut self) {}
         fn try_send_tail(&mut self, event: &PhysicalEvent) -> bool {
             if self.full { return false; }
