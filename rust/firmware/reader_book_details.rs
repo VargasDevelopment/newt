@@ -191,6 +191,9 @@ impl Runtime {
         });
         if let Ok(Some(book)) = book {
             ui.visit = VisitState::Details(book);
+            // Fast leaves the shelf's covers faintly visible on this white page.
+            #[cfg(feature = "a4")]
+            ui.ui_refresh.owe_full();
         } else if events.queue.peek_button().is_none() {
             ui.library.message = Some(b"Check the SD card and try again.");
         }
