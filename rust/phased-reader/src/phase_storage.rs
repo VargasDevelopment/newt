@@ -378,13 +378,20 @@ fn read_metadata<'a>(
     let mut arena = Arena::new(parts.0);
     let mut xml = package::Workflow { source, backend: r.backend, decoder: r.decoder,
         buffer: r.xml_buffer, filter: r.filter, policy: Some(policy) };
+    // Bound both expanded and compressed metadata sizes so a padded DEFLATE
+    // stream with small output cannot force an O(file_size) read during inspect.
+    const MAX_META_UNCOMPRESSED: u32 = 256 * 1024;
+    const MAX_META_COMPRESSED: u32 = MAX_META_UNCOMPRESSED + 1024;
+    let bounded = |e: &Entry| {
+        e.uncompressed_size <= MAX_META_UNCOMPRESSED && e.compressed_size <= MAX_META_COMPRESSED
+    };
     let mut member = Member::default();
     let mut path = None;
     if locate(xml.source, b"META-INF/container.xml", &mut member) != MetadataStatus::Ok
-        || member.entry.uncompressed_size > 256 * 1024
+        || !bounded(&member.entry)
         || package::parse_container(&mut xml, &member.entry, &mut arena, &mut path) != Status::Ok
         || locate(xml.source, arena.c_string(path?)?, &mut member) != MetadataStatus::Ok
-        || member.entry.uncompressed_size > 256 * 1024 { return None; }
+        || !bounded(&member.entry) { return None; }
     let m = package::parse_metadata(&mut xml, &member.entry, &mut arena, description)?;
     Some((arena, m))
 }

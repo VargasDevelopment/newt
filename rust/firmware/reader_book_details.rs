@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! One bounded visit, with no live descriptor between the two decisions.
 use super::{Runtime, ReaderBacking, ReaderCheckpoint, BOOK_PATH_BYTES, book_path, millis, YieldCadence,
-    cover_producer::io::{Control, Files, Source, CRC_BYTES}};
+    cover_producer::io::{Control, Files, Source}};
 use crate::{app_image::{Application, Events, Home}, rest_app::VisitState};
 use core::ffi::CStr;
 use newt_core::{admission::EXTERNAL_MAX_BYTES, frame::Frame, xml_session::SourcePolicy};
@@ -42,12 +42,72 @@ fn unlink_optional(files: &Files<'_>, path: &CStr) -> bool {
     matches!(files.unlink(path), Ok(()) | Err(newt_native_storage::Error::Missing))
 }
 
+const FINGERPRINT_WINDOW: u64 = 4096;
+
+/// Bounded O(1) content fingerprint over up to three 4 KiB windows
+/// (head, middle, tail) plus file size and modification time.
+/// Files <= 12 KiB are hashed in full without overlapping reads.
+/// Guards against accidental/card-swap same-size replacements without
+/// streaming multi-megabyte EPUBs; unsampled interior-only same-size/same-mtime
+/// edits are an accepted trade-off for bounded I/O.
+#[inline(never)]
+fn fingerprint(source: &mut Source<'_>, scratch: &mut [u8], digest: &mut [u8; 32]) -> Option<()> {
+    use newt_core::zip_window::source::BookSource;
+    use newt_phased_reader::imported_revision::RevisionHasher;
+    let facts = source.binding();
+    let size = source.size();
+    if size == 0 || facts.size <= 0 || facts.seconds < 0 || size != facts.size as u64
+        || scratch.len() < FINGERPRINT_WINDOW as usize
+    {
+        return None;
+    }
+    // SAFETY: the mounted UI operation owns the live SDK for this pass.
+    let mut hash = unsafe { crate::reader_hash::MbedHasher::new(None) };
+    if !hash.begin()
+        || !hash.update(&facts.size.to_le_bytes())
+        || !hash.update(&facts.seconds.to_le_bytes())
+    {
+        return None;
+    }
+    let w = FINGERPRINT_WINDOW;
+    let windows = if size <= 3 * w {
+        [
+            (0, size.min(w)),
+            (w, size.saturating_sub(w).min(w)),
+            (2 * w, size.saturating_sub(2 * w).min(w)),
+        ]
+    } else {
+        [
+            (0, w),
+            (size / 2 - w / 2, w),
+            (size - w, w),
+        ]
+    };
+    let buf = &mut scratch[..w as usize];
+    for (offset, len) in windows {
+        if len == 0 { continue; }
+        if !hash.update(&offset.to_le_bytes()) || !hash.update(&len.to_le_bytes()) {
+            return None;
+        }
+        let mut at = offset;
+        let mut left = len as usize;
+        while left > 0 {
+            let got = source.read_at(at, &mut buf[..left]);
+            if got <= 0 || got as usize > left { return None; }
+            let got = got as usize;
+            if !hash.update(&buf[..got]) { return None; }
+            at += got as u64;
+            left -= got;
+        }
+    }
+    hash.finish(digest).then_some(())
+}
+
 impl Book {
     #[inline(never)]
     fn check(&mut self, io: &UiIo, ui: &mut Application<'_>, queue: &UiQueue<'_>,
         scratch: &mut Frame, request: Request,
     ) -> Option<()> {
-        use newt_phased_reader::imported_revision::RevisionHasher;
         let stop = &Stop { queue, cadence: YieldCadence::new(), started: millis() };
         let catalog = ui.catalog.as_mut()?;
         let name = catalog.filename(&mut LibraryFiles::new(io), ui.library.selected)?;
@@ -66,12 +126,9 @@ impl Book {
             || CStr::from_bytes_until_nul(&self.name).ok()?.to_bytes_with_nul() != name
             || !facts.same(self.facts)) { return None; }
         if removable {
-            // SAFETY: the mounted UI operation owns the live SDK for this pass.
-            let mut hash = unsafe { crate::reader_hash::MbedHasher::new(None) };
             let mut digest = [0; 32];
-            if !hash.begin() { return None; }
-            source.blocks(&mut scratch[..CRC_BYTES], &mut |chunk| hash.update(chunk))?;
-            if !hash.finish(&mut digest) || deleting && digest != self.digest { return None; }
+            fingerprint(&mut source, scratch, &mut digest)?;
+            if deleting && digest != self.digest { return None; }
             self.digest = digest;
         }
         if !deleting {

@@ -260,11 +260,177 @@ def interrupted_removal(firmware):
                 assert book.read_bytes() != preview_driver.SAMPLE.read_bytes()
 
 
+def write_large_epub(path: Path, payload_bytes: int = 4 * 1024 * 1024, title: bytes = b"The Small Lantern") -> None:
+    """Synthetic multi-megabyte CC0 EPUB with large stored and deflated payloads
+    placed both before and after a deflated OEBPS/content.opf."""
+    half = payload_bytes // 2
+    with zipfile.ZipFile(preview_driver.SAMPLE) as src, zipfile.ZipFile(path, "w") as dst:
+        infos = src.infolist()
+        for info in infos:
+            if info.filename == "mimetype":
+                dst.writestr(info, src.read(info), compress_type=zipfile.ZIP_STORED)
+        dst.writestr("OEBPS/payload-before.bin", b"A" * half, compress_type=zipfile.ZIP_STORED)
+        for info in infos:
+            if info.filename != "mimetype":
+                data = src.read(info)
+                if info.filename == "OEBPS/content.opf":
+                    assert b"The Small Lantern" in data
+                    data = data.replace(b"The Small Lantern", title, 1)
+                mode = zipfile.ZIP_DEFLATED if info.filename in ("META-INF/container.xml", "OEBPS/content.opf") else zipfile.ZIP_STORED
+                dst.writestr(info, data, compress_type=mode)
+        dst.writestr("OEBPS/payload-after.bin", b"B" * half, compress_type=zipfile.ZIP_STORED)
+        dst.writestr("OEBPS/payload-deflated.bin", (b"0123456789abcdef" * 4096), compress_type=zipfile.ZIP_DEFLATED)
+
+
+def write_padded_deflate_opf_epub(path: Path, pad_blocks: int = 110_000) -> None:
+    """Synthetic CC0 EPUB whose OEBPS/content.opf has tiny uncompressed size
+    but >500 KiB of valid empty DEFLATE stored blocks before the real stream."""
+    import struct
+    import zlib
+    with zipfile.ZipFile(preview_driver.SAMPLE) as src:
+        entries = [(info.filename, src.read(info)) for info in src.infolist()]
+    local_parts = []
+    central_parts = []
+    offset = 0
+    for name, raw in entries:
+        name_b = name.encode("utf-8")
+        crc = zlib.crc32(raw) & 0xFFFFFFFF
+        if name == "OEBPS/content.opf":
+            method = 8
+            co = zlib.compressobj(level=6, method=zlib.DEFLATED, wbits=-15)
+            # Empty non-final stored DEFLATE blocks (5 bytes each, 0 output bytes)
+            comp = b"\x00\x00\x00\xff\xff" * pad_blocks + co.compress(raw) + co.flush()
+        else:
+            method = 0
+            comp = raw
+        local = struct.pack(
+            "<IHHHHHIIIHH", 0x04034B50, 20, 0, method, 0, 0, crc, len(comp), len(raw), len(name_b), 0
+        ) + name_b + comp
+        central = struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50, 20, 20, 0, method, 0, 0, crc, len(comp), len(raw),
+            len(name_b), 0, 0, 0, 0, 0, offset,
+        ) + name_b
+        local_parts.append(local)
+        central_parts.append(central)
+        offset += len(local)
+    cd = b"".join(central_parts)
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(entries), len(entries), len(cd), offset, 0)
+    path.write_bytes(b"".join(local_parts) + cd + eocd)
+
+
+def traced_epub_read_bytes(world: Path, epub_suffix: str) -> int:
+    rows = (world / "card-trace.txt").read_text().splitlines()
+    reads = [int(r.split()[1]) for r in rows if r.startswith("read-bytes ") and r.endswith(epub_suffix)]
+    assert len(reads) == sum(1 for r in rows if r.startswith("read ") and r.endswith(epub_suffix)), (
+        "incomplete EPUB read-byte trace"
+    )
+    return sum(reads)
+
+
+def large_epub_read_budget(firmware):
+    """Opening Book details and removing a >4 MiB EPUB read strictly O(1) bytes
+    and still refuse same-size replacements in the head, middle, or tail windows."""
+    budget = 64 * 1024
+    with tempfile.TemporaryDirectory(prefix="newt-large-details-") as td:
+        world = Path(td)
+        preview_driver.world(firmware, world, preview_driver.parse(["--library-fixture", "empty", "--telemetry", "sample"]))
+        book = world / "card/Newt/Books/large.epub"
+        book.parent.mkdir(parents=True, exist_ok=True)
+        write_large_epub(book)
+        original = book.read_bytes()
+        size = len(original)
+        assert size > 4 * 1024 * 1024
+        boot(firmware, world, [1])  # Finish idle cover generation before tracing.
+        shelf_frame = (world / "frame.pbm").read_bytes()
+
+        preview_driver.write_conf(world, {"card.trace": "/Books/large.epub", "card.trace.reads": 1, "card.trace.bytes": 1})
+        trace = world / "card-trace.txt"
+        assert boot(firmware, world, DETAILS)["screen"] == LIBRARY
+        details_frame = (world / "frame.pbm").read_bytes()
+        assert details_frame != shelf_frame, "Book details did not open for large EPUB"
+        inspect_bytes = traced_epub_read_bytes(world, "/Books/large.epub")
+        assert 0 < inspect_bytes <= budget, f"Book details inspect exceeded O(1) read budget: {inspect_bytes} > {budget}"
+
+        # Confirm deflated OPF metadata actually rendered (not silent filename fallback).
+        with tempfile.TemporaryDirectory(prefix="newt-large-title-") as alt_td:
+            alt_world = Path(alt_td)
+            preview_driver.world(firmware, alt_world, preview_driver.parse(["--library-fixture", "empty", "--telemetry", "sample"]))
+            alt_book = alt_world / "card/Newt/Books/large.epub"
+            alt_book.parent.mkdir(parents=True, exist_ok=True)
+            write_large_epub(alt_book, title=b"The Quiet Harbour")
+            assert boot(firmware, alt_world, DETAILS)["screen"] == LIBRARY
+            assert (alt_world / "frame.pbm").read_bytes() != details_frame, "deflated OPF metadata did not render"
+
+        # Confirm same-size edits in head, middle, and tail abort removal on >12 KiB files.
+        for label, offset in (("head", 0), ("middle", size // 2), ("tail", size - 1)):
+            with tempfile.TemporaryDirectory(prefix=f"newt-large-edit-{label}-") as edit_td:
+                edit_world = Path(edit_td)
+                preview_driver.world(firmware, edit_world, preview_driver.parse(["--library-fixture", "empty", "--telemetry", "sample"]))
+                edit_book = edit_world / "card/Newt/Books/large.epub"
+                edit_book.parent.mkdir(parents=True, exist_ok=True)
+                edit_book.write_bytes(original)
+                preview_driver.write_conf(edit_world, {
+                    "card.edit": "/newt-sd/Newt/Books/large.epub",
+                    "card.edit.on": "Books/large.epub",
+                    "card.edit.after_press": 6,
+                    "card.edit.offset": offset,
+                })
+                boot(firmware, edit_world, REMOVE)
+                assert edit_book.exists(), f"removed a same-size large replacement ({label})"
+                with edit_book.open("rb") as f:
+                    f.seek(offset)
+                    assert f.read(1) != original[offset:offset + 1], f"card.edit did not mutate {label} byte"
+
+        trace.unlink(missing_ok=True)
+        assert boot(firmware, world, REMOVE)["library_count"] == "0"
+        assert not book.exists(), "large EPUB was not removed"
+        total_bytes = traced_epub_read_bytes(world, "/Books/large.epub")
+        remove_bytes = total_bytes - inspect_bytes
+        assert 0 < remove_bytes <= budget, f"Book details remove exceeded O(1) read budget: {remove_bytes} > {budget}"
+        assert total_bytes <= 2 * budget, f"Book details inspect+remove exceeded O(1) read budget: {total_bytes}"
+
+    # Oversized compressed OPF stream (tiny uncompressed size) must fall back to filename
+    # details without scanning its compressed payload, and remain removable from Details.
+    with tempfile.TemporaryDirectory(prefix="newt-padded-opf-") as td:
+        world = Path(td)
+        preview_driver.world(firmware, world, preview_driver.parse(["--library-fixture", "empty", "--telemetry", "sample"]))
+        book = world / "card/Newt/Books/padded.epub"
+        book.parent.mkdir(parents=True, exist_ok=True)
+        write_padded_deflate_opf_epub(book)
+        padded_size = book.stat().st_size
+        assert padded_size > 500 * 1024
+        boot(firmware, world, [1])
+        preview_driver.write_conf(world, {"card.trace": "/Books/padded.epub", "card.trace.reads": 1, "card.trace.bytes": 1})
+        assert boot(firmware, world, DETAILS)["screen"] == LIBRARY
+        padded_details = (world / "frame.pbm").read_bytes()
+        padded_bytes = traced_epub_read_bytes(world, "/Books/padded.epub")
+        assert 0 < padded_bytes <= budget, f"Padded compressed OPF exceeded O(1) read budget: {padded_bytes} > {budget}"
+        (world / "card-trace.txt").unlink(missing_ok=True)
+        assert boot(firmware, world, REMOVE)["library_count"] == "0"
+        assert not book.exists(), "oversized OPF book did not open removable Details fallback"
+        padded_remove = traced_epub_read_bytes(world, "/Books/padded.epub") - padded_bytes
+        assert 0 < padded_remove <= budget, f"Padded compressed OPF remove exceeded O(1) read budget: {padded_remove} > {budget}"
+        # Compare against a same-name, same-size metadata-free file to prove exact fallback rendering.
+        book.write_bytes(b"X" * padded_size)
+        assert boot(firmware, world, DETAILS)["screen"] == LIBRARY
+        assert (world / "frame.pbm").read_bytes() == padded_details, "oversized OPF did not render filename fallback"
+
+
 def removal_controls():
+    full_file_hash = (
+        "{ use newt_phased_reader::imported_revision::RevisionHasher; "
+        "let mut h = unsafe { crate::reader_hash::MbedHasher::new(None) }; "
+        "if !h.begin() { return None; } "
+        "source.blocks(&mut scratch[..8192], &mut |c| h.update(c))?; "
+        "if !h.finish(&mut digest) { return None; } }"
+    )
     for check, file, old, new, reason in (
         (interrupted_removal, "reader_book_details.rs", "deleting && digest != self.digest", "false", "same-size"),
         (retained_book, "reader_book_details.rs", "if clear_selection",
          "if false && clear_selection", "cold boot"),
+        (large_epub_read_budget, "reader_book_details.rs",
+         "fingerprint(&mut source, scratch, &mut digest)?;", full_file_hash, "read budget"),
     ):
         try:
             check(rust_preview.control([(file, old, new)], optimize=False))
@@ -354,6 +520,7 @@ def main():
     refused_close(firmware_of(binary))
     retained_book(firmware_of(binary))
     interrupted_removal(firmware_of(binary))
+    large_epub_read_budget(firmware_of(binary))
     if negative_controls(__file__):
         removal_controls()
         # The control opens the first book whatever Library selected.
