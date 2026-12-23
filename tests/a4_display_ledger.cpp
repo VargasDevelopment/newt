@@ -139,11 +139,13 @@ struct Fixture {
         assert(result.size() == 3 && "Home or Sleep DRF count");
         for (const auto& clear : {result[0], result[1]}) {
             assert(clear.interval == 0x97 && "pre-clear B/W selectors");
-            // Held static black must not start whiteward or trail the paper around it.
+            // The stock half-GC cancels its black drive only over existing black.
             for (size_t byte = 0; byte < clear.next.size(); ++byte) {
                 for (unsigned bit = 0; bit < 8; ++bit) {
                     const auto& row = clear.drive(byte, bit);
-                    assert(row.net == 12 && row.whiteward == 0 && "pre-clear depends on the previous image");
+                    const bool paper = (clear.old[byte] >> bit) & 1;
+                    assert(row.net == (paper ? 12 : 0) && row.whiteward == (paper ? 0 : 12) &&
+                           "stock pre-clear over paper and ink");
                 }
             }
         }
@@ -171,13 +173,13 @@ void init_contract(const EpdBus& bus, uint8_t vcom) {
     assert(init_count && rail_count == init_count && gate_count == init_count && vcom_count >= init_count);
 }
 
-void fast_bank(const Fixture& f, bool hold, bool dark, unsigned extra = 0) {
+void fast_bank(const Fixture& f, bool dark) {
     const auto& bank = f.bank;
-    const unsigned frames = hold ? 36 + unsigned(dark) : 50 + extra;
+    const unsigned frames = 36 + unsigned(dark);
     assert(bank[0][1] == frames && "Fast VCOM duration");
-    assert(bank[1][1] == 36 && bank[2][1] == 0xa4 && bank[3][1] == 0x64 + extra);
-    assert(bank[4][1] == (hold ? 36 : dark ? 0x48 : 0x64) && "Fast BB pulse");
-    if (hold) assert(bank[4] == bank[1] && "BB must hold like WW");
+    assert(bank[1][1] == 36 && bank[2][1] == 0xa4 && bank[3][1] == 0x64);
+    assert(bank[4][1] == 0x64 && "Fast BB pulse");
+    if (!dark) assert(bank[4] == bank[3] && "both paths to black must match");
     for (unsigned i = 1; i <= 4; ++i) {
         const auto& row = bank[i];
         assert(row[2] == (i == 3 && dark ? 0x81 : 0));
@@ -199,17 +201,11 @@ void fast_ledger() {
             if (i == 4) {
                 assert(paints[0].bank[3].net == 24 && "Fast cleanup cadence");
             } else {
-                fast_bank(f, true, dark);
+                fast_bank(f, dark);
                 assert(paints[0].old == f.wire(prior));
                 assert(f.bus.writes.size() == start + 9 && "unexpected Fast SPI work");
             }
         }
-        // The SDK's explicit reader hint retains its longer first turn.
-        f.panel.setReaderRefresh(true);
-        f.bw(RefreshMode::Fast);
-        fast_bank(f, false, dark, 12);
-        f.bw(RefreshMode::Fast);
-        fast_bank(f, false, dark);
     }
 }
 
@@ -236,7 +232,6 @@ void bw_ledger() {
         assert(full[0].bank[1].net == 0 && full[0].bank[4].net == 0 && "full refresh bipolar rows");
     }
 
-    f.panel.setReaderRefresh(true);
     for (unsigned i = 0; i < 12; ++i) {
         const auto paint = f.bw(RefreshMode::Fast);
         const bool full = i % 5 == 4;
@@ -247,7 +242,7 @@ void bw_ledger() {
     }
     f.panel.setBackgroundHint(true);
     const auto dark = f.bw(RefreshMode::Fast);
-    assert(dark[0].bank[4].net == 8);
+    assert(dark[0].bank[4].net == 36);
 }
 
 void bank_file(const std::array<Bytes,5>& bank, const char* name) {
@@ -332,13 +327,34 @@ void gray_ledger(bool dark, bool afterWake) {
     for (unsigned i = 0; i < 3; ++i) {
         f.frame[i] ^= 0xff;
         const auto change = f.bw(RefreshMode::Fast);
-        assert(change.size() == 1 && change[0].bank[3].net == 36 && change[0].bank[4].net == 0 && "drawer change needs one DU pass");
+        assert(change.size() == 1 && change[0].bank[3].net == 36 && change[0].bank[4].net == 36 && "drawer change needs one DU pass");
     }
     init_contract(f.bus, 0x3a);
 }
 
-// A static footer is black in every Reading page. Fast turns hold it at 0 V,
-// so Home's pre-clear is the only drive that prepares it for the gray planes.
+// Overlapping dither, a solid button over text, then Back. The first byte
+// on the wire contains both old ink and paper at each cover transition.
+void books_to_details() {
+    Fixture f;
+    auto& pixels = f.frame[Stride * (Height - 1)];
+    pixels = 0x55;
+    f.bw(RefreshMode::Full);
+    for (uint8_t target : {0x33, 0x00, 0x33, 0x55}) {
+        const auto prior = pixels;
+        pixels = target;
+        const auto paints = f.bw(RefreshMode::Fast);
+        assert(paints.size() == 1 && "Books should use one differential paint");
+        const auto& paint = paints.front();
+        assert(paint.interval == 0xd7 && paint.old[0] == prior && paint.next[0] == target);
+        assert(paint.bank[0].groups[0] == 36 && "Books Fast duration");
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            const unsigned mask = 1u << bit;
+            const int expected = !(target & mask) ? 36 : (prior & mask) ? 0 : -36;
+            assert(paint.pixel(0, bit) == expected && "Books ink overlap or clearing");
+        }
+    }
+}
+
 void book_to_home() {
     constexpr size_t Footer = Stride * (Height - 1);  // First row on the wire.
     for (unsigned turns = 0; turns <= 5; ++turns) {
@@ -349,7 +365,7 @@ void book_to_home() {
         for (unsigned i = 0; i < turns; ++i) {
             f.frame[i] ^= 0xff;
             const auto turn = f.bw(RefreshMode::Fast);
-            assert(turn.size() == 1 && turn[0].pixel(0, 0) == 0 && "static footer is held or balanced");
+            assert(turn.size() == 1 && turn[0].pixel(0, 0) == (i == 4 ? 0 : 36) && "static footer drive");
             assert(turn[0].bank[0].groups[0] == (i == 4 ? 52 : 36) && "page turn duration");
         }
         const Bytes white(Stride * Height, 0xff);
@@ -375,7 +391,7 @@ void idle_lifecycle() {
     assert(f.bus.writes.size() == writes + 1 && "parked controller was not idle");
     f.frame[0] ^= 0xff;
     const auto fast = f.bw(RefreshMode::Fast);
-    assert(fast[0].bank[3].net == 36 && fast[0].bank[4].net == 0 && f.bus.powered);
+    assert(fast[0].bank[3].net == 36 && fast[0].bank[4].net == 36 && f.bus.powered);
     f.panel.begin(f.bus);  // Reset pin fake asserts rails are already off.
     f.bw(RefreshMode::Full);
     f.panel.deepSleep(f.bus);
@@ -406,6 +422,7 @@ void measurement() {
 }  // namespace
 
 int main() {
+    books_to_details();
     bw_ledger();
     fast_ledger();
     for (bool dark : {false, true}) for (bool afterWake : {false, true}) gray_ledger(dark, afterWake);
