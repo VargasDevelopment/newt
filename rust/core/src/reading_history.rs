@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 mod activity;
+mod book;
+pub use book::*;
 mod books;
 pub use books::*;
 mod title_search;
@@ -20,7 +22,7 @@ mod stream;
 pub use activity::*;
 pub use compare::*;
 use calendar::CalendarCursor;
-pub use calendar::{CalendarDay, HistoryCalendar};
+pub use calendar::{CalendarDay, CalendarScope, HistoryCalendar};
 pub use coverage::*;
 pub use days::*;
 pub use habits::*;
@@ -489,8 +491,12 @@ impl HistoryVisit {
             self.clock_digits = [text[0], text[1], text[3], text[4]];
             self.set_flag(FLAG_CLOCK_OBSERVED, true);
         }
+        (self.clock, self.clock_bar())
+    }
+
+    pub const fn clock_bar(&self) -> [u8; 5] {
         let [h, hh, m, mm] = self.clock_digits;
-        (self.clock, [h, hh, b':', m, mm])
+        [h, hh, b':', m, mm]
     }
 
     /// Observe the clock at most once per visit so midnight or drift never splits one visit.
@@ -504,6 +510,7 @@ impl HistoryVisit {
 
     /// Bind or refresh the visit against a snapshot revision.
     /// A revision change or unavailable snapshot discards dependent cursor state.
+    #[inline(never)]
     pub fn observe_snapshot(
         &mut self, revision: u32, ready: bool, anchor_end: Option<CivilDate>,
         oldest: Option<CivilDate>, count: u8,
@@ -538,8 +545,27 @@ impl HistoryVisit {
         self.calendar = CalendarCursor::new(oldest, last);
     }
 
+    pub fn bind_book(
+        &mut self, oldest: Option<CivilDate>, cal_end: Option<CivilDate>,
+        anchor_end: Option<CivilDate>, later_limit: Option<CivilDate>, count: u8,
+    ) {
+        #[inline(never)]
+        fn month_or_none(d: Option<CivilDate>) -> u16 {
+            d.map_or(crate::reading_stats::MONTH_NONE, CivilDate::month_key)
+        }
+        self.calendar = CalendarCursor::new(month_or_none(oldest), month_or_none(cal_end));
+        self.observe_snapshot(1, true, anchor_end, oldest, count);
+        if let Some(day) = later_limit
+            && (self.anchor.limit == DAY_UNSET || day.day() > self.anchor.limit)
+        {
+            self.anchor.limit = day.day();
+            self.sync_step_bounds(count);
+        }
+    }
+
     pub fn calendar_date(&self) -> Option<CivilDate> { self.calendar.date() }
 
+    #[inline(never)]
     pub fn show_calendar(&mut self, calendar: &HistoryCalendar, count: u8) {
         self.view = if calendar.annual { HistoryView::Year } else { HistoryView::Month };
         self.note_future_activity(calendar.future_activity_seen);
@@ -555,6 +581,7 @@ impl HistoryVisit {
         self.sync_step_bounds(count);
     }
 
+    #[inline(never)]
     fn sync_step_bounds(&mut self, count: u8) {
         let (earlier, later) = match self.view {
             HistoryView::Days => self.anchor.resolve(self.oldest(), count).map_or((false, false), |w| {
@@ -614,9 +641,9 @@ impl HistoryVisit {
                     self.note_year_landed();
                 } else if self.view.dated() && self.calendar.step(self.view.annual(), later) {
                     let end = self.calendar_date().and_then(|d| CivilDate::last_of_month(d.month_key()));
-                    let today = CivilDate::from_clock(self.clock);
-                    self.anchor = DaysWindowAnchor::new(end.map(|d| today.map_or(d, |t| d.min(t))));
-                    self.anchor.limit = today.map_or(DAY_UNSET, CivilDate::day);
+                    let limit = CivilDate::from_clock(self.clock).or_else(|| CivilDate::from_day(self.anchor.limit));
+                    self.anchor = DaysWindowAnchor::new(end.map(|d| limit.map_or(d, |l| d.min(l))));
+                    self.anchor.limit = limit.map_or(DAY_UNSET, CivilDate::day);
                     self.note_year_landed();
                 } else { return false; }
             }

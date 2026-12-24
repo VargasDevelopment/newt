@@ -22,6 +22,9 @@ impl ActionStage {
     pub const READER_RELEASE: Self = Self::SourcePrepare;
     pub const READER_EXIT: Self = Self::SessionSetup;
     pub const DESTINATION: Self = Self::SelectionCommit;
+    pub const BOOK_STATS_ENTRY: Self = Self::SourceSelect;
+    pub const BOOK_STATS_VIEW: Self = Self::ProgressLoad;
+    pub const BOOK_STATS_BACK: Self = Self::SelectionCommit;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

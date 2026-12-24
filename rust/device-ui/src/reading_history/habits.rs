@@ -8,7 +8,7 @@ use super::{
     month_name, nav,
 };
 use crate::{UiCanvas, para, text, width};
-use newt_core::reading_history::{ArchiveStatus, HistoryHabits, RING_TURN};
+use newt_core::reading_history::{ArchiveStatus, BookTimeOfDay, HistoryHabits, RING_TURN};
 use newt_ui_canvas::{AnnularWedge, CROSSHATCH, FULL_TURN, Pattern, SOLID};
 
 const _: () = assert!(RING_TURN == FULL_TURN);
@@ -58,9 +58,15 @@ fn leader(h: &HistoryHabits, seconds: impl Iterator<Item = u32>) -> Option<usize
     if tied { None } else { at }
 }
 
-pub(super) fn draw_heading(c: &mut UiCanvas<'_>, h: &HistoryHabits) {
+pub(super) fn draw_heading_text(c: &mut UiCanvas<'_>, right: &[u8]) {
     let head_y = nav::CONTENT_TOP + 6;
     text(c, PAGE_LEFT, head_y, b"Time of day", 32, true, 220);
+    let w = width(right, 17, false).min(PAGE_WIDTH - 220);
+    text(c, PAGE_LEFT + PAGE_WIDTH - w, head_y + 12, right, 17, false, w);
+    text(c, PAGE_LEFT, head_y + 40, SAVE_TIME_CAPTION, 17, false, PAGE_WIDTH);
+}
+
+pub(super) fn draw_heading(c: &mut UiCanvas<'_>, h: &HistoryHabits) {
     let mut buf = [0u8; 40];
     let mut l = Line::new(&mut buf);
     l.str(month_name(h.month));
@@ -69,9 +75,7 @@ pub(super) fn draw_heading(c: &mut UiCanvas<'_>, h: &HistoryHabits) {
     if h.in_progress {
         l.bytes(" · so far".as_bytes());
     }
-    let w = width(&buf, 17, false).min(PAGE_WIDTH - 220);
-    text(c, PAGE_LEFT + PAGE_WIDTH - w, head_y + 12, &buf, 17, false, w);
-    text(c, PAGE_LEFT, head_y + 40, SAVE_TIME_CAPTION, 17, false, PAGE_WIDTH);
+    draw_heading_text(c, &buf);
 }
 
 #[inline(never)]
@@ -82,10 +86,7 @@ pub(super) fn draw(c: &mut UiCanvas<'_>, h: &HistoryHabits) {
         // Records that exceed the lifetime total leave no number of this month trustworthy.
         ArchiveStatus::Loaded if h.inconsistent_totals => RING_TOP,
         ArchiveStatus::Loaded => {
-            draw_ring(c, h, PAGE_LEFT + OUTER + 2, CY);
-            if !h.future_activity_seen {
-                draw_legend(c, h, CY - 2 * ROW_PITCH + 2);
-            }
+            draw_ring_and_legend(c, h, false);
             if h.covered_days == 0 {
                 WEEKDAYS_Y
             } else {
@@ -113,10 +114,16 @@ pub(super) fn draw(c: &mut UiCanvas<'_>, h: &HistoryHabits) {
 }
 
 #[inline(never)]
-fn draw_ring(c: &mut UiCanvas<'_>, h: &HistoryHabits, cx: i32, cy: i32) {
+fn draw_ring(c: &mut UiCanvas<'_>, h: &HistoryHabits, cx: i32, cy: i32, no_tod: bool) {
     let Some(turns) = h.ring() else {
         // No attributed time, or time that may postdate today: no ring rather than a false claim.
-        let msg: &[u8] = if h.future_activity_seen { b"Needs the correct date" } else { b"No reading recorded" };
+        let msg: &[u8] = if h.future_activity_seen {
+            b"Needs the correct date"
+        } else if no_tod {
+            b"No time-of-day data"
+        } else {
+            b"No reading recorded"
+        };
         let w = width(msg, 17, false);
         text(c, cx - w / 2, cy - 10, msg, 17, false, w);
         return;
@@ -182,7 +189,12 @@ fn label_room(vw: i32) -> i32 {
 /// Monday-Sunday daily seconds on one zero baseline.
 #[inline(never)]
 fn draw_weekdays(c: &mut UiCanvas<'_>, h: &HistoryHabits) {
-    text(c, PAGE_LEFT, WEEKDAYS_Y, b"Minutes by weekday", 17, true, PAGE_WIDTH);
+    draw_weekdays_labeled(c, h, b"Minutes by weekday");
+}
+
+#[inline(never)]
+fn draw_weekdays_labeled(c: &mut UiCanvas<'_>, h: &HistoryHabits, heading: &[u8]) {
+    text(c, PAGE_LEFT, WEEKDAYS_Y, heading, 17, true, PAGE_WIDTH);
     let base = BASE_Y;
     let col = PAGE_WIDTH / 7;
     let most = h.weekday_seconds.iter().copied().max().unwrap_or(0);
@@ -264,6 +276,55 @@ fn format_notes(h: &HistoryHabits, buf: &mut [u8]) {
     }
 }
 
+#[inline(never)]
+fn draw_ring_and_legend(c: &mut UiCanvas<'_>, h: &HistoryHabits, no_tod: bool) {
+    draw_ring(c, h, PAGE_LEFT + OUTER + 2, CY, no_tod);
+    if !h.future_activity_seen {
+        draw_legend(c, h, CY - 2 * ROW_PITCH + 2);
+    }
+}
+
+/// Per-book Time of day: shares Habits' ring, legend and weekday bar painters.
+#[inline(never)]
+pub(super) fn draw_book_time_of_day(c: &mut UiCanvas<'_>, tod: &BookTimeOfDay) {
+    draw_heading_text(c, b"All time");
+    draw_ring_and_legend(c, &tod.habits, true);
+    let mut buf = [0u8; 144];
+    let note_y = if tod.habits.covered_days > 0 {
+        {
+            let mut l = Line::new(&mut buf);
+            l.bytes(b"Minutes by weekday");
+            if tod.has_cross_ink { l.bytes(b" in Newt"); }
+            if tod.truncated_to_year {
+                l.bytes(if tod.budget_truncated { b" (newest 6 blocks)".as_slice() } else { b" (last 12 months)" });
+            }
+        }
+        draw_weekdays_labeled(c, &tod.habits, &buf);
+        buf[0] = 0;
+        NOTES_Y + 4
+    } else {
+        WEEKDAYS_Y
+    };
+    {
+        let mut l = Line::new(&mut buf);
+        if tod.habits.future_activity_seen {
+            l.bytes(b"The clock appears earlier than saved records.");
+        } else {
+            if tod.unknown_seconds != 0 {
+                l.dur(tod.unknown_seconds, false);
+                l.bytes(b" has no recorded time of day.");
+            }
+            if tod.habits.capped_weekdays != 0 {
+                let s = b" + means a day hit the recording limit.";
+                l.bytes(&s[usize::from(tod.unknown_seconds == 0)..]);
+            }
+        }
+    }
+    if buf[0] != 0 {
+        para(c, PAGE_LEFT, note_y, &buf, 17, PAGE_WIDTH, nav::NAV_RULE_Y - 6);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,7 +376,7 @@ mod tests {
         let mut frame = [0u8; FRAME_BYTES];
         {
             let mut c = UiCanvas::portrait(Some(&mut frame));
-            draw_ring(&mut c, &h, cx, CY);
+            draw_ring(&mut c, &h, cx, CY, false);
             draw_legend(&mut c, &h, top);
         }
         let black = |x: i32, y: i32| frame[(y * WIDTH as i32 + x) as usize / 8] & (0x80 >> (x & 7)) != 0;

@@ -6,7 +6,7 @@ use super::{Line, MONTHS, PAGE_LEFT, PAGE_WIDTH, TOUCH, month_name, nav};
 use crate::{SystemPage, UiCanvas, text, width};
 use newt_core::{
     app::Action,
-    reading_history::{CalendarDay, HistoryCalendar, HistoryTap, HistoryVisit},
+    reading_history::{CalendarDay, CalendarScope, HistoryCalendar, HistoryTap, HistoryVisit},
     stats_graph_data::stats_weekday,
 };
 use newt_system_ui::{Card, HitTargetSink};
@@ -15,8 +15,9 @@ use newt_ui_canvas::{AnnularWedge, LIGHT_STIPPLE, MEDIUM_STIPPLE, Pattern, SOLID
 const MID: i32 = PAGE_LEFT + PAGE_WIDTH / 2;
 const TOP: i32 = nav::CONTENT_TOP + 8;
 
-fn centered(c: &mut UiCanvas<'_>, x: i32, y: i32, label: &[u8], size: u32, bold: bool) {
-    let w = width(label, size, bold);
+#[inline(never)]
+pub(super) fn centered(c: &mut UiCanvas<'_>, x: i32, y: i32, label: &[u8], size: u32, bold: bool) {
+    let w = width(label, size, bold).min(PAGE_WIDTH);
     text(c, x - w / 2, y, label, size, bold, w);
 }
 
@@ -28,6 +29,7 @@ fn pattern(day: CalendarDay) -> &'static Pattern {
     }
 }
 
+#[inline(never)]
 fn mark(c: &mut UiCanvas<'_>, x: i32, y: i32, day: CalendarDay) {
     match day {
         CalendarDay::Blank => {}
@@ -161,7 +163,17 @@ fn summary(c: &mut UiCanvas<'_>, data: &HistoryCalendar) {
         return;
     }
     let mut turns_buf = [0; 32];
-    {
+    if let CalendarScope::Book { start } = data.scope {
+        // Per-book records do not store daily page turns.
+        if let Some(start) = start && data.clock_trusted() && data.coverage.is_complete() {
+            let mut tmp = [0u8; 24];
+            crate::stats::format_stats_day(start.day(), &mut tmp);
+            let mut line = Line::new(&mut note_buf);
+            line.bytes(b"Started ");
+            line.bytes(crate::cstr(&tmp));
+            line.bytes(b".");
+        }
+    } else {
         let mut line = Line::new(&mut turns_buf);
         if data.turns == u32::MAX { line.str("At least "); }
         line.u32(data.turns);
@@ -187,6 +199,7 @@ fn summary(c: &mut UiCanvas<'_>, data: &HistoryCalendar) {
     }
 }
 
+#[inline(never)]
 pub(super) fn draw<T: HitTargetSink>(
     page: &mut SystemPage<'_, T>, visit: &HistoryVisit, data: &HistoryCalendar,
 ) {

@@ -4,6 +4,7 @@
 
 mod activity;
 mod axis;
+mod book;
 mod books;
 mod calendar;
 mod compare;
@@ -11,6 +12,7 @@ mod habits;
 mod nav;
 mod retrospective;
 pub use activity::INSIGHTS_CREDIT;
+pub use book::{BookStatsContent, render_book_stats_to};
 pub use nav::{history_buttons, history_contract};
 
 use crate::{
@@ -214,8 +216,10 @@ fn date_parts(day: u16) -> (u16, u8, u8) {
     (d.year, d.month, d.day)
 }
 
+#[inline(never)]
 fn month_name(month: u16) -> &'static str { FULL_MONTHS[usize::from(month % 12)] }
 
+#[inline(never)]
 fn import_error_msg(status: ArchiveStatus) -> Option<&'static [u8]> {
     match status {
         ArchiveStatus::Unsupported => Some(b"Imported history is from a newer Newt."),
@@ -255,6 +259,7 @@ fn foot_line(c: &mut UiCanvas<'_>, y: i32, s: &[u8]) {
     text(c, PAGE_LEFT, y, s, 19, false, PAGE_WIDTH);
 }
 
+#[inline(never)]
 fn render_unavailable(c: &mut UiCanvas<'_>, availability: StatsAvailability, reserve_credit: bool) {
     let (heading, body): (&[u8], &[u8]) = match availability {
         StatsAvailability::Counting => (
@@ -441,6 +446,7 @@ fn format_days_range(last_day: u16, count: u8, so_far: bool, out: &mut [u8]) {
     }
 }
 
+#[inline(never)]
 fn render_days(c: &mut UiCanvas<'_>, d: &HistoryDays) {
     let heading_y = CONTENT_TOP + 8;
     text(c, PAGE_LEFT, heading_y, b"Days read", 32, true, 165);
@@ -521,8 +527,10 @@ fn render_days(c: &mut UiCanvas<'_>, d: &HistoryDays) {
                 (b"From a newer Newt", b"A newer Newt saved the monthly records for these days.")
             } else if d.coverage.has_errors() {
                 (b"Records could not be read", b"Check the SD card, then open Stats again.")
-            } else {
+            } else if d.coverage.absent_months > 0 {
                 (b"No archived records", b"No monthly archive was saved for these days.")
+            } else {
+                (b"No daily records", b"No dated Newt reading is available.")
             }
         } else if d.missing_days > 0 {
             (b"Partial records", b"No reading in recorded days. Some days have no archive.")

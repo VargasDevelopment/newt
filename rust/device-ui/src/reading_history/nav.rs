@@ -23,6 +23,7 @@ const STEP_GAP: i32 = 8;
 const DIVIDER_GAP: i32 = 4;
 
 /// Hardware bottom-bar buttons for the dedicated Reading history screen.
+#[inline(never)]
 pub fn history_buttons(visit: &HistoryVisit, availability: StatsAvailability) -> SystemButtons<'static> {
     if availability != StatsAvailability::Ready {
         return SystemButtons::back_only(b"Back");
@@ -61,6 +62,7 @@ pub fn history_contract(visit: &HistoryVisit, availability: StatsAvailability) -
     ButtonContract::from_buttons(buttons, unlabeled)
 }
 
+#[inline(never)]
 fn view_label(view: HistoryView) -> &'static [u8] {
     match view {
         HistoryView::AllTime => b"All time",
@@ -109,17 +111,20 @@ pub(super) fn draw_upper_tabs<T: HitTargetSink>(page: &mut SystemPage<'_, T>, vi
     }
 }
 
+#[inline(never)]
 fn draw_chevron_left(c: &mut UiCanvas<'_>, tip_x: i32, mid_y: i32) {
     c.line(tip_x + 7, mid_y - 7, tip_x, mid_y, 2, true);
     c.line(tip_x, mid_y, tip_x + 7, mid_y + 7, 2, true);
 }
 
+#[inline(never)]
 pub(super) fn draw_chevron_right(c: &mut UiCanvas<'_>, tip_x: i32, mid_y: i32) {
     c.line(tip_x - 7, mid_y - 7, tip_x, mid_y, 2, true);
     c.line(tip_x, mid_y, tip_x - 7, mid_y + 7, 2, true);
 }
 
 /// Dedicated A4 All time -> Time of day row at y [476, 540) per Section 2.
+#[inline(never)]
 pub(super) fn draw_all_time_periods_row<T: HitTargetSink>(page: &mut SystemPage<'_, T>) {
     if !TOUCH { return; }
     let row = Card { x: PAGE_LEFT, y: 476, width: PAGE_WIDTH, height: 64 };
@@ -130,6 +135,7 @@ pub(super) fn draw_all_time_periods_row<T: HitTargetSink>(page: &mut SystemPage<
     page.record_target(row, Action::Activate, Some(HistoryTap::View(HistoryView::TimeOfDay).index()));
 }
 
+#[inline(never)]
 pub(super) fn draw_lower_nav<T: HitTargetSink>(page: &mut SystemPage<'_, T>, visit: &HistoryVisit) {
     page.canvas().rect(PAGE_LEFT, NAV_RULE_Y, PAGE_WIDTH, 1, true);
     if TOUCH { draw_a4_nav(page, visit); } else { draw_x3_nav(page.canvas(), visit); }

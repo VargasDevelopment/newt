@@ -49,6 +49,7 @@ pub struct HistoryHabits {
 }
 
 impl Default for HistoryHabits {
+    #[inline(never)]
     fn default() -> Self {
         Self {
             month: MONTH_NONE,

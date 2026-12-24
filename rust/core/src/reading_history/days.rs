@@ -51,6 +51,7 @@ pub struct HistoryDays {
 }
 
 impl Default for HistoryDays {
+    #[inline(never)]
     fn default() -> Self {
         Self {
             graph: StatsDaysGraph::default(),

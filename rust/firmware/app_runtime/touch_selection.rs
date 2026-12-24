@@ -12,6 +12,9 @@ pub(super) fn select(ui: &mut Application<'_>, reader: &mut impl Reader, index: 
         }
         Screen::Library => {
             if let crate::rest_app::VisitState::Details(book) = &mut ui.visit {
+                if let Some(stats) = &mut book.stats {
+                    return stats.select_tap(index);
+                }
                 return book.page.select(index);
             }
             let count = ui.catalog.as_ref().map_or(0, |catalog| catalog.size());
@@ -66,6 +69,8 @@ pub(super) enum Page {
     /// view-scoped controls carry their view scope in `HitTarget::scope`.
     /// Counting books turns Back into Cancel, so it has no page identity.
     Stats(newt_core::reading_history::HistoryMode),
+    /// Per-book stats inside Book details shares Back and view chrome across views.
+    BookStats(bool),
     Reader(newt_reader_ui::ReaderPanel),
     PauseSettings,
     /// The open drawer owns every press, whatever lies under it.
@@ -87,6 +92,12 @@ pub(super) fn page(ui: &Application<'_>, reader: &impl Reader) -> Option<Page> {
             about: if ui.app.about == app::AboutView::WhatsNewRow { app::AboutView::Version } else { ui.app.about },
             ..ui.app
         }),
+        Screen::Library => match &ui.visit {
+            crate::rest_app::VisitState::Details(book) => {
+                book.stats.as_ref().map(|stats| Page::BookStats(stats.is_loaded()))?
+            }
+            _ => return None,
+        },
         Screen::Stats => match &ui.visit {
             crate::rest_app::VisitState::History(history) if !history.counting() => Page::Stats(history.mode),
             _ => return None,

@@ -1048,6 +1048,13 @@ static void card_back(const char *operation, int32_t fd, const char *path) {
     ++card_back_used;
     card_back_fd = fd;
     if (preview_conf_is("card.trace.time", "1")) trace_card("inject", path);
+#ifdef NEWT_PREVIEW_A4
+    if (preview_conf_is("card.touch", "1")) {
+        load_script();
+        play_touch_step();
+        return;
+    }
+#endif
     press_buttons();
 }
 /* Each native card call starts here. A NULL path names the descriptor's file.

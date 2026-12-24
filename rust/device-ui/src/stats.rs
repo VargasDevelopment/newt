@@ -155,10 +155,11 @@ pub fn draw_stats_days(c: &mut UiCanvas<'_>, b: StatsBox, g: &StatsDaysGraph, or
     let mut estimated = false;
     let mut longest = 0;
     for i in 0..usize::from(g.count) {
-        let cross = g.kinds[i] == StatsDayKind::Untimed;
-        recorded |= g.kinds[i] != StatsDayKind::Unrecorded;
+        let k = g.kinds[i];
+        let cross = k == StatsDayKind::Untimed;
+        recorded |= !matches!(k, StatsDayKind::Unrecorded | StatsDayKind::Blank);
         read |= g.seconds[i] != 0 || cross;
-        unrecorded |= g.kinds[i] == StatsDayKind::Unrecorded;
+        unrecorded |= k == StatsDayKind::Unrecorded;
         untimed |= cross && g.seconds[i] == 0;
         estimated |= cross && g.seconds[i] != 0;
         longest = longest.max(g.seconds[i]);
@@ -227,10 +228,10 @@ pub fn draw_stats_days(c: &mut UiCanvas<'_>, b: StatsBox, g: &StatsDaysGraph, or
     for i in 0..usize::from(g.count) {
         let x = left + i as i32 * slot;
         let bx = x + (slot - bar) / 2;
-        if g.kinds[i] == StatsDayKind::Unrecorded {
-            dotted(c, x, baseline, slot, 2);
-        } else {
-            c.rect(x, baseline, slot, 2, true);
+        match g.kinds[i] {
+            StatsDayKind::Blank => {}
+            StatsDayKind::Unrecorded => dotted(c, x, baseline, slot, 2),
+            _ => c.rect(x, baseline, slot, 2, true),
         }
         let scaled = (u64::from(g.seconds[i]) * h as u64 / u64::from(maximum * 60)) as i32;
         if g.kinds[i] == StatsDayKind::Untimed {
@@ -431,7 +432,7 @@ pub fn show_days_caption(g: &StatsDaysGraph) -> bool {
 pub fn has_days(g: &StatsDaysGraph) -> bool {
     g.kinds[..usize::from(g.count).min(STATS_GRAPH_MAX_DAYS)]
         .iter()
-        .any(|k| *k != StatsDayKind::Unrecorded)
+        .any(|k| !matches!(*k, StatsDayKind::Unrecorded | StatsDayKind::Blank))
 }
 fn window(g: &StatsDaysGraph) -> (u32, u32, usize) {
     let mut total = 0u32;

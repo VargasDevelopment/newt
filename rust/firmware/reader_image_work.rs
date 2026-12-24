@@ -44,6 +44,7 @@ impl Runtime {
         match work {
             Work::None => false,
             Work::BookDetails => self.details(home, ui, logical, events),
+            Work::BookStats => self.book_stats(home, ui, logical, events),
             Work::DeleteBook => self.delete_book(home, ui, logical, events),
             Work::EnterLibrary => {
                 // Frozen openLibrary: browse, scan, then note the card.

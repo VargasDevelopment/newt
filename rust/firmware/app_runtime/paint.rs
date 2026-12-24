@@ -89,13 +89,8 @@ impl AppRuntime<'_, '_> {
             return None;
         }
         let bar = if self.rest.app.screen == Screen::Stats {
-            let zone = home.clock.zone();
             let format = home.clock.format();
-            let (_, digits) = self.rest.visit.with_history(|visit| {
-                visit.observe_clock_with_bar(|text| {
-                    crate::board_clock::read_system_and_stats_clock(&mut home.bus, zone, format, text)
-                })
-            });
+            let (_, digits) = self.rest.visit.with_history(|visit| home.observe_history_clock(visit));
             let mut bar = SystemBar::new(None, format, info.battery_known, info.battery_percent);
             bar.radio_on = radio_on;
             if let Some(dst) = bar.clock.first_chunk_mut::<5>() {

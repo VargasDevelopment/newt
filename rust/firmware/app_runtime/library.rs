@@ -22,10 +22,12 @@ use crate::reader_action::Trace;
 #[cfg(feature = "a4")]
 const SHELF_FAST_PAINTS: u8 = 4;
 
+#[derive(Default)]
 pub struct LibraryPaint {
     pub includes_cover: bool,
     pub view: u32,
     pub any_making: bool,
+    pub mount_changed: bool,
 }
 
 impl Application<'_> {
@@ -102,6 +104,8 @@ impl Application<'_> {
         composition: super::display::Composition<'_>,
         shelf_state: ShelfCoverState,
         control: &UiControl<'_>,
+        queue: Option<&newt_input_policy::native::UiQueue<'_>>,
+        trace: Trace<'_>,
     ) -> Result<Option<LibraryPaint>, Error> {
         if self.app.screen != Screen::Library { return Ok(None); }
         let started = super::display::refresh_start(&mut home.bus.board);
@@ -109,14 +113,34 @@ impl Application<'_> {
         self.home_cover.release();
         let mut bar = home.clock.read_system_bar(&mut home.bus, &self.info, false);
         bar.modality = self.displayed.modality.current();
-        let painted = if let crate::rest_app::VisitState::Details(book) = &self.visit {
+        let painted = if let crate::rest_app::VisitState::Details(book) = &mut self.visit {
             self.shelf_covers.invalidate();
-            if let Some(touch) = self.displayed.touch.get() {
-                book.page.render(logical, &bar, touch.stage(newt_core::frame::SCREEN));
+            if book.stats.is_some() {
+                use crate::reader_image::book_details::{BookStatsPaint, paint_book_stats};
+                #[cfg(feature = "dev-usb")]
+                let _stage = trace.scope(crate::reader_action::ActionStage::BOOK_STATS_VIEW);
+                #[cfg(not(feature = "dev-usb"))]
+                let _ = trace;
+                let result = paint_book_stats(home, book, &mut bar, logical, &mut self.displayed.touch, queue);
+                match result {
+                    BookStatsPaint::Painted => LibraryPaint::default(),
+                    BookStatsPaint::Cancelled => return Ok(None),
+                    BookStatsPaint::MountChanged => {
+                        self.visit = crate::rest_app::VisitState::Shelf(home.bus.board.sd_mount_generation());
+                        return Ok(Some(LibraryPaint { mount_changed: true, ..LibraryPaint::default() }));
+                    }
+                }
             } else {
-                book.page.render(logical, &bar, &mut ());
+                #[cfg(feature = "dev-usb")]
+                let _back_stage = core::mem::take(&mut book.stats_back_mark)
+                    .then(|| trace.scope(crate::reader_action::ActionStage::BOOK_STATS_BACK));
+                if let Some(touch) = self.displayed.touch.get() {
+                    book.page.render(logical, &bar, touch.stage(newt_core::frame::SCREEN));
+                } else {
+                    book.page.render(logical, &bar, &mut ());
+                }
+                LibraryPaint::default()
             }
-            LibraryPaint { includes_cover: false, view: 0, any_making: false }
         } else if let Some(page) = self.library.add_books_page {
             self.shelf_covers.invalidate();
             if let Some(touch) = self.displayed.touch.get() {
@@ -124,7 +148,7 @@ impl Application<'_> {
             } else {
                 newt_library_current_ui::render_add_books(page, logical, &bar);
             }
-            LibraryPaint { includes_cover: false, view: 0, any_making: false }
+            LibraryPaint { includes_cover: false, view: 0, any_making: false, mount_changed: false }
         } else if self.library.loading || self.library.no_card || self.catalog.is_none() {
             self.shelf_covers.invalidate();
             let full = if let Some(touch) = self.displayed.touch.get().filter(|_| !self.library.loading) {
@@ -137,7 +161,7 @@ impl Application<'_> {
             if !full {
                 return Ok(None);
             }
-            LibraryPaint { includes_cover: true, view: 0, any_making: false }
+            LibraryPaint { includes_cover: true, view: 0, any_making: false, mount_changed: false }
         } else {
             let mount_gen = home.bus.board.sd_mount_generation();
             if self.shelf_covers.check_fresh(mount_gen, shelf_state.cover_generation) {
@@ -188,7 +212,7 @@ impl Application<'_> {
                 } else if !had_cached {
                     shelf_covers.clear_slots();
                 }
-                Some(LibraryPaint { includes_cover, view, any_making })
+                Some(LibraryPaint { includes_cover, view, any_making, mount_changed: false })
             })? else { return Ok(None); };
             #[cfg(feature = "a4")]
             self.ui_refresh.clear_at(SHELF_FAST_PAINTS);
@@ -230,7 +254,7 @@ impl<R: Reader> PaceNative for ScanPace<'_, '_, '_, '_, R> {
         self.ui.press = crate::app_image::PressState::Idle;
         // A wake trace's Books target is the finished shelf, never this card.
         wake_role!(Working(newt_reader_ui::SlowWork::Loading));
-        match self.ui.paint_library(self.home, self.logical, false, super::display::Composition::scoped(self.trace), ShelfCoverState::default(), self.control) {
+        match self.ui.paint_library(self.home, self.logical, false, super::display::Composition::scoped(self.trace), ShelfCoverState::default(), self.control, None, self.trace) {
             Ok(Some(painted)) => self.reader.note_library_paint(painted.view, painted.any_making, self.clock.millis()),
             Ok(None) => {}
             Err(error) => self.error = Some(error),

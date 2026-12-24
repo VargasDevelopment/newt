@@ -1,22 +1,118 @@
 // SPDX-License-Identifier: MIT
 //! One bounded visit, with no live descriptor between the two decisions.
-use super::{Runtime, ReaderBacking, ReaderCheckpoint, BOOK_PATH_BYTES, book_path, millis, YieldCadence,
-    cover_producer::io::{Control, Files, Source}};
+use super::{Runtime, ReaderBacking, ReaderCheckpoint, BOOK_PATH_BYTES, book_path, lookup_name_digest,
+    millis, YieldCadence, cover_producer::io::{Control, Files, Source}};
 use crate::{app_image::{Application, Events, Home}, rest_app::VisitState};
 use core::ffi::CStr;
-use newt_core::{admission::EXTERNAL_MAX_BYTES, frame::Frame, xml_session::SourcePolicy};
-use newt_input_policy::native::UiQueue;
+use newt_core::{
+    admission::EXTERNAL_MAX_BYTES,
+    app::Action,
+    book_days_store::load_day_block,
+    frame::{Frame, INPUT_CAPS},
+    reading_history::{
+        BookArchiveLoad, BookEmptyReason, BookQueryStop, BookStatsLoad, BookStatsSnapshot,
+        BookTimeOfDay, CivilDate, HistoryCalendar, HistoryDays, HistoryDispatch, HistoryTab,
+        HistoryTap, HistoryView, HistoryVisit, load_book_stats_snapshot_into, query_book_days_into,
+        query_book_time_of_day_into, system_history_days,
+    },
+    reading_stats_store::{StatsLoad, StatsStore},
+    xml_session::SourcePolicy,
+};
+use newt_device_ui::{reading_history::{BookStatsContent, render_book_stats_to}, stats::StatsAvailability};
+use newt_input_policy::{native::UiQueue, touch_dispatch::DeviceTouch};
 use newt_library_current::{Name, library_name_file};
 use newt_library_current_ui::Details;
 use newt_native_io::{LibraryFiles, UiIo, cover::Facts};
+use newt_native_storage::{Authority, SourceHintLookup};
 use newt_sdk_heap::Fixed;
+use newt_system_ui::SystemBar;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum BookStatsStatus {
+    Loaded,
+    Empty(BookEmptyReason),
+    Fault(StatsAvailability),
+}
+
+pub struct BookStatsVisit {
+    pub visit: HistoryVisit,
+    pub status: BookStatsStatus,
+    pub snap: BookStatsSnapshot,
+    pub pending_paint: bool,
+    /// Last visit actually painted on the touch panel, so a queued tap on a cancelled
+    /// view change resolves against the controls still visible on screen.
+    #[cfg(feature = "a4")]
+    published_visit: Option<HistoryVisit>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BookStatsIntent {
+    Ignore,
+    Stay,
+    Leave,
+    ExitToShelf,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BookStatsPaint {
+    Painted,
+    Cancelled,
+    MountChanged,
+}
+
+impl BookStatsVisit {
+    #[cfg(feature = "a4")]
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.status == BookStatsStatus::Loaded
+    }
+
+    #[inline(never)]
+    pub fn select_tap(&mut self, index: u8) -> bool {
+        if self.status != BookStatsStatus::Loaded { return false; }
+        let allowed = match HistoryTap::from_index(index) {
+            Some(HistoryTap::Earlier | HistoryTap::Later | HistoryTap::ToggleYear) => true,
+            Some(HistoryTap::View(v)) => v.tab() == HistoryTab::Stats,
+            _ => false,
+        };
+        if !allowed { return false; }
+        #[cfg(feature = "a4")]
+        if self.pending_paint && let Some(shown) = self.published_visit {
+            self.visit = shown;
+        }
+        self.visit.select_tap(index, system_history_days(INPUT_CAPS.touch_first()))
+    }
+
+    #[inline(never)]
+    pub fn dispatch(&mut self, action: Action) -> BookStatsIntent {
+        if action == Action::Sleep { return BookStatsIntent::ExitToShelf; }
+        match self.status {
+            BookStatsStatus::Loaded => {
+                let touch = INPUT_CAPS.touch_first();
+                let days = system_history_days(touch);
+                // No tabs in Book stats: X3 side keys act as Prev/Next (vertical = false).
+                match self.visit.dispatch_with_input(action, touch, false, days) {
+                    HistoryDispatch::Ignored => BookStatsIntent::Ignore,
+                    HistoryDispatch::Repaint => BookStatsIntent::Stay,
+                    HistoryDispatch::LeaveToHome => BookStatsIntent::Leave,
+                    HistoryDispatch::Sleep => BookStatsIntent::ExitToShelf,
+                }
+            }
+            BookStatsStatus::Empty(_) if action == Action::Activate => BookStatsIntent::ExitToShelf,
+            _ if action == Action::Back => BookStatsIntent::Leave,
+            _ => BookStatsIntent::Ignore,
+        }
+    }
+}
 
 pub struct Book {
     pub page: Details,
     name: Name,
     pub mount: u16,
     facts: Facts,
-    digest: [u8; 32],
+    fingerprint: [u8; 32],
+    pub stats: Option<BookStatsVisit>,
+    #[cfg(feature = "dev-usb")]
+    pub stats_back_mark: bool,
 }
 
 enum Request { Inspect, Remove { clear_selection: bool } }
@@ -51,7 +147,7 @@ const FINGERPRINT_WINDOW: u64 = 4096;
 /// streaming multi-megabyte EPUBs; unsampled interior-only same-size/same-mtime
 /// edits are an accepted trade-off for bounded I/O.
 #[inline(never)]
-fn fingerprint(source: &mut Source<'_>, scratch: &mut [u8], digest: &mut [u8; 32]) -> Option<()> {
+fn fingerprint(source: &mut Source<'_>, scratch: &mut [u8], out: &mut [u8; 32]) -> Option<()> {
     use newt_core::zip_window::source::BookSource;
     use newt_phased_reader::imported_revision::RevisionHasher;
     let facts = source.binding();
@@ -100,7 +196,7 @@ fn fingerprint(source: &mut Source<'_>, scratch: &mut [u8], digest: &mut [u8; 32
             left -= got;
         }
     }
-    hash.finish(digest).then_some(())
+    hash.finish(out).then_some(())
 }
 
 impl Book {
@@ -126,10 +222,10 @@ impl Book {
             || CStr::from_bytes_until_nul(&self.name).ok()?.to_bytes_with_nul() != name
             || !facts.same(self.facts)) { return None; }
         if removable {
-            let mut digest = [0; 32];
-            fingerprint(&mut source, scratch, &mut digest)?;
-            if deleting && digest != self.digest { return None; }
-            self.digest = digest;
+            let mut current = [0; 32];
+            fingerprint(&mut source, scratch, &mut current)?;
+            if deleting && current != self.fingerprint { return None; }
+            self.fingerprint = current;
         }
         if !deleting {
             self.facts = facts;
@@ -185,7 +281,8 @@ impl Runtime {
         let book = home.with_storage_io(|home, io| {
             if !self.idle_for_details() || mount != home.bus.board.sd_mount_generation() { return None; }
             let mut book = Fixed::try_new_with(|| Book { page: Details::new(), name: [0; 96],
-                mount, facts: Facts::default(), digest: [0; 32] })?;
+                mount, facts: Facts::default(), fingerprint: [0; 32], stats: None,
+                #[cfg(feature = "dev-usb")] stats_back_mark: false })?;
             book.check(io, ui, events.queue, logical, Request::Inspect)?;
             Some(book)
         });
@@ -229,9 +326,224 @@ impl Runtime {
             self.publish_notice_image(ui);
         }
         drop(book);
-        if ui.scan_library(home, self, logical, events.control, events.action).is_err() { crate::app_power::stop(); }
-        self.note_books_image(home, ui, events.action);
+        self.drop_to_books(home, ui, logical, events);
         if !removed { ui.library.message = Some(b"Delete unconfirmed. Check the SD card."); }
         true
     }
+
+    #[inline(never)]
+    fn drop_to_books(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
+        events: &Events<'_, '_>,
+    ) {
+        ui.visit = VisitState::Shelf(home.bus.board.sd_mount_generation());
+        if ui.scan_library(home, self, logical, events.control, events.action).is_err() {
+            crate::app_power::stop();
+        }
+        self.note_books_image(home, ui, events.action);
+    }
+
+    #[inline(never)]
+    pub(super) fn book_stats(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
+        events: &Events<'_, '_>,
+    ) -> bool {
+        #[cfg(feature = "dev-usb")]
+        let _stage = events.action.scope(crate::reader_action::ActionStage::BOOK_STATS_ENTRY);
+        let VisitState::Details(book) = &mut ui.visit else { return false; };
+        self.idle.restart();
+        let expected_mount = book.mount;
+        if !self.idle_for_details() || expected_mount != home.bus.board.sd_mount_generation() {
+            self.drop_to_books(home, ui, logical, events);
+            return true;
+        }
+        let Book { name, stats: stats_slot, .. } = &mut **book;
+        let stats = stats_slot.insert(BookStatsVisit {
+            visit: HistoryVisit::default(),
+            status: BookStatsStatus::Fault(StatsAvailability::Unavailable),
+            snap: BookStatsSnapshot::default(),
+            pending_paint: false,
+            #[cfg(feature = "a4")]
+            published_visit: None,
+        });
+        let (clock, _) = home.observe_history_clock(&mut stats.visit);
+        struct NoCancel;
+        impl Authority for NoCancel {
+            fn cancelled(&self) -> bool { false }
+        }
+        let mut mount_ok = true;
+        home.with_history_store(&mut |store, io, mount| {
+            if mount != expected_mount { mount_ok = false; return; }
+            let mut buf = [0; BOOK_PATH_BYTES];
+            let Some(path) = book_path(name, &mut buf) else { return; };
+            let mut digest = [0u8; 32];
+            stats.status = match lookup_name_digest(io, name, path, &NoCancel, &mut digest) {
+                SourceHintLookup::NoHint => BookStatsStatus::Empty(BookEmptyReason::NoHint),
+                SourceHintLookup::Mismatch => BookStatsStatus::Empty(BookEmptyReason::Mismatch),
+                SourceHintLookup::Newer => BookStatsStatus::Fault(StatsAvailability::Newer),
+                SourceHintLookup::Matched => match load_book_stats_snapshot_into(
+                    store, &digest, newt_native_storage::reading_state::ReadingStateRouter::absent, &mut stats.snap,
+                ) {
+                    BookStatsLoad::Ready => {
+                        stats.snap.bind_visit(&mut stats.visit, clock, system_history_days(INPUT_CAPS.touch_first()));
+                        BookStatsStatus::Loaded
+                    }
+                    BookStatsLoad::Empty => BookStatsStatus::Empty(BookEmptyReason::NoRecords),
+                    BookStatsLoad::Newer => BookStatsStatus::Fault(StatsAvailability::Newer),
+                    BookStatsLoad::Unavailable => BookStatsStatus::Fault(StatsAvailability::Unavailable),
+                },
+                SourceHintLookup::Error => BookStatsStatus::Fault(StatsAvailability::Unavailable),
+            };
+        });
+        if home.bus.board.sd_mount_generation() != expected_mount || !mount_ok {
+            self.drop_to_books(home, ui, logical, events);
+        }
+        true
+    }
+}
+
+#[inline(never)]
+fn load_book_archive_block(
+    home: &mut Home<'_>,
+    expected_mount: u16,
+    digest: &[u8; 32],
+    block: u16,
+    out: &mut newt_core::book_days::BookDayBlock,
+    queue: Option<&UiQueue<'_>>,
+) -> BookArchiveLoad {
+    if queue.is_some_and(|q| q.pending()) {
+        return BookArchiveLoad::Cancelled;
+    }
+    let mut result = BookArchiveLoad::Unavailable;
+    home.with_history_store(&mut |store, _, mount| {
+        if mount != expected_mount {
+            result = BookArchiveLoad::MountChanged;
+            return;
+        }
+        let mut st = StatsStore::new(store);
+        result = match load_day_block(&mut st, digest, block, out) {
+            StatsLoad::Loaded => BookArchiveLoad::Loaded,
+            StatsLoad::Absent => BookArchiveLoad::Absent,
+            StatsLoad::Unsupported => BookArchiveLoad::Newer,
+            StatsLoad::Corrupt | StatsLoad::Unavailable => BookArchiveLoad::Unavailable,
+        };
+    });
+    result
+}
+
+/// Stage touch targets only once the view query has succeeded and is ready to draw,
+/// so cancelling between archive blocks leaves previously published targets intact.
+#[inline(never)]
+fn render_book_stats_frame(
+    title: &[u8],
+    visit: &HistoryVisit,
+    content: &BookStatsContent<'_>,
+    bar: &SystemBar,
+    logical: &mut Frame,
+    touch: &mut DeviceTouch,
+) {
+    if let Some(touch) = touch.get() {
+        render_book_stats_to(title, visit, content, bar, Some(logical), touch.stage(newt_core::frame::SCREEN));
+    } else {
+        render_book_stats_to(title, visit, content, bar, Some(logical), &mut ());
+    }
+}
+
+/// Paint the active Book stats view into `logical`, reading archive blocks lazily only
+/// when the active view requires them. Checks mount generation before every archive block
+/// and aborts between blocks if input is queued.
+#[inline(never)]
+pub(crate) fn paint_book_stats(
+    home: &mut Home<'_>,
+    book: &mut Book,
+    bar: &mut SystemBar,
+    logical: &mut Frame,
+    touch: &mut DeviceTouch,
+    queue: Option<&UiQueue<'_>>,
+) -> BookStatsPaint {
+    let expected_mount = book.mount;
+    if home.bus.board.sd_mount_generation() != expected_mount {
+        return BookStatsPaint::MountChanged;
+    }
+    let Some(stats) = &mut book.stats else { return BookStatsPaint::Painted; };
+    let BookStatsVisit {
+        visit, status, snap, pending_paint,
+        #[cfg(feature = "a4")]
+        published_visit,
+    } = stats;
+    if queue.is_some_and(|q| q.pending()) {
+        *pending_paint = true;
+        return BookStatsPaint::Cancelled;
+    }
+    *pending_paint = false;
+    if visit.clock_observed() && let Some(dst) = bar.clock.first_chunk_mut::<5>() {
+        *dst = visit.clock_bar();
+    }
+    let title = &book.page.title;
+    let count = system_history_days(INPUT_CAPS.touch_first());
+    let mut simple = match *status {
+        BookStatsStatus::Empty(reason) => Some(BookStatsContent::Empty(reason)),
+        BookStatsStatus::Fault(avail) => Some(BookStatsContent::Fault(avail)),
+        BookStatsStatus::Loaded if visit.view == HistoryView::AllTime => Some(BookStatsContent::AllTime(snap)),
+        BookStatsStatus::Loaded => None,
+    };
+    if simple.is_none() {
+        let mut load = |block, buf: &mut newt_core::book_days::BookDayBlock| {
+            load_book_archive_block(home, expected_mount, &snap.digest, block, buf, queue)
+        };
+        let err = match visit.view {
+            HistoryView::Days => {
+                let mut days = HistoryDays::default();
+                let r = if let Some(window) = visit.anchor.resolve(visit.oldest(), count) {
+                    query_book_days_into(snap, visit.clock, window, &mut load, &mut days)
+                } else { Ok(()) };
+                if r.is_ok() { render_book_stats_frame(title, visit, &BookStatsContent::Days(&days), bar, logical, touch); }
+                r.err()
+            }
+            HistoryView::Month | HistoryView::Year => {
+                if let Some(date) = visit.calendar_date() {
+                    let mut cal = HistoryCalendar::empty_book(
+                        date, visit.view == HistoryView::Year, CivilDate::from_clock(visit.clock),
+                    );
+                    let r = HistoryCalendar::book_into(snap, &mut load, &mut cal);
+                    if r.is_ok() {
+                        visit.show_calendar(&cal, count);
+                        render_book_stats_frame(title, visit, &BookStatsContent::Calendar(&cal), bar, logical, touch);
+                    }
+                    r.err()
+                } else {
+                    simple = Some(BookStatsContent::Undated);
+                    None
+                }
+            }
+            _ => {
+                let mut tod = BookTimeOfDay::default();
+                let r = query_book_time_of_day_into(snap, visit.clock, &mut load, &mut tod);
+                if r.is_ok() { render_book_stats_frame(title, visit, &BookStatsContent::TimeOfDay(&tod), bar, logical, touch); }
+                r.err()
+            }
+        };
+        if let Some(stop) = err {
+            simple = Some(match stop {
+                BookQueryStop::Cancelled => {
+                    *pending_paint = true;
+                    return BookStatsPaint::Cancelled;
+                }
+                BookQueryStop::MountChanged => return BookStatsPaint::MountChanged,
+                BookQueryStop::Newer | BookQueryStop::Unavailable => {
+                    let avail = if stop == BookQueryStop::Newer {
+                        StatsAvailability::Newer
+                    } else {
+                        StatsAvailability::Unavailable
+                    };
+                    *status = BookStatsStatus::Fault(avail);
+                    BookStatsContent::Fault(avail)
+                }
+            });
+        }
+    }
+    if let Some(content) = simple {
+        render_book_stats_frame(title, visit, &content, bar, logical, touch);
+    }
+    #[cfg(feature = "a4")]
+    { *published_visit = Some(*visit); }
+    BookStatsPaint::Painted
 }

@@ -35,29 +35,56 @@ use newt_device_ui::{
 #[path = "statistics_books.rs"]
 mod books;
 
+impl<L: Write, N, P> HomeRuntime<'_, L, N, P> {
+    #[inline(never)]
+    pub(crate) fn observe_history_clock(
+        &mut self, visit: &mut HistoryVisit,
+    ) -> (newt_core::stats_clock::StatsClock, [u8; 5]) {
+        let (zone, format) = (self.clock.zone(), self.clock.format());
+        visit.observe_clock_with_bar(|text| {
+            crate::board_clock::read_system_and_stats_clock(&mut self.bus, zone, format, text)
+        })
+    }
+}
+
 impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
-    fn history_store<R>(&mut self, read: impl for<'s, 'io> FnOnce(
+    #[inline(never)]
+    pub(crate) fn with_history_store(&mut self, read: &mut dyn for<'s, 'io> FnMut(
         &mut ReadingStateRouter<'s, NvsBlobBackend<'s, N>, OsNative<'io>,
             MountedStateMedium<'s, 's, 's, 'io, OsNative<'io>>>, &'io UiIo, u16,
-    ) -> R) -> Option<R> {
+    )) -> bool {
         // A pending durability barrier would turn even a read into an SD write.
-        if self.facts.barrier_owed() { return None; }
+        if self.facts.barrier_owed() { return false; }
         self.with_storage_io(|home, io| {
             let mut medium = MountedStateMedium::new(io, None);
             let mut port = io.port();
             let mut store = ReadingStateRouter::new(NvsBlobBackend::new(&mut home.nvs),
                 &mut home.facts, &mut medium, &mut port);
-            read(&mut store, io, home.bus.board.sd_mount_generation())
-        }).ok()
+            read(&mut store, io, home.bus.board.sd_mount_generation());
+        }).is_ok()
+    }
+
+    fn history_store<R>(&mut self, read: impl for<'s, 'io> FnOnce(
+        &mut ReadingStateRouter<'s, NvsBlobBackend<'s, N>, OsNative<'io>,
+            MountedStateMedium<'s, 's, 's, 'io, OsNative<'io>>>, &'io UiIo, u16,
+    ) -> R) -> Option<R> {
+        let mut read = Some(read);
+        let mut out = None;
+        self.with_history_store(&mut |store, io, mount| {
+            if let Some(f) = read.take() { out = Some(f(store, io, mount)); }
+        }).then_some(())?;
+        out
     }
 
     #[inline(never)]
     pub(crate) fn count_history(&mut self, cache: &mut HomeRefresh, queue: &newt_input_policy::native::UiQueue<'_>) -> bool {
         if !matches!(cache, HomeRefresh::Counting) { return false; }
-        let counted = self.history_store(|store, _, mount| {
-            let ledger = newt_core::reading_stats_service::count_saved_stats(store, None, Some(&mut || queue.pending())).ok()?;
-            HistoryCache::counted(mount, ledger)
-        }).flatten();
+        let mut counted = None;
+        self.with_history_store(&mut |store, _, mount| {
+            if let Ok(ledger) = newt_core::reading_stats_service::count_saved_stats(store, None, Some(&mut || queue.pending())) {
+                counted = HistoryCache::counted(mount, ledger);
+            }
+        });
         if queue.pending() { return false; }
         *cache = counted.map_or(HomeRefresh::CountFailed, HomeRefresh::Stats);
         true
@@ -76,8 +103,10 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             view.availability = StatsAvailability::Counting;
             return;
         }
-        let result = self.history_store(|store, _, mount| read_history(store, clock, visit, count, view, cache, mount))
-            .unwrap_or(StatsResult::Unavailable);
+        let mut result = StatsResult::Unavailable;
+        self.with_history_store(&mut |store, _, mount| {
+            result = read_history(store, clock, visit, count, view, cache, mount);
+        });
         view.availability = match result {
             StatsResult::Done => StatsAvailability::Ready,
             StatsResult::Unseeded => StatsAvailability::Counting,

@@ -30,6 +30,23 @@ pub fn encode(route: &Digest, digest: &Digest, hints: SourceChangeHints, wire: &
     true
 }
 
+/// True when the header carries a self-consistent future `NTSHNNNN` magic matching
+/// its schema version (`> SCHEMA`, `<= 9999`) and total wire length (`== file_bytes`).
+#[inline(never)]
+pub fn is_newer_schema(wire: &[u8], file_bytes: u32) -> bool {
+    let Some(hdr) = wire.first_chunk::<16>() else { return false };
+    if &hdr[..4] != b"NTSH" { return false; }
+    let mut ver = 0u32;
+    for &b in &hdr[4..8] {
+        let d = b.wrapping_sub(b'0');
+        if d >= 10 { return false; }
+        ver = ver * 10 + u32::from(d);
+    }
+    ver > SCHEMA
+        && u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) == ver
+        && u32::from_le_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]) == file_bytes
+}
+
 /// Exact private decoder ordering, not the FilePort recorded/load wrapper.
 /// Negative/unreadable/wrong extents or route-key mismatch reject before any
 /// caller output changes.
@@ -109,5 +126,29 @@ mod tests {
         let mut got_digest = [0u8; 32];
         let mut got_hints = SourceChangeHints::default();
         assert!(!decode_recorded(Some(&legacy), 72, &route, &mut got_digest, &mut got_hints));
+        assert!(!is_newer_schema(&legacy, 72));
+    }
+
+    #[test]
+    fn ntsh_newer_schema_is_detected_for_same_or_larger_size_but_not_truncated() {
+        let mut newer104 = [0u8; WIRE_BYTES];
+        newer104[..8].copy_from_slice(b"NTSH0003");
+        put32(&mut newer104, 8, SCHEMA + 1);
+        put32(&mut newer104, 12, WIRE_BYTES as u32);
+        assert!(is_newer_schema(&newer104, WIRE_BYTES as u32));
+        assert!(!is_newer_schema(&newer104, (WIRE_BYTES - 8) as u32));
+
+        let mut newer128 = [0u8; 16];
+        newer128[..8].copy_from_slice(b"NTSH0003");
+        put32(&mut newer128, 8, SCHEMA + 1);
+        put32(&mut newer128, 12, 128);
+        assert!(is_newer_schema(&newer128, 128));
+        assert!(!is_newer_schema(&newer128, 64));
+
+        // Flipping byte 8 from 2 to 3 in a valid NTSH0002 hint is corruption, never a newer schema.
+        let mut flipped = [0u8; WIRE_BYTES];
+        assert!(encode(&[0x11; 32], &[0x22; 32], SourceChangeHints { bytes: 4096, modified: 1700000000 }, &mut flipped));
+        flipped[8] = 3;
+        assert!(!is_newer_schema(&flipped, WIRE_BYTES as u32));
     }
 }
