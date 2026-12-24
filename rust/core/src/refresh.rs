@@ -23,6 +23,13 @@ impl UiRefresh {
     pub fn owe_full(&mut self) {
         self.fast_paints = FAST_PAINTS_BEFORE_FULL;
     }
+    /// The next paint clears if exactly `count` Fast paints have run. A later
+    /// count waits for the shared budget.
+    pub fn clear_at(&mut self, count: u8) {
+        if self.fast_paints == count {
+            self.owe_full();
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -77,5 +84,16 @@ mod tests {
         assert!(!budget.needs_full());
         for _ in 0..FAST_PAINTS_BEFORE_FULL { budget.painted(false); }
         assert!(budget.needs_full());
+    }
+
+    #[test]
+    fn an_early_clear_is_owed_only_at_its_count() {
+        for (painted, owed) in [(3, false), (4, true), (5, false)] {
+            let mut budget = UiRefresh::default();
+            for _ in 0..painted { budget.painted(false); }
+            assert!(!budget.needs_full());
+            budget.clear_at(4);
+            assert_eq!(budget.needs_full(), owed, "{painted} Fast paints");
+        }
     }
 }

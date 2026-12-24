@@ -15,6 +15,13 @@ use newt_native_io::LibraryFiles;
 use newt_sdk_heap::Fixed;
 use crate::reader_action::Trace;
 
+/// Dithered covers ghost sooner than menus do. The A4 panel driver also turns a
+/// fifth Fast paint into a clear; asking for it here arms touch for a clear.
+/// A visit that arrives past this count waits for the shared limit, because the
+/// driver has already cleared once.
+#[cfg(feature = "a4")]
+const SHELF_FAST_PAINTS: u8 = 4;
+
 pub struct LibraryPaint {
     pub includes_cover: bool,
     pub view: u32,
@@ -183,6 +190,8 @@ impl Application<'_> {
                 }
                 Some(LibraryPaint { includes_cover, view, any_making })
             })? else { return Ok(None); };
+            #[cfg(feature = "a4")]
+            self.ui_refresh.clear_at(SHELF_FAST_PAINTS);
             painted
         };
         #[cfg(feature = "a4")]

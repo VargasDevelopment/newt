@@ -12,7 +12,8 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
 import host_common
 import preview_driver
 import rust_preview
-from a4_touch_journey_test import native_ink, panel_tap
+from a4_frontlight_drawer_test import play
+from a4_touch_journey_test import SETTINGS_Y, native_ink, panel_tap
 from library_preview_test import centered_add_books
 
 LIFT = (65535, 0, 0)
@@ -33,14 +34,18 @@ PREVIOUS_AREA, NEXT_AREA = (36, 646, 216, 702), (336, 646, 516, 702)
 COUNTER = (216, 646, 336, 702)
 
 
-def pages(firmware):
+def two_shelves(firmware, world):
     # Six books and Add books make two shelves of four.
+    rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+    shelf = world / "card/Newt/Books"
+    shelf.mkdir(parents=True, exist_ok=True)
+    for index in range(6):
+        shutil.copyfile(preview_driver.SAMPLE, shelf / f"Book {index + 1}.epub")
+
+
+def pages(firmware):
     with host_common.native_fixture_root() as world:
-        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
-        shelf = world / "card/Newt/Books"
-        shelf.mkdir(parents=True, exist_ok=True)
-        for index in range(6):
-            shutil.copyfile(preview_driver.SAMPLE, shelf / f"Book {index + 1}.epub")
+        two_shelves(firmware, world)
         # Books, Next, then at the end Next and a leftward swipe, Previous, a
         # swipe back to the second shelf, and its first cover.
         gestures = (tap(112, 658), NEXT, NEXT, LEFT, PREVIOUS, LEFT, tap(158, 260), tap(4, 20))
@@ -95,6 +100,38 @@ def details(firmware):
     print("PASS A4 Books tap, hold, open, Cancel and confirmed removal")
 
 
+def refreshes(firmware):
+    """The refresh each paint asks the panel for. The driver's own Fast limit is
+    tested in a4_display_ledger.cpp."""
+    books, back = panel_tap(112, 658), panel_tap(76, 112)
+    hold = (*panel_tap(350, 250)[:2], 640)
+    delete, cancel = panel_tap(270, 680), panel_tap(270, 590)
+    next_button = 5  # Moves the focus.
+    settings, apps = panel_tap(440, 658), panel_tap(87, SETTINGS_Y["Apps"])
+    turns = (*NEXT, *PREVIOUS) * 5
+    full, fast = ["binary-full"], ["binary-fast"]
+    with host_common.native_fixture_root() as world:
+        two_shelves(firmware, world)
+        play(firmware, world, books, *NEXT)  # Finish idle cover work before tracing.
+        # Each journey starts with Home's Full paint.
+        for name, gestures, expected in (
+            ("Books paging", (books, *turns), full + fast * 4 + full + fast * 4 + full + fast),
+            ("Book details", (books, hold, delete, cancel, back, *turns[:3]),
+             full + fast + full + fast * 4 + full + fast),
+            # The driver clears on the fifth Fast paint, so Back must not flash again.
+            ("Long visit to Book details", (books, hold, *(delete, cancel) * 2, next_button, back, *turns[:4]),
+             full + fast + full + fast * 9 + full),
+            ("Back to Books", (books, *turns[:2], hold, back, *turns[:4]), full + fast * 3 + full + fast * 4 + full),
+            ("menus", (settings, apps, *(back, apps) * 5), full + fast * 9 + full + fast * 2),
+        ):
+            play(firmware, world, *gestures, **{"card.trace": "panel", "card.trace.panel": 1})
+            trace = world / "card-trace.txt"
+            modes = [op for line in trace.read_text().splitlines() if (op := line.split()[0]).startswith("binary-")]
+            trace.unlink()
+            assert modes == expected, f"{name} refreshes: {modes}"
+    print("PASS A4 refreshes: Book details opens on a clear, Books clears after four Fast paints, menus after nine")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--negative-controls", action="store_true")
@@ -102,12 +139,20 @@ def main():
     firmware = rust_preview.build(a4=True)
     pages(firmware)
     details(firmware)
+    refreshes(firmware)
     centered_add_books(firmware, a4=True)
     if not args.negative_controls:
         return
     # The press must carry the screen's modality; a cursor's step would not turn the shelf.
     expect_failure("modality", rust_preview.control([("app_image.rs", "modality: self.displayed.modality.current() }",
                                                       "modality: Default::default() }")], a4=True), "did not turn")
+    for name, file, old, new, expected in (
+        ("details clear", "reader_book_details.rs", "ui.ui_refresh.owe_full();", "let _ = ();", "Book details refreshes"),
+        ("Books limit", "app_runtime/library.rs", "SHELF_FAST_PAINTS: u8 = 4;", "SHELF_FAST_PAINTS: u8 = 9;", "Books paging refreshes"),
+        ("second clear on Back", "app_runtime/library.rs", "self.ui_refresh.clear_at(SHELF_FAST_PAINTS);",
+         "for count in SHELF_FAST_PAINTS..9 { self.ui_refresh.clear_at(count); }", "Long visit to Book details refreshes"),
+    ):
+        expect_failure(name, rust_preview.control([(file, old, new)], a4=True), expected, refreshes)
     shelf = "library-current-ui/src/lib.rs"
     with rust_preview.dependency_control_batch(a4=True) as build:
         hold = build([], dependencies=[("salamander/input/touch.rs",
@@ -127,9 +172,9 @@ def main():
             expect_failure(name, build([], dependencies=[(shelf, old, new)]), expected)
 
 
-def expect_failure(name, firmware, expected):
+def expect_failure(name, firmware, expected, journey=pages):
     try:
-        pages(firmware)
+        journey(firmware)
     except AssertionError as error:
         assert expected in str(error), (name, error)
     else:
