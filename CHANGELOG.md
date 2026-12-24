@@ -15,6 +15,16 @@ Source-import closure for PR #16: immutable checkpoint
 authorship and subjects through an explicit bounded frozen-source import exception. New integration commits remain strictly conventional;
 no firmware version, tag or installed image is changed by that closure.
 
+## v0.17.0
+
+### Feat
+- **books**: show book details and remove EPUBs while keeping reading history (NEWT-417) (#527)
+- **a4**: speed up Fast page turns and clean Book-to-Home pre-clear (#526)
+### Fix
+- **a4**: drive staying black on Fast and clear Book details on entry (#529)
+### Perf
+- **books**: bound Book details inspect and EPUB removal reads to O(1) (NEWT-417) (#528)
+
 ## v0.16.0
 
 ### Feat
