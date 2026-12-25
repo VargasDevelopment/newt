@@ -7,7 +7,6 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
-import time
 
 
 def load(path, name):
@@ -39,7 +38,7 @@ def check(gate, snapshot, positive_only):
     commands = corpus.corpus()
     independent = corpus.independent()
     output = Path(tempfile.mkdtemp(prefix='app-family-', dir=gate.SCRATCH))
-    runner = support.Run(output, tools, time.monotonic() + 200)
+    runner = support.Run(output, tools, support.family_deadline(positive_only, positive_seconds=200))
     runner.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
     with ExitStack() as seals:
         seals.callback(support.verify_source_inventory, root, before)

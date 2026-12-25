@@ -173,6 +173,12 @@ def receipt_path(value):
     return '.' if value == root else value.replace(root + '/', '')
 
 
+def family_deadline(positive_only: bool, *, positive_seconds: int) -> float:
+    # Parallel CI can delay fresh Cargo builds. Bound the whole mutation run
+    # once, including the baseline, without extending positive-only checks.
+    return time.monotonic() + (positive_seconds if positive_only else 480)
+
+
 class Run:
     def __init__(self, output, tools, deadline):
         _cargo.reject_optimized_python()

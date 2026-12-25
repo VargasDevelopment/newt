@@ -7,7 +7,8 @@ No standalone workspace is generated.
 
 The check uses the approved offline tools and shared runner (signal cleanup,
 command logs, byte-preserving stdout), two build jobs, two Rust test threads,
-`-Dwarnings`, and one 300-second runner deadline. All run artifacts, temporary
+`-Dwarnings`, and one deadline for the whole run (300 seconds for positives
+only, 480 seconds with mutations). All run artifacts, temporary
 files, Cargo homes and caches live beneath a unique directory in `gate.BUILD`.
 It compiles frozen original Gpos.cpp/Gsub.cpp with fatal ASAN/UBSAN, freshly
 compiles actual newt-core and font-layout-host, and runs the focused

@@ -7,7 +7,6 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
-import time
 
 
 def load(path, name):
@@ -34,7 +33,7 @@ def check(gate, snapshot, positive_only):
                             and support.digest(tools[name]) == entry['sha256'], 'ZIP recorded tool identity changed')
         output = Path(tempfile.mkdtemp(prefix='zip-window-', dir=gate.SCRATCH))
         support.require(not output.resolve().is_relative_to(root.resolve()), 'build output inside sealed source')
-        runner = support.Run(output, tools, time.monotonic() + 240)
+        runner = support.Run(output, tools, support.family_deadline(positive_only, positive_seconds=240))
         sys.path.insert(0, str(packet / 'tests'))
         protocol = load(packet / 'tests/protocol.py', 'zip_protocol')
         expectations = load(packet / 'tests/expectations.py', 'zip_expectations')

@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
-from run_support import owned_process, process_running, Run, source_inventory, verify_source_inventory
+from run_support import family_deadline, owned_process, process_running, Run, source_inventory, verify_source_inventory
 from cargo_context_test import ContextTests
 from compare import parse_result
 from expected_stream import StreamDigest
@@ -20,6 +20,13 @@ HERE = Path(__file__).resolve().parent
 
 
 class HarnessTests(unittest.TestCase):
+    def test_mutation_deadline_preserves_positive_only_limits(self):
+        with patch('time.monotonic', return_value=100):
+            for seconds in (200, 240, 300, 360):
+                with self.subTest(positive_seconds=seconds):
+                    self.assertEqual(family_deadline(True, positive_seconds=seconds), 100 + seconds)
+                    self.assertEqual(family_deadline(False, positive_seconds=seconds), 100 + 480)
+
     def test_stream_digest_verifies_calls_and_detects_single_byte_flip(self):
         header = b'TINFL1 32 16\n'
         request = b'CALL 4 0 3 6162\n'
