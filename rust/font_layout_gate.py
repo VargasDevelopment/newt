@@ -7,7 +7,6 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
-import time
 
 
 def load(path, name):
@@ -30,7 +29,7 @@ def check(gate, snapshot, positive_only):
         tools = support.verify_tools()
         output = Path(tempfile.mkdtemp(prefix='font-layout-', dir=gate.SCRATCH))
         support.require(not output.resolve().is_relative_to(root.resolve()), 'build output inside sealed source')
-        deadline = time.monotonic() + 300
+        deadline = support.family_deadline(positive_only, positive_seconds=300)
         runner = support.Run(output, tools, deadline)
         runner.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
         provenance = json.loads((packet / 'provenance.json').read_text())

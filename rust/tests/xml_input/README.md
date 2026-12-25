@@ -37,8 +37,9 @@ Unreferenced XML parser handlers are discarded. There is no native parser stub.
 The existing inflate sanitizer controls prove fatal ASan and UBSan behavior.
 
 The existing inflate `Run` provides isolated environment/cache locations,
-process-group cleanup on timeout/signals, raw-LF-preserving logs and a bounded
-300-second allowance. Cargo jobs and Rust test threads are explicitly capped at
+process-group cleanup on timeout/signals, raw-LF-preserving logs and one deadline
+for the whole run (300 seconds for positives only, 480 seconds with mutations).
+Cargo jobs and Rust test threads are explicitly capped at
 two. Rejection and sanitizer subprocesses inherit that process group. Every
 output, copied mutant workspace and cargo target stays inside `.build/rust`.
 

@@ -7,7 +7,6 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
-import time
 
 
 def load(path, name):
@@ -31,7 +30,7 @@ def run(gate, snapshot, positive_only=False):
         support.require(build_root.is_relative_to((Path(gate.ROOT) / '.build/rust').resolve()), 'XML output must stay inside .build/rust')
         output = Path(tempfile.mkdtemp(prefix='xml-input-', dir=build_root))
         support.require(not output.resolve().is_relative_to(root.resolve()), 'build output inside sealed source')
-        runner = support.Run(output, tools, time.monotonic() + 300)
+        runner = support.Run(output, tools, support.family_deadline(positive_only, positive_seconds=300))
         runner.env.update(RUSTFLAGS='-Dwarnings -Ccodegen-units=1', CARGO_BUILD_JOBS='2', RUST_TEST_THREADS='2')
         provenance = json.loads((packet / 'PROVENANCE.json').read_text())
         support.require(provenance['commit'] == 'cd6f5b831c8fad899723b6d406586f00c575f021', 'XML source pin changed')

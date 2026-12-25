@@ -8,7 +8,6 @@ import shlex
 import shutil
 import sys
 import tempfile
-import time
 
 
 def load(path, name):
@@ -31,7 +30,7 @@ def check(gate, snapshot, positive_only):
         tools = support.verify_tools()
         output = Path(tempfile.mkdtemp(prefix='package-parsers-', dir=gate.SCRATCH)).resolve()
         support.require(not output.resolve().is_relative_to(root.resolve()), 'build output inside sealed source')
-        runner = support.Run(output, tools, time.monotonic() + 360)
+        runner = support.Run(output, tools, support.family_deadline(positive_only, positive_seconds=360))
         runner.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
         provenance = json.loads((packet / 'PROVENANCE.json').read_text())
         support.require(provenance['sdk_commit'] == 'cd6f5b831c8fad899723b6d406586f00c575f021'
