@@ -74,7 +74,7 @@ def pages(firmware):
 
 def details(firmware):
     for duration, actions, expected in (
-        (640, [], "add"), (160, [], "open"), (640, [], "details"), (640, [590], "open"),
+        (640, [], "add"), (160, [], "open"), (640, [], "details"), (640, [530], "open"),
         (640, [680, 590], "cancel"), (640, [680, 680], "remove"),
     ):
         with host_common.native_fixture_root() as world:

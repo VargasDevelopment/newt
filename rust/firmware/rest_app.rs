@@ -86,6 +86,7 @@ pub enum Work {
     None,
     EnterLibrary,
     BookDetails,
+    BookStats,
     DeleteBook,
     OpenSelection(usize),
     OpenSample,
@@ -185,14 +186,32 @@ impl RestApp<'_, '_> {
     /// `count` is the current catalog size, never a second catalog snapshot.
     pub fn dispatch_library(&mut self, action: Action, count: usize, modality: RuntimeModality) -> Dispatch {
             if let VisitState::Details(book) = self.visit {
-                use library::DetailIntent;
-                match book.page.dispatch(action) {
-                    DetailIntent::Ignore => return Dispatch { changed: false, work: Work::None },
-                    DetailIntent::Stay => return Dispatch { changed: true, work: Work::None },
-                    DetailIntent::Remove => return Dispatch { changed: true, work: Work::DeleteBook },
-                    DetailIntent::Leave | DetailIntent::Open => {
-                        *self.visit = VisitState::Shelf(book.mount);
-                        if action == Action::Back { return Dispatch { changed: true, work: Work::None }; }
+                if let Some(stats) = &mut book.stats {
+                    use crate::reader_image::book_details::BookStatsIntent;
+                    match stats.dispatch(action) {
+                        BookStatsIntent::Ignore => return Dispatch { changed: false, work: Work::None },
+                        BookStatsIntent::Stay => return Dispatch { changed: true, work: Work::None },
+                        BookStatsIntent::Leave => {
+                            book.stats = None;
+                            #[cfg(feature = "dev-usb")]
+                            { book.stats_back_mark = true; }
+                            return Dispatch { changed: true, work: Work::None };
+                        }
+                        BookStatsIntent::ExitToShelf => {
+                            *self.visit = VisitState::Shelf(book.mount);
+                        }
+                    }
+                } else {
+                    use library::DetailIntent;
+                    match book.page.dispatch(action) {
+                        DetailIntent::Ignore => return Dispatch { changed: false, work: Work::None },
+                        DetailIntent::Stay => return Dispatch { changed: true, work: Work::None },
+                        DetailIntent::Stats => return Dispatch { changed: true, work: Work::BookStats },
+                        DetailIntent::Remove => return Dispatch { changed: true, work: Work::DeleteBook },
+                        DetailIntent::Leave | DetailIntent::Open => {
+                            *self.visit = VisitState::Shelf(book.mount);
+                            if action == Action::Back { return Dispatch { changed: true, work: Work::None }; }
+                        }
                     }
                 }
             }

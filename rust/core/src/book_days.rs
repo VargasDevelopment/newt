@@ -328,6 +328,7 @@ pub fn book_days_graph(
     }
     graph
 }
+#[inline(never)]
 pub fn book_window_end(today: u16, last_read: u16, since_day: u16, count: u32, back: u32) -> u16 {
     let mut newest = if dated(today) { today } else { DAY_UNSET };
     if dated(last_read)

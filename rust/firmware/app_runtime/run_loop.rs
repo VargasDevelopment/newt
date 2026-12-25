@@ -449,6 +449,12 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
         let touching_drawer = ui.displayed.frontlight.as_ref().is_some_and(Drawer::touching);
         #[cfg(not(feature = "a4"))]
         let touching_drawer = false;
+        if !changed && ui.app.screen == Screen::Library
+            && let crate::rest_app::VisitState::Details(book) = &ui.visit
+            && book.stats.as_ref().is_some_and(|s| s.pending_paint)
+        {
+            changed = true;
+        }
         wake_mark!(ActionSettled, u16::from(changed || moved));
         if changed || moved {
             ui.read_info(home, events.action)?;
@@ -552,8 +558,17 @@ pub fn paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Re
             ui.paint_home(home, view, logical, force, status_only, events.control, events.action)
         }
         Screen::Library => {
-            let shelf_state = reader.library_cover_state();
-            if let Some(painted) = ui.paint_library(home, logical, force, super::display::Composition::new(events.action), shelf_state, events.control)? {
+            for _ in 0..2 {
+                let shelf_state = reader.library_cover_state();
+                let Some(painted) = ui.paint_library(home, logical, force, super::display::Composition::new(events.action), shelf_state, events.control, Some(events.queue), events.action)? else {
+                    break;
+                };
+                if painted.mount_changed {
+                    if ui.scan_library(home, reader, logical, events.control, events.action).is_err() {
+                        crate::app_power::stop();
+                    }
+                    continue;
+                }
                 if painted.includes_cover {
                     reader.note_library_paint(painted.view, painted.any_making, home.bus.board.millis());
                 } else {
@@ -561,6 +576,7 @@ pub fn paint(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Re
                 }
                 #[cfg(feature = "dev-usb")]
                 reader.completed_paint(ui.app.screen, ui.displayed.generation);
+                break;
             }
             Ok(None)
         }

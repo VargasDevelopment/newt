@@ -3,12 +3,23 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    days_in_month,AccountingCheck, ArchiveStatus, CivilDate, CoverageCounts, query::{
-    detect_ledger_rollback, first_positive_day_in_month, last_positive_day_in_month, load_verified_month,
-}};
-use crate::{
-    reading_stats::{CrossInkHistory, MONTH_NONE, STREAK_SECONDS, StatsLedger, StatsMonth},
+    days_in_month, AccountingCheck, ArchiveStatus, BookBlockLoader, BookDayReader, BookQueryStop,
+    BookStatsSnapshot, CivilDate, CoverageCounts,
+    query::{
+        detect_ledger_rollback, first_positive_day_in_month, last_positive_day_in_month,
+        load_verified_month,
+    },
 };
+use crate::reading_stats::{CrossInkHistory, DAY_UNSET, MONTH_NONE, STREAK_SECONDS, StatsLedger, StatsMonth};
+
+/// Whether a calendar describes the whole library or one book.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CalendarScope {
+    #[default]
+    Library,
+    /// Per-book calendars omit daily page turns and show `start` when the daily record saw it.
+    Book { start: Option<CivilDate> },
+}
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,6 +55,7 @@ impl CalendarDay {
 pub struct CalendarRow([u32; 3]);
 
 impl CalendarRow {
+    #[inline(never)]
     fn set(&mut self, slot: usize, value: CalendarDay) {
         for (bit, plane) in self.0.iter_mut().enumerate() {
             *plane |= ((value as u32 >> bit) & 1) << slot;
@@ -78,9 +90,11 @@ pub struct HistoryCalendar {
     pub accounting: AccountingCheck,
     bucket_seconds: u32,
     today: Option<CivilDate>,
+    pub scope: CalendarScope,
 }
 
 impl HistoryCalendar {
+    #[inline(never)]
     pub(super) fn new(date: CivilDate, annual: bool, today: Option<CivilDate>) -> Self {
         Self {
             date, annual, today,
@@ -89,7 +103,65 @@ impl HistoryCalendar {
             seconds: 0, days_read: 0, turns: 0, capped: false, partial: false,
             future_activity_seen: false, inconsistent_totals: false, ledger_fault_seen: false,
             accounting: AccountingCheck::Unknown, bucket_seconds: 0,
+            scope: CalendarScope::Library,
         }
+    }
+
+    pub fn empty_book(date: CivilDate, annual: bool, today: Option<CivilDate>) -> Self {
+        Self::new(date, annual, today)
+    }
+
+    /// One book's Month or Year calendar written in place from its own 62-day blocks.
+    /// Caller initializes `out` with `Self::empty_book(date, annual, today)`.
+    /// Days before a known start this record itself saw stay blank; days before `since_day`
+    /// without a known start show `PreStart` (`×` No data).
+    #[inline(never)]
+    pub fn book_into(
+        snap: &BookStatsSnapshot,
+        load: &mut BookBlockLoader<'_>,
+        out: &mut Self,
+    ) -> Result<(), BookQueryStop> {
+        let days = &snap.days;
+        let start = snap.known_start();
+        out.scope = CalendarScope::Book { start };
+        let key = out.date.month_key();
+        let (from, count) = if out.annual { (key - key % 12, 12) } else { (key, 1) };
+        let mut reader = BookDayReader::new(days, load, 0);
+        let today_day = out.today.map_or(0, CivilDate::day);
+        let last_day = snap.newest_day().map_or(0, CivilDate::day);
+        if today_day != 0 && last_day > today_day {
+            out.future_activity_seen = true;
+        }
+        let limit_day = if today_day != 0 { today_day } else if last_day != 0 { last_day } else { crate::reading_stats::LAST_DAY };
+        for month in from..from + count {
+            let Some(first) = CivilDate::first_of_month(month) else { continue };
+            if today_day != 0 && first.day() > today_day { continue; }
+            let len = days_in_month(month);
+            let eff_end = (first.day() + len as u16 - 1).min(limit_day);
+            if days.since_day != DAY_UNSET && eff_end >= first.day() && days.since_day <= eff_end {
+                out.coverage.loaded_months += 1;
+            }
+            let row = &mut out.rows[usize::from(month % 12)];
+            for i in 0..len {
+                let at = first.day() + i as u16;
+                if at > limit_day { continue; }
+                let cell = if days.since_day == DAY_UNSET || at < days.since_day {
+                    if start.is_some() { continue; }
+                    out.partial = true;
+                    CalendarDay::PreStart
+                } else {
+                    let seconds = reader.seconds(at)?.unwrap_or(0);
+                    let cell = CalendarDay::measured(seconds);
+                    // At most 366 days * 65,535 s < 24M s << u32::MAX.
+                    out.seconds += u32::from(seconds);
+                    out.days_read += u16::from(cell.qualifies());
+                    out.capped |= seconds == u16::MAX;
+                    cell
+                };
+                row.set(i, cell);
+            }
+        }
+        Ok(())
     }
 
     pub fn month_length(&self) -> usize { days_in_month(self.date.month_key()) }
@@ -216,6 +288,7 @@ pub(super) struct CalendarCursor {
 }
 
 impl CalendarCursor {
+    #[inline(never)]
     pub fn new(first: u16, last: u16) -> Self {
         let first = if first == MONTH_NONE { last } else { first.min(last) };
         Self { first, last, requested: last }

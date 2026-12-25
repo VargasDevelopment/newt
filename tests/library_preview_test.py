@@ -115,7 +115,7 @@ def selection_problem(binary):
 
 HOLD_OPEN = 254  # Hold Confirm for 600 ms through the physical input producer.
 DETAILS = [1, HOLD_OPEN]
-PROMPT = DETAILS + [3, 1]
+PROMPT = DETAILS + [3, 3, 1]
 REMOVE = PROMPT + [3, 1]
 
 
@@ -248,9 +248,9 @@ def interrupted_removal(firmware):
         with tempfile.TemporaryDirectory() as td:
             world = Path(td)
             book = shelf(firmware, world)
-            fault = ({"card.remove.read": "Books/sample.epub", "card.remove.after_press": 6} if removed else
+            fault = ({"card.remove.read": "Books/sample.epub", "card.remove.after_press": len(REMOVE)} if removed else
                      {"card.edit": "/newt-sd/Newt/Books/sample.epub", "card.edit.on": "Books/sample.epub",
-                      "card.edit.after_press": 6})
+                      "card.edit.after_press": len(REMOVE)})
             preview_driver.write_conf(world, fault)
             boot(firmware, world, REMOVE)
             if removed:
@@ -373,7 +373,7 @@ def large_epub_read_budget(firmware):
                 preview_driver.write_conf(edit_world, {
                     "card.edit": "/newt-sd/Newt/Books/large.epub",
                     "card.edit.on": "Books/large.epub",
-                    "card.edit.after_press": 6,
+                    "card.edit.after_press": len(REMOVE),
                     "card.edit.offset": offset,
                 })
                 boot(firmware, edit_world, REMOVE)
@@ -423,14 +423,14 @@ def removal_controls():
         "let mut h = unsafe { crate::reader_hash::MbedHasher::new(None) }; "
         "if !h.begin() { return None; } "
         "source.blocks(&mut scratch[..8192], &mut |c| h.update(c))?; "
-        "if !h.finish(&mut digest) { return None; } }"
+        "if !h.finish(&mut current) { return None; } }"
     )
     for check, file, old, new, reason in (
-        (interrupted_removal, "reader_book_details.rs", "deleting && digest != self.digest", "false", "same-size"),
+        (interrupted_removal, "reader_book_details.rs", "deleting && current != self.fingerprint", "false", "same-size"),
         (retained_book, "reader_book_details.rs", "if clear_selection",
          "if false && clear_selection", "cold boot"),
         (large_epub_read_budget, "reader_book_details.rs",
-         "fingerprint(&mut source, scratch, &mut digest)?;", full_file_hash, "read budget"),
+         "fingerprint(&mut source, scratch, &mut current)?;", full_file_hash, "read budget"),
     ):
         try:
             check(rust_preview.control([(file, old, new)], optimize=False))

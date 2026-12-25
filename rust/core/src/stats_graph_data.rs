@@ -18,6 +18,8 @@ pub enum StatsDayKind {
     Unrecorded,
     Timed,
     Untimed,
+    /// Known pre-start or out-of-domain blank slot (omits baseline and "Not recorded" legend).
+    Blank,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StatsDaysGraph {
@@ -58,6 +60,7 @@ pub enum GraphMonthRead {
     Absent,
     Unreadable,
 }
+#[inline(never)]
 pub fn stats_unknown_seconds(periods: &[u32; 4], total_seconds: u64) -> u32 {
     let split: u64 = periods.iter().map(|&v| u64::from(v)).sum();
     let rest = total_seconds.saturating_sub(split);

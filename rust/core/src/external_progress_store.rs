@@ -30,6 +30,7 @@ pub struct ExternalProgressStore<'a, B: Backend> {
     namespace: [u8; 15],
     book: u64,
     status: Status,
+    newer_schema: bool,
     attempted_sequence: Option<u32>,
 }
 impl<'a, B: Backend> ExternalProgressStore<'a, B> {
@@ -40,6 +41,7 @@ impl<'a, B: Backend> ExternalProgressStore<'a, B> {
             namespace: [0; 15],
             book: 0,
             status: Status::Ready,
+            newer_schema: false,
             attempted_sequence: None,
         };
         let Some(digest) = digest else {
@@ -71,6 +73,11 @@ impl<'a, B: Backend> ExternalProgressStore<'a, B> {
     }
     pub fn status(&self) -> Status {
         self.status
+    }
+    /// True when the last load observed a CRC-valid newer `NWTR` slot or intact larger slot,
+    /// even if a second older v1 slot remained usable as a fallback.
+    pub fn saw_newer_schema(&self) -> bool {
+        self.newer_schema
     }
     pub fn attempted_sequence(&self) -> Option<u32> {
         self.attempted_sequence
@@ -223,6 +230,15 @@ impl<'a, B: Backend> ExternalProgressStore<'a, B> {
 
 // No slots, record copies, self references, raw pointers, or heap. Opening borrows
 // ProgressStore's 104 bytes once; commit verification borrows the intended bytes.
+#[inline(never)]
+fn is_newer_progress_slot(n: usize, slot: &[u8; BYTES]) -> bool {
+    if n > BYTES { return true; }
+    if n != BYTES || crate::wire::get32(slot, 0) != u32::from_le_bytes(*b"NWTR") { return false; }
+    let ver = crate::wire::get32(slot, 4);
+    (ver > 1 || (ver == 1 && crate::wire::get32(slot, 44) != 0))
+        && crate::wire::crc32(&slot[..48]) == crate::wire::get32(slot, 48)
+}
+
 struct Checked<'o, 'a, 'g, 'q, B: Backend> {
     owner: &'o mut ExternalProgressStore<'a, B>,
     admission: Option<&'g mut Admission<'q>>,
@@ -286,6 +302,7 @@ impl<B: Backend> Backend for Checked<'_, '_, '_, '_, B> {
             }
             BlobRead::Missing => {}
         }
+        self.owner.newer_schema = false;
         let mut reads = [BlobRead::Missing; 2];
         let mut any_present = false;
         let mut any_valid = false;
@@ -302,6 +319,8 @@ impl<B: Backend> Backend for Checked<'_, '_, '_, '_, B> {
                             return self.fail(Status::IdentityMismatch);
                         }
                         any_valid = true;
+                    } else if is_newer_progress_slot(n, &slots[i]) {
+                        self.owner.newer_schema = true;
                     }
                 }
                 BlobRead::Missing => {}

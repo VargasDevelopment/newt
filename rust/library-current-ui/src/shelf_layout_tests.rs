@@ -326,3 +326,66 @@ fn details_strip_html_and_controls_without_reading_past_the_capture() {
     assert_eq!(newt_core::xml_input::c_bytes(&page.title), b"fallback.epub");
     assert_eq!(newt_core::xml_input::c_bytes(&page.filename), "fallback.epub · 2 KB".as_bytes());
 }
+
+#[test]
+fn details_rows_put_book_stats_between_open_and_delete_and_keep_confirm_unchanged() {
+    use crate::{Action, DetailIntent};
+    let mut page = crate::Details::new();
+    page.removable = true;
+    // Focus starts on Open book (0); one Next reaches Book stats (1); two reaches Delete (2).
+    assert!(matches!(page.dispatch(Action::Previous), DetailIntent::Ignore));
+    assert!(matches!(page.dispatch(Action::Next), DetailIntent::Stay));
+    assert!(matches!(page.dispatch(Action::Activate), DetailIntent::Stats));
+    // Returning from Book stats keeps focus on Book stats (1), so one more Next reaches Delete (2).
+    assert!(matches!(page.dispatch(Action::Next), DetailIntent::Stay));
+    assert!(matches!(page.dispatch(Action::Next), DetailIntent::Ignore));
+    assert!(matches!(page.dispatch(Action::Activate), DetailIntent::Stay));
+    assert!(page.confirming());
+    assert!(!page.deletion_selected());
+    // Confirm page has 2 rows: Cancel (0, default) and Delete book (1).
+    assert!(matches!(page.dispatch(Action::Next), DetailIntent::Stay));
+    assert!(page.deletion_selected());
+    assert!(matches!(page.dispatch(Action::Next), DetailIntent::Ignore));
+    assert!(matches!(page.dispatch(Action::Activate), DetailIntent::Remove));
+    // Back from Confirm returns to Details with Open book focused (0).
+    assert!(matches!(page.dispatch(Action::Back), DetailIntent::Stay));
+    assert!(!page.confirming());
+    assert!(matches!(page.dispatch(Action::Activate), DetailIntent::Open));
+
+    // Books outside /Newt/Books show only 2 rows: Open book and Book stats.
+    let mut outside = crate::Details::new();
+    outside.removable = false;
+    assert!(outside.select(1));
+    assert!(!outside.select(2));
+    assert!(matches!(outside.dispatch(Action::Next), DetailIntent::Ignore));
+    assert!(matches!(outside.dispatch(Action::Activate), DetailIntent::Stats));
+}
+
+#[test]
+fn details_long_metadata_never_overlaps_open_book_row() {
+    use newt_core::frame::{FRAME_BYTES, Frame, INPUT_CAPS, SCREEN};
+    use newt_system_ui::SystemBar;
+
+    let mut page = crate::Details::new();
+    page.removable = true;
+    let long_title = b"An Extraordinarily Long Multi-Line Book Title Designed Specifically To Fill Every Available Title Row On Both X3 And A4 Screens Without Ever Overflowing Or Colliding With The Action Buttons Below In Book Details View";
+    let long_author = b"A Remarkably Verbose Author Name";
+    let long_name = b"an-extraordinarily-long-epub-filename-spanning-multiple-lines-to-verify-strict-vertical-bounding-above.epub\0";
+    let long_desc = b"Description text that must stay above the Open book row and never paint over it.";
+    page.title[..long_title.len()].copy_from_slice(long_title);
+    page.author[..long_author.len()].copy_from_slice(long_author);
+    page.description[..long_desc.len()].copy_from_slice(long_desc);
+    page.describe(long_name, 4_194_304);
+
+    let mut frame: Frame = [0; FRAME_BYTES];
+    let bar = SystemBar::default();
+    page.render(&mut frame, &bar, &mut ());
+
+    // Verify a clean whitespace gap strictly above Open book (first = 502 on A4, 491 on X3).
+    let first = if INPUT_CAPS.has_touch() { 502usize } else { 491usize };
+    let row_bytes = usize::from(SCREEN.width) / 8;
+    for y in (first - 14)..first {
+        let row = &frame[y * row_bytes..(y + 1) * row_bytes];
+        assert!(row.iter().all(|&b| b == 0), "metadata leaked into gap row {y} above Open book ({first})");
+    }
+}

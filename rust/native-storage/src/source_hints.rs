@@ -26,6 +26,16 @@ impl ReaderSourceHintsState {
         self.file.close(native, route)
     }
 }
+/// Result of looking up a book's source hint without hashing its contents.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SourceHintLookup {
+    Matched,
+    NoHint,
+    Mismatch,
+    Newer,
+    Error,
+}
+
 /// A hint never authorizes bytes: full-digest verification remains required.
 pub struct ReaderSourceHints<'a, S: Native> {
     file: FilePort<'a, S>,
@@ -46,10 +56,24 @@ impl<'a, S: Native> ReaderSourceHints<'a, S> {
         *out = recorded;
         true
     }
+    pub fn lookup(&mut self, now: SourceChangeHints, digest: &mut Digest) -> SourceHintLookup {
+        let mut staged = [0; 32];
+        match self.read_record_classified(None, Some(&mut staged)) {
+            Ok(recorded) => {
+                if policy::verified_source_digest(true, recorded, now) {
+                    *digest = staged;
+                    SourceHintLookup::Matched
+                } else {
+                    SourceHintLookup::Mismatch
+                }
+            }
+            Err(HintReadError::Missing) => SourceHintLookup::NoHint,
+            Err(HintReadError::Newer) => SourceHintLookup::Newer,
+            Err(HintReadError::Damaged | HintReadError::Error) => SourceHintLookup::Error,
+        }
+    }
     pub fn verified_source_digest(&mut self, now: SourceChangeHints, digest: &mut Digest) -> bool {
-        let mut recorded = SourceChangeHints::default();
-        let recorded_ok = self.recorded(digest, &mut recorded);
-        policy::verified_source_digest(recorded_ok, recorded, now)
+        self.lookup(now, digest) == SourceHintLookup::Matched
     }
     pub fn save(&mut self, digest: &Digest, hints: SourceChangeHints) -> bool {
         if !hints.valid() {
@@ -85,28 +109,58 @@ impl<'a, S: Native> ReaderSourceHints<'a, S> {
         expected: Option<&Digest>,
         digest: Option<&mut Digest>,
     ) -> Result<SourceChangeHints, RecordReadError> {
+        self.read_record_classified(expected, digest).map_err(|err| match err {
+            HintReadError::Missing | HintReadError::Newer | HintReadError::Damaged => MissingOrInvalid,
+            HintReadError::Error => Unreadable,
+        })
+    }
+    fn read_record_classified(
+        &mut self,
+        expected: Option<&Digest>,
+        digest: Option<&mut Digest>,
+    ) -> Result<SourceChangeHints, HintReadError> {
+        const MAX_NEWER_BYTES: u32 = 64 * 1024;
         let mut file = self.file.operation();
         let lease = file.release();
         if !file.released_cleanly(lease) || !self.named {
-            return Err(Unreadable);
+            return Err(HintReadError::Error);
         }
         let mut wire = [0; WIRE_BYTES];
+        let mut file_bytes = 0u32;
         file.begin_immutable_read();
-        let read = match file.open_record(WIRE_BYTES as u32) {
-            Ok(size) if size != WIRE_BYTES as u32 => Err(MissingOrInvalid),
-            Ok(_) => file.read(0, &mut wire).then_some(()).ok_or(Unreadable),
-            Err(error) => Err(error),
+        let read = if file.open_read(MAX_NEWER_BYTES) {
+            file_bytes = file.bytes();
+            if file_bytes >= 16 {
+                let dst = if file_bytes == WIRE_BYTES as u32 { &mut wire[..] } else { &mut wire[..16] };
+                if file.read(0, dst) { Ok(()) } else { Err(HintReadError::Error) }
+            } else {
+                Err(HintReadError::Damaged)
+            }
+        } else if file.released_cleanly(file.generation()) && file.absent() {
+            Err(HintReadError::Missing)
+        } else if file.released_cleanly(file.generation()) && file.invalid() {
+            Err(HintReadError::Damaged)
+        } else {
+            Err(HintReadError::Error)
         };
         let fresh = file.finish_immutable_read();
         if !close(&mut file, fresh) {
-            return Err(Unreadable);
+            return Err(HintReadError::Error);
         }
         read?;
         let mut staged = SourceChangeHints::default();
-        policy::decode_into(Some(&wire), WIRE_BYTES as i64, self.file.route.key_bytes(), expected, digest, &mut staged)
-            .then_some(staged).ok_or(MissingOrInvalid)
+        if file_bytes == WIRE_BYTES as u32
+            && policy::decode_into(Some(&wire), WIRE_BYTES as i64, self.file.route.key_bytes(), expected, digest, &mut staged)
+        {
+            Ok(staged)
+        } else if policy::is_newer_schema(&wire, file_bytes) {
+            Err(HintReadError::Newer)
+        } else {
+            Err(HintReadError::Damaged)
+        }
     }
 }
+enum HintReadError { Missing, Newer, Damaged, Error }
 fn close<S: Native>(file: &mut Operation<'_, '_, S>, result: bool) -> bool {
     let released = file.release();
     result && file.released_cleanly(released)

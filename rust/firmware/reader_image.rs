@@ -141,6 +141,7 @@ pub fn same_books(io: &newt_native_io::UiIo, kept: &[u8], copy: &[u8]) -> bool {
 
 const BOOK_PATH_BYTES: usize = b"/newt-sd/Newt/Books".len() + 2 + newt_core::library_name::FILENAME_BYTES;
 
+#[inline(never)]
 fn book_path<'a>(name: &[u8], buf: &'a mut [u8; BOOK_PATH_BYTES]) -> Option<&'a str> {
     if !newt_library_current::library_book_path(Some(b"/newt-sd/Newt/Books\0"), Some(name), Some(buf)) {
         return None;
@@ -148,29 +149,36 @@ fn book_path<'a>(name: &[u8], buf: &'a mut [u8; BOOK_PATH_BYTES]) -> Option<&'a 
     core::ffi::CStr::from_bytes_until_nul(buf).ok()?.to_str().ok()
 }
 
-fn verified_name_digest(io: &newt_native_io::UiIo, name: &[u8], path: &str,
+#[inline(never)]
+pub(crate) fn lookup_name_digest(io: &newt_native_io::UiIo, name: &[u8], path: &str,
     cancel: &dyn newt_native_storage::Authority, digest: &mut [u8; 32],
-) -> bool {
+) -> newt_native_storage::SourceHintLookup {
     use newt_native_storage::{Kind, Native, ReaderSourceHints,
-        ReaderSourceHintsState, RouteState, SourceChangeHints};
+        ReaderSourceHintsState, RouteState, SourceChangeHints, SourceHintLookup};
     let Some(filename) = newt_core::library_name::name_bytes(name)
-        .and_then(|name| core::str::from_utf8(name).ok()) else { return false; };
+        .and_then(|name| core::str::from_utf8(name).ok()) else { return SourceHintLookup::Error; };
     let mut native = io.port();
-    let Ok(stat) = native.stat(path, false) else { return false; };
-    if stat.kind != Kind::Regular || stat.size < 0 { return false; }
+    let Ok(stat) = native.stat(path, false) else { return SourceHintLookup::Error; };
+    if stat.kind != Kind::Regular || stat.size < 0 { return SourceHintLookup::Error; }
     let hints = SourceChangeHints { bytes: stat.size as u64, modified: stat.seconds };
     let mut key = [0; 64];
     let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
-    let Some(key) = crate::reader_book::route_key(filename, &mut hash, &mut key) else { return false; };
+    let Some(key) = crate::reader_book::route_key(filename, &mut hash, &mut key) else { return SourceHintLookup::Error; };
     let state = RouteState::new(crate::reader_book::CACHE_ROOT, key);
     let route = state.lend(cancel, millis);
     let mut state = ReaderSourceHintsState::new(&mut native, &route);
-    let loaded = match ReaderSourceHints::lend(&mut state, &mut native, &route) {
-        Ok(mut record) => record.verified_source_digest(hints, digest),
-        Err(_) => false,
+    let lookup = match ReaderSourceHints::lend(&mut state, &mut native, &route) {
+        Ok(mut record) => record.lookup(hints, digest),
+        Err(_) => SourceHintLookup::Error,
     };
     let closed = state.close(&mut native, &route);
-    loaded && closed.is_ok_and(|outcome| outcome.clean)
+    if closed.is_ok_and(|outcome| outcome.clean) { lookup } else { SourceHintLookup::Error }
+}
+
+fn verified_name_digest(io: &newt_native_io::UiIo, name: &[u8], path: &str,
+    cancel: &dyn newt_native_storage::Authority, digest: &mut [u8; 32],
+) -> bool {
+    lookup_name_digest(io, name, path, cancel, digest) == newt_native_storage::SourceHintLookup::Matched
 }
 
 /// RAM-only reading position preserved across back-to-back layout reflows.
