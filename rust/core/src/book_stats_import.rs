@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Reader-only CrossInk per-book statistics import helpers.
+//! CrossInk per-book statistics import (reader) and bounded read-only lookup (Book stats).
 #![forbid(unsafe_code)]
 use crate::book_days::{BOOK_IMPORT_CHECKED, BookDays, BookImported, cross_ink_book_totals};
 use crate::book_days_store::{load_book_days, save_book_days, set_aside_book_days};

@@ -302,3 +302,34 @@ def run_large_invariance_and_cancel_cases(t, firmware, small_entry_reads, unavai
         assert (world / "frame.pbm").read_bytes() == unavail_frame, \
             "Timeout during hinted fast-path Stats/sd read published late Loaded instead of Statistics unavailable"
         print(f"TIMING 4 MB host preview: unhinted={unhinted_4mb_ms:.1f} ms, hinted={cached_4mb_ms:.1f} ms")
+
+    # 7. Confirm queued during a 4 MB unread EPUB hash MUST NOT open the book from an unshown Empty page!
+    with tempfile.TemporaryDirectory(prefix="newt-bs-unread-confirm-") as td:
+        world = Path(td)
+        large_epub = world / "tmp-large.epub"
+        t.write_large_epub(large_epub, payload_bytes=4 * 1024 * 1024)
+        large_bytes = large_epub.read_bytes()
+        large_epub.unlink()
+        t.make_world(firmware, world, epub_bytes=large_bytes)
+        t.boot(firmware, world, [t.CONFIRM])  # settle covers
+        t.boot(firmware, world, t.OPEN_STATS)
+        unread_empty_frame = (world / "frame.pbm").read_bytes()
+        shutil.rmtree(world / "card/Newt/Cache", ignore_errors=True)
+
+        fields, _ = t.boot(firmware, world, t.OPEN_STATS, extra_conf={
+            "card.back": "sample.epub", "card.button": str(t.CONFIRM),
+            "card.after_press": len(t.OPEN_STATS),
+        })
+        assert fields["screen"] == t.LIBRARY and fields["reader_open"] == "0", \
+            f"Confirm queued during unread EPUB hash opened the book before Empty painted: {fields}"
+        assert (world / "frame.pbm").read_bytes() == unread_empty_frame, \
+            "Empty page did not stay displayed after ignoring Confirm queued during hash"
+        assert not (world / "card/Newt/State/newt-selected.nrs").exists(), \
+            "Confirm queued during unread EPUB hash created newt-selected.nrs"
+        assert not list((world / "card/Newt/State").glob("nb*.nrs")), \
+            "Confirm queued during unread EPUB hash created nb* progress"
+
+        # Once the Empty page HAS painted, pressing Confirm opens the book normally.
+        fields_open, _ = t.boot(firmware, world, t.OPEN_STATS + [t.CONFIRM])
+        assert fields_open["screen"] == t.READING and fields_open["reader_open"] == "1", \
+            f"Confirm after Empty page painted did not open the book: {fields_open}"

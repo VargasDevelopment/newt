@@ -39,6 +39,9 @@ pub struct BookStatsVisit {
     pub status: BookStatsStatus,
     pub snap: BookStatsSnapshot,
     pub pending_paint: bool,
+    /// True once this visit has painted at least one frame, so an Activation
+    /// queued during the entry lookup cannot open the book from an unshown Empty page.
+    painted: bool,
     /// Last visit actually painted on the touch panel, so a queued tap on a cancelled
     /// view change resolves against the controls still visible on screen.
     #[cfg(feature = "a4")]
@@ -97,7 +100,9 @@ impl BookStatsVisit {
                     HistoryDispatch::Sleep => BookStatsIntent::ExitToShelf,
                 }
             }
-            BookStatsStatus::Empty if action == Action::Activate => BookStatsIntent::ExitToShelf,
+            BookStatsStatus::Empty if action == Action::Activate => {
+                if self.painted { BookStatsIntent::ExitToShelf } else { BookStatsIntent::Ignore }
+            }
             _ if action == Action::Back => BookStatsIntent::Leave,
             _ => BookStatsIntent::Ignore,
         }
@@ -448,6 +453,7 @@ impl Runtime {
             status: BookStatsStatus::Fault(StatsAvailability::Unavailable),
             snap: BookStatsSnapshot::default(),
             pending_paint: false,
+            painted: false,
             #[cfg(feature = "a4")]
             published_visit: None,
         });
@@ -597,7 +603,7 @@ pub(crate) fn paint_book_stats(
     }
     let Some(stats) = &mut book.stats else { return BookStatsPaint::Painted; };
     let BookStatsVisit {
-        visit, status, snap, pending_paint,
+        visit, status, snap, pending_paint, painted,
         #[cfg(feature = "a4")]
         published_visit,
     } = stats;
@@ -675,6 +681,7 @@ pub(crate) fn paint_book_stats(
     if let Some(content) = simple {
         render_book_stats_frame(title, visit, &content, bar, logical, touch);
     }
+    *painted = true;
     #[cfg(feature = "a4")]
     { *published_visit = Some(*visit); }
     BookStatsPaint::Painted

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Per-book reading statistics snapshot and bounded lazy view queries.
-//! Never walks `/Newt/Stats` and never writes to storage.
+//! Never writes to storage; matched/checked books stay O(1) with zero
+//! `/Newt/Stats` walks, while unopened CrossInk books do a bounded,
+//! cancellable read-only `ci*` walk.
 #![forbid(unsafe_code)]
 
 use super::{
