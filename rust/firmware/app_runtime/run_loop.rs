@@ -61,6 +61,7 @@ pub fn run<'sdk>(mut board: Board<'sdk>, pending: PendingInput<'sdk>, start: Inp
         Ok(ui) => ui,
         Err(_) => stop(&mut log, Some((&mut board, logical)), "hardware unavailable"),
     };
+    ui.info.wake = Some(boot.reason().as_bytes());
     let mut home = HomeRuntime::restore_durable(BoardBus { board, log }, nvs, FirmwareCard);
     crate::reader_image::with_runtime(title, home_data, picture, |reader| {
         // Reader restore cannot depend on an input queue/task that does not

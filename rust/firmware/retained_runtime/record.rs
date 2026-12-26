@@ -450,8 +450,7 @@ pub struct BootSnapshot {
 }
 impl BootSnapshot {
     /// Why this boot happened, for Diagnostics: ESP-IDF's esp_reset_reason_t,
-    /// whether or not anything resumed. Ask the snapshot as it was captured:
-    /// the restore may discard its record.
+    /// whether or not anything resumed.
     pub fn reason(&self) -> &'static str {
         match self.reset {
             _ if classify_boot(self.deep_wake, self.software_reset, &self.record) == Boot::AbortedSleepRestart =>

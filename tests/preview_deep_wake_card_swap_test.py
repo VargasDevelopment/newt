@@ -49,7 +49,7 @@ CONTROLS = (
                              'let pending = pending || book_on_card(')], []),
     ('unanswered book at wake', [('reader_image_boot.rs', 'filename) != Some(false);',
                                   'filename) == Some(true);')], []),
-    ('boot reason', [('reader_image_boot.rs', 'snapshot.reason()', 'boot.reason()')], []),
+    ('boot reason', [('app_runtime/run_loop.rs', 'boot.reason()', '"restart"')], []),
     ('record discard', [('reader_image_boot.rs', 'boot.record = SleepRecord::default();', '();')], []),
     ('book check at commit', [('reader_image_verification.rs', HELD, 'let held = true;')], []),
     ('confirmed book at commit', [('reader_image_verification.rs', HELD,
