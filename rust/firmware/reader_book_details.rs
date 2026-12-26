@@ -267,13 +267,6 @@ impl Book {
 const HASH_CHUNK_BYTES: usize = super::cover_producer::io::CRC_BYTES;
 const _: () = assert!(newt_core::frame::FRAME_BYTES >= HASH_CHUNK_BYTES);
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum StopReason {
-    None,
-    User,
-    TimedOut,
-}
-
 struct StatsStop<'a, 'q> {
     queue: &'a UiQueue<'q>,
     control: &'a UiControl<'q>,
@@ -281,16 +274,10 @@ struct StatsStop<'a, 'q> {
 }
 
 impl StatsStop<'_, '_> {
-    fn reason(&self) -> StopReason {
+    fn user_cancelled(&self) -> bool {
         let now = millis();
         let _ = self.control.cancelled_at(now);
-        if self.queue.panel_pending() || self.control.snapshot(now).reason & 1 != 0 {
-            StopReason::User
-        } else if self.control.timed_out() {
-            StopReason::TimedOut
-        } else {
-            StopReason::None
-        }
+        self.queue.panel_pending() || self.control.snapshot(now).reason & 1 != 0
     }
 }
 
@@ -467,7 +454,7 @@ impl Runtime {
         let (clock, _) = home.observe_history_clock(&mut stats.visit);
         let back = events.control.back_button();
         let mut mount_ok = true;
-        let mut stop_reason = StopReason::None;
+        let mut user_cancelled = false;
         events.control.with_open(millis(), |control, _| {
             let stop = StatsStop {
                 queue: events.queue,
@@ -482,10 +469,10 @@ impl Runtime {
                 let Ok(path) = path_cstr.to_str() else { return; };
                 let mut digest = [0u8; 32];
                 let mut refresh_hints = None;
-                match lookup_name_digest(io, name, path, &stop, &mut digest) {
-                    SourceHintLookup::Matched => {
-                        if stop.stopped() { return; }
-                    }
+                let hint = lookup_name_digest(io, name, path, &stop, &mut digest);
+                if stop.stopped() { return; }
+                match hint {
+                    SourceHintLookup::Matched => {}
                     SourceHintLookup::NoHint | SourceHintLookup::Mismatch => {
                         let Some(hints) = hash_epub_digest(io, path_cstr, logical, &stop, &mut digest) else {
                             return;
@@ -518,28 +505,28 @@ impl Runtime {
                         BookStatsStatus::Fault(StatsAvailability::Unavailable)
                     }
                 };
+                // Best-effort cache refresh after stats have already loaded within budget:
+                // a slow hint write must not retract valid loaded stats (and if promote
+                // completed, UI status stays consistent with the published .SHN).
                 if let Some(hints) = refresh_hints
                     && matches!(load, BookStatsLoad::Ready | BookStatsLoad::Empty)
                 {
                     record_name_digest_hint(io, name, path, &digest, hints, &stop);
                 }
             });
-            // Capture Back/Power/touch or deadline expiry across every read inside
-            // with_open (including fast-path sd* reads), because Details retires
-            // CancelBack with dispatch_back=false once with_open ends.
-            stop_reason = stop.reason();
+            // Capture Back/Power/touch that arrived during any read or hint write inside
+            // with_open, because Details retires CancelBack with dispatch_back=false.
+            user_cancelled = stop.user_cancelled();
         });
         if home.bus.board.sd_mount_generation() != expected_mount || !mount_ok {
             self.drop_to_books(home, ui, logical, events);
-        } else if stop_reason == StopReason::User {
+        } else if user_cancelled {
             // Back (retired by Details' Screen::Other CancelBack), Power (dispatched
             // next as Sleep), and A4 touch (retired across the Details epoch) all
             // cancel Book stats entry cleanly; drop leading nav so Right+Back keeps
             // Book stats focused on Details and Right+Power sleeps immediately.
             events.queue.discard_navigation(back);
             *stats_slot = None;
-        } else if stop_reason == StopReason::TimedOut {
-            stats.status = BookStatsStatus::Fault(StatsAvailability::Unavailable);
         }
         true
     }

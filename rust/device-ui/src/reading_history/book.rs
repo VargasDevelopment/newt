@@ -219,4 +219,29 @@ mod tests {
         assert!(width(b"Minutes by weekday in Newt (newest 6 blocks)", 17, true) <= X3_WIDTH);
         assert!(width(b"No time-of-day data", 17, false) <= 200);
     }
+
+    #[test]
+    fn cross_ink_completed_renders_unknown_finish_row_distinct_from_not_yet() {
+        let visit = HistoryVisit::default();
+        let bar = SystemBar::default();
+        let mut base = BookStatsSnapshot::default();
+        base.days.imported.sessions = 1;
+
+        let mut not_yet_snap = base;
+        not_yet_snap.cross_ink_completed = false;
+        let mut completed_snap = base;
+        completed_snap.cross_ink_completed = true;
+        let mut undated_snap = base;
+        undated_snap.facts.end_day = DAY_UNDATED;
+
+        let mut not_yet_frame = [0u8; newt_core::frame::FRAME_BYTES];
+        let mut completed_frame = [0u8; newt_core::frame::FRAME_BYTES];
+        let mut undated_frame = [0u8; newt_core::frame::FRAME_BYTES];
+        render_book_stats_to(b"Sample", &visit, &BookStatsContent::AllTime(&not_yet_snap), &bar, Some(&mut not_yet_frame), &mut ());
+        render_book_stats_to(b"Sample", &visit, &BookStatsContent::AllTime(&completed_snap), &bar, Some(&mut completed_frame), &mut ());
+        render_book_stats_to(b"Sample", &visit, &BookStatsContent::AllTime(&undated_snap), &bar, Some(&mut undated_frame), &mut ());
+
+        assert_ne!(completed_frame, not_yet_frame, "cross_ink_completed must not render 'Not yet'");
+        assert_eq!(completed_frame, undated_frame, "cross_ink_completed must render identical 'Unknown' (DAY_UNDATED) pixels");
+    }
 }

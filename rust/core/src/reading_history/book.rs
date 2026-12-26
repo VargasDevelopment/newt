@@ -313,14 +313,29 @@ pub fn load_book_stats_with_cross_ink_into<B: NamespaceBackend>(
     // Keeping BOOK_IMPORT_CHECKED as the O(1) cutover avoids walking /Stats on
     // every opened book (NWTD v1 flags only define BOOK_IMPORT_CHECKED).
     if out.days.flags & BOOK_IMPORT_CHECKED == 0 && !out.has_cross_ink() {
-        let marker = load_cross_ink_import_marker(store);
+        if cancelled() {
+            return BookStatsLoad::Cancelled;
+        }
+        let mut import_record = crate::crossink_stats::ImportRecord::default();
+        let marker = load_cross_ink_import_marker(store, &mut import_record);
         if let Some(err) = stats_err(marker) {
             return err;
         }
         if marker == StatsLoad::Loaded {
+            if cancelled() {
+                return BookStatsLoad::Cancelled;
+            }
             let mut imported = BookImported::default();
             let mut completed = false;
-            match sum_book_cross_ink(store, &out.digest, cancelled, sha256, &mut imported, &mut completed) {
+            match sum_book_cross_ink(
+                store,
+                &out.digest,
+                import_record.sources,
+                cancelled,
+                sha256,
+                &mut imported,
+                &mut completed,
+            ) {
                 CrossInkLookup::Loaded => {
                     out.days.imported = imported;
                     out.total_seconds = out.total_seconds.saturating_add(imported.seconds);

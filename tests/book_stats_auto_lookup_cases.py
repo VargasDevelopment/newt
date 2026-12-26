@@ -112,7 +112,27 @@ def run_crossink_unopened_cases(t, firmware, empty_frame, unavail_frame, newer_f
         t.boot(firmware, world, t.OPEN_STATS)
         assert (world / "frame.pbm").read_bytes() == unavail_frame, \
             "Sole corrupt frozen ci* source must show 'Statistics unavailable', not Empty"
+        # Deleting the sole ci* while retaining newt-import.nrs (sources=1) must ALSO show Unavailable, never Empty!
+        ci_files[0].unlink()
+        t.boot(firmware, world, t.OPEN_STATS)
+        assert (world / "frame.pbm").read_bytes() == unavail_frame, \
+            "Missing frozen ci* source with newt-import.nrs present must show 'Statistics unavailable', not Empty"
         ci_files[0].write_bytes(ci_orig)
+
+    # Identical CrossInk counters with completed=0 must render a DIFFERENT All time frame ("Not yet")
+    # than completed=1 (ci_alltime, "Unknown"), proving the cross_ink_completed rendering branch is active!
+    with tempfile.TemporaryDirectory(prefix="newt-bs-crossink-not-done-") as td:
+        world = Path(td)
+        t.make_world(firmware, world)
+        src_name = f"epub_{fnv1a64(b'/Newt/Books/sample.epub')}"
+        ci_dir = world / "card/.crosspoint" / src_name
+        ci_dir.mkdir(parents=True, exist_ok=True)
+        ci_dir.joinpath("stats_v5.bin").write_bytes(struct.pack("<BHIIB", 2, 5, 3600, 80, 0))
+        t.boot(firmware, world, [], extra_conf={"settle_ms": 2500})
+        t.boot(firmware, world, t.OPEN_STATS)
+        ci_not_finished = (world / "frame.pbm").read_bytes()
+        assert ci_not_finished not in (empty_frame, unavail_frame, newer_frame, ci_alltime), \
+            "CrossInk completed=1 must render 'Unknown' distinct from completed=0 ('Not yet')"
 
     # Completion-only CrossInk v2 book (sessions=0, seconds=0, pages=0, completed=1) NEVER opened in Newt:
     # renders loaded All time (Finished: Unknown) and distinct Time of day on 1st & 2nd visit, never Empty!
@@ -232,6 +252,27 @@ def run_large_invariance_and_cancel_cases(t, firmware, small_entry_reads, unavai
                 f"Timeout during unhinted {slow_target} did not render honest Statistics unavailable"
             assert not list((world / "card/Newt/Cache").rglob("*.SHN")), \
                 f"Timed-out {slow_target} wrote .SHN"
+
+        # 3b. Best-effort .SHN write stall on .HTM:
+        #     - Stalling card-write BEFORE promote aborts promotion (NO .SHN left) while preserving already-loaded stats!
+        #     - Stalling card-rename DURING promote publishes valid .SHN AND keeps UI consistently Loaded (never Unavailable)!
+        t.boot(firmware, world, OPEN_SECOND_STATS, extra_conf={
+            **trace_conf, "card.slow": ".HTM", "card.slow.operation": "card-write",
+            "card.slow.ms": "20001", "card.after_press": len(OPEN_SECOND_STATS),
+        })
+        assert (world / "frame.pbm").read_bytes() == large_alltime_frame, \
+            "Stalled best-effort .HTM write retracted valid already-loaded stats"
+        assert not list((world / "card/Newt/Cache").rglob("*.SHN")), \
+            "Timed-out .HTM write must abort before promoting .SHN"
+        t.boot(firmware, world, OPEN_SECOND_STATS, extra_conf={
+            **trace_conf, "card.slow": ".HTM", "card.slow.operation": "card-rename",
+            "card.slow.ms": "20001", "card.after_press": len(OPEN_SECOND_STATS),
+        })
+        assert (world / "frame.pbm").read_bytes() == large_alltime_frame, \
+            "Stalled .HTM rename contradicted published .SHN by reporting Unavailable"
+        assert list((world / "card/Newt/Cache").rglob("*.SHN")), \
+            "Completed .HTM rename should have published .SHN"
+        shutil.rmtree(world / "card/Newt/Cache", ignore_errors=True)
 
         # 4. Automatic unhinted lookup of 4 MB finished book: loads stats with ZERO State/Stats/selection mutation!
         (world / "card-trace.txt").unlink(missing_ok=True)

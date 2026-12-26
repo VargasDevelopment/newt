@@ -68,11 +68,13 @@ fn fold_cross_ink_source<B: StatsBackend>(
 
 /// Read-only bounded, cancellable sum of frozen CrossInk sources bound to `digest`.
 /// Never writes to storage; checks `cancelled` on every listed directory entry and
-/// preserves corrupt/newer/unavailable source faults rather than reporting absence.
+/// rejects corrupt, newer, missing, or fewer-than-expected frozen sources rather
+/// than reporting absence or partial totals.
 #[inline(never)]
 pub fn sum_book_cross_ink<B: NamespaceBackend>(
     store: &mut B,
     digest: &StatsDigest,
+    expected_sources: u32,
     cancelled: &mut dyn FnMut() -> bool,
     sha256: Sha256<'_>,
     out: &mut BookImported,
@@ -82,6 +84,7 @@ pub fn sum_book_cross_ink<B: NamespaceBackend>(
     *completed = false;
     let mut stopped = false;
     let mut fault = None;
+    let mut seen: u32 = 0;
     let mut check_cancel = || {
         if cancelled() {
             stopped = true;
@@ -92,7 +95,10 @@ pub fn sum_book_cross_ink<B: NamespaceBackend>(
     };
     let listed = store.for_each_namespace_cancellable("ci", &mut check_cancel, &mut |store, name| {
         match fold_cross_ink_source(store, name, digest, sha256, out, Some(completed)) {
-            StatsLoad::Loaded | StatsLoad::Absent => true,
+            StatsLoad::Loaded => {
+                seen = seen.saturating_add(1);
+                true
+            }
             StatsLoad::Unsupported => {
                 fault = Some(CrossInkLookup::Unsupported);
                 false
@@ -101,7 +107,7 @@ pub fn sum_book_cross_ink<B: NamespaceBackend>(
                 fault = Some(CrossInkLookup::Corrupt);
                 false
             }
-            StatsLoad::Unavailable => {
+            StatsLoad::Absent | StatsLoad::Unavailable => {
                 fault = Some(CrossInkLookup::Unavailable);
                 false
             }
@@ -113,7 +119,7 @@ pub fn sum_book_cross_ink<B: NamespaceBackend>(
     if let Some(err) = fault {
         return err;
     }
-    if !listed {
+    if !listed || seen < expected_sources {
         return CrossInkLookup::Unavailable;
     }
     CrossInkLookup::Loaded
@@ -172,22 +178,32 @@ pub fn import_book_cross_ink<B: NamespaceBackend>(
     committed(save_book_days(&effects, &mut stats, digest, &days))
 }
 
-/// Load classification of the frozen CrossInk import marker (`newt_import`).
+/// Load classification of the frozen CrossInk import marker (`newt_import`),
+/// populating `out` with its validated record when `StatsLoad::Loaded`.
 #[inline(never)]
-pub fn load_cross_ink_import_marker<B: StatsBackend>(store: &mut B) -> StatsLoad {
+pub fn load_cross_ink_import_marker<B: StatsBackend>(
+    store: &mut B,
+    out: &mut ci::ImportRecord,
+) -> StatsLoad {
+    *out = ci::ImportRecord::default();
     let mut stats = StatsStore::new(store);
     load::<{ ci::IMPORT_RECORD_BYTES }>(
         stats.store(),
         "newt_import",
         ci::IMPORT_MAGIC,
         |bytes| ci::decode_import(bytes).is_some(),
-        |_| {},
+        |bytes| {
+            if let Some(record) = ci::decode_import(bytes) {
+                *out = record;
+            }
+        },
     )
 }
 
 /// An earlier completed import lets a resumed reader sum frozen sources before Home.
 pub fn cross_ink_import_frozen<B: StatsBackend>(store: &mut B) -> bool {
-    load_cross_ink_import_marker(store) == StatsLoad::Loaded
+    let mut marker = ci::ImportRecord::default();
+    load_cross_ink_import_marker(store, &mut marker) == StatsLoad::Loaded
 }
 
 #[cfg(test)]

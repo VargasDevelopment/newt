@@ -896,8 +896,8 @@ def static_and_negative_controls():
     # Negative control 1: Reading the EPUB on the hinted fast path must be caught by 0-EPUB-read check.
     read_epub_mutation = (
         "reader_book_details.rs",
-        "SourceHintLookup::Matched => {",
-        "SourceHintLookup::Matched => { { let mut p = io.port(); if let Ok(fd) = newt_native_storage::Native::open(&mut p, path, newt_native_storage::Open::SourceReadOnly) { let mut b = [0u8; 64]; let _ = newt_native_storage::Native::read(&mut p, fd, &mut b); let _ = newt_native_storage::Native::close(&mut p, fd); } }",
+        "SourceHintLookup::Matched => {}",
+        "SourceHintLookup::Matched => { let mut p = io.port(); if let Ok(fd) = newt_native_storage::Native::open(&mut p, path, newt_native_storage::Open::SourceReadOnly) { let mut b = [0u8; 64]; let _ = newt_native_storage::Native::read(&mut p, fd, &mut b); let _ = newt_native_storage::Native::close(&mut p, fd); } }",
     )
     # Negative control 2: Writing to /Newt/Stats inside book_stats must be caught by State/Stats read-only check.
     write_mutation = (

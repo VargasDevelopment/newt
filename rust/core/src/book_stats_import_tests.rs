@@ -432,5 +432,38 @@ fn readonly_book_stats_cross_ink_reports_corrupt_and_newer_evidence_instead_of_e
         load_book_stats_with_cross_ink_into(&mut store, &other, |_, _| true, &mut || false, &source_hash, &mut snap),
         BookStatsLoad::Empty
     );
+
+    // 5. Missing frozen ci* source (marker.sources > enumerated valid ci* records) -> Unavailable, never Empty/partial!
+    let mut store = Medium::default();
+    store.inject("newt_import", "slot0", &ci::encode_import(&ci::ImportRecord { sources: 1, ..ci::ImportRecord::default() }));
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap),
+        BookStatsLoad::Unavailable
+    );
+    store.inject("newt_import", "slot0", &ci::encode_import(&ci::ImportRecord { sources: 2, ..ci::ImportRecord::default() }));
+    inject_source(&mut store, &source(b"book_1", digest, ci::CrossInkBinding::Manifest, 600));
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap),
+        BookStatsLoad::Unavailable
+    );
+
+    // 6. Cancellation right after snapshot load avoids opening marker or walking /Stats;
+    //    cancellation right after marker load avoids walking /Stats.
+    let mut store = Medium::default();
+    store.inject("newt_import", "slot0", &ci::encode_import(&ci::ImportRecord { sources: 1, ..ci::ImportRecord::default() }));
+    inject_source(&mut store, &source(b"book_1", digest, ci::CrossInkBinding::Manifest, 600));
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || true, &source_hash, &mut snap),
+        BookStatsLoad::Cancelled
+    );
+    assert_eq!(store.cancellable_listed, 0);
+    assert_ne!(store.current, "newt_import", "cancelled after snapshot must not open newt_import");
+
+    let mut calls = 0;
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || { calls += 1; calls >= 2 }, &source_hash, &mut snap),
+        BookStatsLoad::Cancelled
+    );
+    assert_eq!(store.cancellable_listed, 0, "cancelled after marker must not enumerate ci*");
     assert_eq!((store.puts, store.aside), (0, 0));
 }
