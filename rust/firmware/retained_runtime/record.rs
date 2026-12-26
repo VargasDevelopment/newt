@@ -485,18 +485,18 @@ pub fn restore_boot(
     );
     let restored = outcome.restored();
     let durable_progress = outcome.durable_progress();
-    let wake = if restored {
-        if eligibility == Boot::AbortedSleepRestart {
-            "sleep entry rejected / resumed"
-        } else if snapshot.gpio_wake {
-            "power-button wake"
-        } else {
-            "deep-sleep wake"
-        }
-    } else if eligibility == Boot::OtherReset {
-        "cold / reset boot"
-    } else {
-        "wake state unavailable"
+    // Why this boot happened (ESP-IDF's esp_reset_reason_t), whether or not
+    // anything resumed: only a supply or firmware fault may read as a reset.
+    let wake = match snapshot.reset {
+        _ if eligibility == Boot::AbortedSleepRestart => "sleep entry rejected",
+        _ if snapshot.deep_wake => if snapshot.gpio_wake { "power-button wake" } else { "deep-sleep wake" },
+        1 => "power-on",
+        3 => "restart",
+        4 | 15 => "panic reset",
+        5..=7 => "watchdog reset",
+        9 => "brownout reset",
+        14 => "power-glitch reset",
+        _ => "other reset",
     };
     retained.magic = 0;
     BootReport {

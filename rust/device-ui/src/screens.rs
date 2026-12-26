@@ -328,6 +328,16 @@ pub fn draw_whats_new(c: &mut UiCanvas<'_>, updates: &[WhatsNewUpdate<'_>], mut 
     }
     true
 }
+/// Why this boot happened, then any storage notice under it: a failed save must
+/// not hide the reset that may explain it.
+fn boot_notes(c: &mut UiCanvas<'_>, top: i32, info: &DeviceInfo<'_>) {
+    for (y, label, note) in [(top, b"Wake".as_slice(), info.wake), (top + 60, b"Storage", info.storage())] {
+        if let Some(note) = note {
+            text(c, PAGE_LEFT, y, label, 17, true, PAGE_WIDTH);
+            para(c, PAGE_LEFT, y + 26, note, 21, PAGE_WIDTH, PAGE_BOTTOM);
+        }
+    }
+}
 fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>, targets: &mut impl newt_system_ui::HitTargetSink) {
     let mut page = SystemPage::primary(
         frame,
@@ -361,20 +371,7 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
                 true,
             );
         }
-        c.text(
-            PAGE_LEFT,
-            PAGE_BODY_TOP + 439,
-            Some(if info.storage().is_some() {
-                b"Storage"
-            } else {
-                b"Wake"
-            }),
-            17,
-            true,
-            PAGE_WIDTH,
-            true,
-        );
-        c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 465, info.storage().or(info.wake), 21, PAGE_WIDTH, PAGE_BOTTOM);
+        boot_notes(c, PAGE_BODY_TOP + 439, info);
         return;
     }
     let mut value = [0; 64];
@@ -430,28 +427,7 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
             PAGE_WIDTH,
         );
     }
-    text(
-        c,
-        PAGE_LEFT,
-        PAGE_BODY_TOP + 422,
-        if info.storage().is_some() {
-            b"Storage"
-        } else {
-            b"Wake"
-        },
-        17,
-        true,
-        PAGE_WIDTH,
-    );
-    para(
-        c,
-        PAGE_LEFT,
-        PAGE_BODY_TOP + 448,
-        info.storage().or(info.wake).unwrap_or(b""),
-        21,
-        PAGE_WIDTH,
-        PAGE_BOTTOM,
-    );
+    boot_notes(c, PAGE_BODY_TOP + 422, info);
 }
 /// Scratch is independently borrowed; aliasing the output cannot be expressed.
 pub fn render_device_ui(
@@ -599,6 +575,31 @@ mod touch_tests {
         assert_eq!(device_page(&state), DevicePage::HolidayOutfits);
         assert!(newt_core::app::dispatch(&mut state, Action::Back));
         assert_eq!(device_page(&state), DevicePage::SleepScreen);
+    }
+
+    #[test]
+    fn diagnostics_names_the_boot_beside_a_storage_notice() {
+        use newt_core::save_notice::{PAGE_HOME_SAVE_UNCONFIRMED, ReaderIssue};
+        let longest = PAGE_HOME_SAVE_UNCONFIRMED.to_bytes();
+        let paint = |wake: &'static [u8], storage| {
+            let info = DeviceInfo { wake: Some(wake), ..DeviceInfo::default() }.with_storage_notice(storage, false);
+            let mut frame = [0; FRAME_BYTES];
+            diagnostics(Some(&mut frame), &SystemBar::default(), &info, &mut ());
+            frame
+        };
+        let changed = |storage| {
+            let (sag, wake) = (paint(b"brownout reset", storage), paint(b"power-button wake", storage));
+            core::array::from_fn::<u8, FRAME_BYTES, _>(|i| sag[i] ^ wake[i])
+        };
+        assert!(changed(None).iter().any(|&byte| byte != 0));
+        assert!(changed(Some(longest)) == changed(None), "a storage notice hid or moved the wake line");
+        assert!(paint(b"power-on", Some(longest)) != paint(b"power-on", None), "the storage notice was lost");
+        let issues = (0..=u8::MAX).filter_map(ReaderIssue::text_raw).map(|text| text.to_bytes());
+        for notice in issues.chain([longest]) {
+            let rows = newt_ui_canvas::paragraph_rows(Some(notice), 21, PAGE_WIDTH);
+            // The lower of the two pages' notes.
+            assert!(PAGE_BODY_TOP + 439 + 60 + 26 + rows * 30 <= PAGE_BOTTOM, "{rows} rows are clipped");
+        }
     }
 
     #[test]
