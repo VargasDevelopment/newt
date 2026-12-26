@@ -194,7 +194,7 @@ impl Runtime {
             ui.app.screen = Screen::EpubReading;
             ui.app.resume_screen = Screen::EpubReading;
         }
-        ui.info.wake = Some(report.wake.as_bytes());
+        ui.info.wake = Some(snapshot.reason().as_bytes());
         let recovery_bits = if report.restored {
             if report.durable_progress { boot.record.recovery & !4 } else { boot.record.recovery }
         } else { 0 };

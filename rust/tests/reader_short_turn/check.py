@@ -275,9 +275,9 @@ def recovery_controls(run, command, dense, workspace, out):
          '{ Orientation::LandscapeCcw } else { Orientation::Portrait }))',
          ['--restore-policy'], 'wake diagnostics report retained'),
         # A supply fault must not read as an ordinary boot, nor a deep-sleep wake as a power-on.
-        (record, 'brownout-unnamed', '        9 => "brownout reset",\n', '',
+        (record, 'brownout-unnamed', '            9 => "brownout reset",\n', '',
          ['--restore-policy'], 'boot provenance for reset 9'),
-        (record, 'wake-as-power-on', '        _ if snapshot.deep_wake =>', '        _ if false && snapshot.deep_wake =>',
+        (record, 'wake-as-power-on', '_ if self.deep_wake =>', '_ if false && self.deep_wake =>',
          ['--restore-policy'], 'boot provenance for a Power wake'),
         # #111: an admitted sleep record overwrites newer durable progress without comparing sequence.
         (record, 'stale-rtc-replaces-durable',

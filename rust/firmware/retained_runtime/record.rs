@@ -448,6 +448,25 @@ pub struct BootSnapshot {
     pub software_reset: bool,
     pub gpio_wake: bool,
 }
+impl BootSnapshot {
+    /// Why this boot happened, for Diagnostics: ESP-IDF's esp_reset_reason_t,
+    /// whether or not anything resumed. Ask the snapshot as it was captured:
+    /// the restore may discard its record.
+    pub fn reason(&self) -> &'static str {
+        match self.reset {
+            _ if classify_boot(self.deep_wake, self.software_reset, &self.record) == Boot::AbortedSleepRestart =>
+                "sleep entry rejected",
+            _ if self.deep_wake => if self.gpio_wake { "power-button wake" } else { "deep-sleep wake" },
+            1 => "power-on",
+            3 => "restart",
+            4 | 15 => "panic reset",
+            5..=7 => "watchdog reset",
+            9 => "brownout reset",
+            14 => "power-glitch reset",
+            _ => "other reset",
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootReport {
     pub reset: u32,
@@ -457,10 +476,9 @@ pub struct BootReport {
     pub restored: bool,
     pub durable_progress: bool,
     pub checkpoint_saved: bool,
-    pub wake: &'static str,
 }
 /// Portable restoreSleepBoot semantics, including unconditional one-shot consumption.
-/// The caller publishes `wake` into DeviceInfo; logging and reset/cause acquisition are pending.
+/// Logging and reset/cause acquisition are pending.
 pub fn restore_boot(
     snapshot: &BootSnapshot,
     retained: &mut SleepRecord,
@@ -485,19 +503,6 @@ pub fn restore_boot(
     );
     let restored = outcome.restored();
     let durable_progress = outcome.durable_progress();
-    // Why this boot happened (ESP-IDF's esp_reset_reason_t), whether or not
-    // anything resumed: only a supply or firmware fault may read as a reset.
-    let wake = match snapshot.reset {
-        _ if eligibility == Boot::AbortedSleepRestart => "sleep entry rejected",
-        _ if snapshot.deep_wake => if snapshot.gpio_wake { "power-button wake" } else { "deep-sleep wake" },
-        1 => "power-on",
-        3 => "restart",
-        4 | 15 => "panic reset",
-        5..=7 => "watchdog reset",
-        9 => "brownout reset",
-        14 => "power-glitch reset",
-        _ => "other reset",
-    };
     retained.magic = 0;
     BootReport {
         reset: snapshot.reset,
@@ -508,6 +513,5 @@ pub fn restore_boot(
         durable_progress,
         checkpoint_saved: status == Status::Valid
             && (snapshot.record.checkpoint_saved == 1 || durable_progress),
-        wake,
     }
 }
