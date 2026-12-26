@@ -25,7 +25,7 @@ esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode) {
     return ESP_OK;
 }
 
-// Sleep preparation's pin holds and RTC routing, in order.
+// Frontlight traffic, waits, pin holds and RTC routing, in order.
 std::string sleep_steps;
 void pinMode(int pin, int mode) {
     if ((pin == 5 || pin == 7) && mode == INPUT_PULLUP) return;
@@ -34,13 +34,16 @@ void pinMode(int pin, int mode) {
 }
 void digitalWrite(int pin, int value) {
     assert(pin == 3 || pin == 12);
-    if (pin == 12) light_on = value == HIGH;
+    if (pin == 12) {
+        light_on = value == HIGH;
+        sleep_steps += light_on ? "light on; " : "light off; ";
+    }
 #ifdef NEWT_PREVIEW_A4
     if (pin == 12) preview_a4_light_pin(value == HIGH);
 #endif
     if (pin == 3) touch_released = value == HIGH;
 }
-void delay(unsigned long) {}
+void delay(unsigned long ms) { sleep_steps += "wait " + std::to_string(ms) + "; "; }
 esp_err_t gpio_hold_dis(gpio_num_t pin) {
     if (pin == 4) {
         assert((!latch_held || (latch_high && latch_output)) && "wake released the battery latch too early");

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Virtual A4: the frontlight follows its durable newt_light record at every boot."""
 from pathlib import Path
+import shutil
 import struct
 import sys
 
@@ -12,8 +13,10 @@ import preview_driver
 import rust_preview
 from gate_tier import negative_controls
 from a4_clock_update_test import BACK, CONFIRM, OPEN_UPDATE, settings_row
+from a4_touch_journey_test import panel_tap
 
 POWER = 6
+OPEN_BOOK = (panel_tap(110, 660), panel_tap(390, 250))
 RESTORE = ("home_startup.rs",
            "        #[cfg(feature = \"a4\")]\n        self.light.restore(&mut NvsBlobBackend::new(&mut self.nvs), &mut self.bus.board);\n",
            "")
@@ -21,6 +24,10 @@ POLL = ("app_runtime/run_loop.rs",
         "        #[cfg(feature = \"a4\")]\n        if home.light.pending() {\n"
         "            home.light.poll(home.bus.board.millis(), &mut home.bus.board);\n        }\n",
         "")
+DARKEN = ("app_runtime/run_loop.rs", "    home.light.darken(&mut home.bus.board);\n", "    let _ = &home.light;\n")
+RELIGHT = ("app_runtime/run_loop.rs",
+           "            #[cfg(feature = \"a4\")]\n            home.light.cancel(&mut home.bus.board);\n", "")
+SLEEP_TRACE = {"a4.frontlight.trace": 1, "card.trace": "/newt-sd", "card.trace.panel": 1, "card.trace.calls": 1}
 
 
 def fnv32(data):
@@ -115,6 +122,35 @@ def check_update(firmware, world):
     assert (world / "nvs/newt_light/slot0").read_bytes() == on
 
 
+def check_sleep(firmware, world):
+    """The light is out before the sleep picture's paint and card writes, and back if sleep is refused."""
+    on = nwtl(1, 80, 70, sequence=3)
+    rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+    books = world / "card/Newt/Books"
+    books.mkdir(parents=True)
+    shutil.copyfile(preview_driver.SAMPLE, books / "Lantern.epub")
+    for fault in ({}, {"sleep.refuse_wake": "1"}):
+        folder = prepare(world, [on])
+        preview_driver.write_conf(world, {"a4.frontlight": "present", **SLEEP_TRACE, **fault})
+        (world / "touch.txt").write_text("".join("%d %d %d\n" % tap for tap in OPEN_BOOK))
+        (world / "card-trace.txt").unlink(missing_ok=True)
+        rust_preview.run(firmware, world, (10, 11, POWER))
+        rows = [line.split()[0] for line in (world / "card-trace.txt").read_text().splitlines()]
+        # The probe pulses the enable pin once before the restore lights it.
+        lit = rows[rows.index("light-on", rows.index("light-off")):]
+        before = lit[:lit.index("light-off")] if "light-off" in lit else lit
+        dark = lit[len(before):]
+        if not any(row.startswith(("binary-", "gray-")) for row in dark[:dark.index("light-on") if "light-on" in dark else None]):
+            return "the sleep picture painted under a running light"
+        if not fault:
+            assert "card-write" in dark and "sleep" in dark, dark
+            assert "light-on" not in dark and light(world)[0] is None, "the light came back on for sleep"
+        elif light(world)[0] != WARM_80:
+            return "a refused sleep left the light off"
+        assert [p.read_bytes() for p in sorted(folder.glob("slot*"))] == [on], "sleep changed the newt_light record"
+    return None
+
+
 def check(firmware, world):
     on = nwtl(1, 80, 70, sequence=3)
     if boot(firmware, world, [on])[0] != WARM_80:
@@ -166,6 +202,18 @@ def main():
                 control = rust_preview.build([(source, statement, f"if false {{ {statement} }}")], a4=True)
                 assert check_update(control, world) == name, f"removing Update {name} was not detected"
                 print(f"PASS Update frontlight {name} negative control")
+    # Each sleep starts from its own first boot, so its taps and card writes repeat.
+    with host_common.native_fixture_root() as world:
+        failure = check_sleep(firmware, world)
+        assert failure is None, failure
+    print("PASS Virtual A4 sleep darkens the light before its paint and card writes; a refused sleep relights it")
+    if negative_controls(__file__):
+        for edit, expected in ((DARKEN, "the sleep picture painted under a running light"),
+                               (RELIGHT, "a refused sleep left the light off")):
+            control = rust_preview.build([edit], a4=True)
+            with host_common.native_fixture_root() as world:
+                assert check_sleep(control, world) == expected, expected
+            print(f"PASS sleep negative control: {expected}")
 
 
 if __name__ == "__main__":

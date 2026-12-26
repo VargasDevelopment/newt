@@ -674,8 +674,9 @@ fn acknowledge(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Read
 fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader,
     logical: &mut Frame, events: &mut Events<'_, '_>, completion: Option<SleepCompletion>,
 ) -> Result<(), ImageError> {
+    // Before the sleep paint and card work, so the boost never loads the supply under them.
     #[cfg(feature = "a4")]
-    home.light.end_breath(&mut home.bus.board);
+    home.light.darken(&mut home.bus.board);
     let now = home.bus.board.millis();
     let Events { queue, control, task, action: trace } = events;
     let entered = task.with_suspended(|suspended, input| newt_c3_board::with_power_press(&input, |power_press| {
@@ -732,6 +733,8 @@ fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader
             },
             &mut |home, wake_requested| reader.prepare_sleep(home, ui, logical, &mut events, wake_requested));
         if !entered {
+            #[cfg(feature = "a4")]
+            home.light.cancel(&mut home.bus.board);
             app::wake(&mut ui.app);
             let now = home.bus.board.millis();
             reader.cancel_sleep(home, now);

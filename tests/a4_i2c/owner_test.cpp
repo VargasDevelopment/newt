@@ -66,7 +66,10 @@ std::array<uint8_t, 24> touch_frame;
 // Full PCF8563 register bank (0x00..0x0f); POR sets CLKOUT=0x80 (32.768 kHz on).
 std::array<uint8_t, 16> clock_registers{0x00, 0x00, 0x59, 0x58, 0x23, 0x29, 4, 2, 0x24, 0, 0, 0, 0, 0x80, 0, 0};
 int clock_refused_register = -1;
-std::array<uint8_t, 256> light_registers{};
+// The LM3630A resets asleep: SLEEP_CMD and SLEEP_STATUS set.
+std::array<uint8_t, 256> light_registers{0xc0};
+// Control reads that still report sleep after SLEEP_CMD clears.
+unsigned light_wake_reads;
 // A CW2015 awake with stock's profile (FreeInk CW2015_BATINFO, checked by
 // the battery test) resident, as on every boot after the first upload.
 const std::array<uint8_t, 256> gauge_registers = [] {
@@ -280,6 +283,7 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t* byt
         }
 #endif
         touch_asleep = count == 2 && bytes[0] == 0xe0 && bytes[1] == 0x88;
+        if (touch_asleep) sleep_steps += "touch asleep; ";
     } else if (device->address == 0x51) {
         const uint8_t reg = bytes[0];
         assert((reg == ClockControl1Reg && count == 2) || (reg == ClockClkoutReg && count == 2) ||
@@ -332,7 +336,16 @@ esp_err_t i2c_master_transmit(i2c_master_dev_handle_t device, const uint8_t* byt
             next_result = ESP_ERR_TIMEOUT;
         }
         if (next_result == ESP_OK || landed) {
-            light_registers[bytes[0]] = bytes[1];
+            auto& status = light_registers[0x00];
+            if (bytes[0] == 0x00) {
+                const bool asleep = (bytes[1] & 0x80) || light_wake_reads;
+                status = uint8_t((bytes[1] & ~0x40) | (asleep ? 0x40 : 0));
+            } else if ((bytes[0] != 0x03 && bytes[0] != 0x04) || !(status & 0x40)) {
+                light_registers[bytes[0]] = bytes[1];  // A sleeping chip drops brightness.
+            }
+            char step[16];
+            std::snprintf(step, sizeof(step), "%02x=%02x; ", bytes[0], bytes[1]);
+            sleep_steps += step;
 #ifdef NEWT_PREVIEW_A4
             trace_light("reg %02x %02x %u\n", bytes[0], bytes[1], nb_millis());
 #endif
@@ -373,6 +386,8 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t device, const uint
             std::copy(touch_frame.begin(), touch_frame.end(), data);
         } else if (device->address == 0x36) {
             *data = light_registers[*reg];
+            auto& status = light_registers[0x00];
+            if (*reg == 0x00 && !(status & 0x80) && light_wake_reads && --light_wake_reads == 0) status &= uint8_t(~0x40);
         } else if (device->address == 0x62) {
             std::copy_n(gauge_registers.begin() + *reg, received, data);
         } else {
@@ -403,7 +418,11 @@ extern "C" void preview_a4_select() {
     assert(gauge_presence() == GaugePresence::Present && "virtual A4 lost its gauge");
 }
 
-extern "C" void preview_a4_light_pin(int high) { trace_light("hwen %d %u\n", high, nb_millis()); }
+// a4.frontlight.trace=1 also puts each enable-pin change in the card and panel trace.
+extern "C" void preview_a4_light_pin(int high) {
+    trace_light("hwen %d %u\n", high, nb_millis());
+    if (preview_conf_is("a4.frontlight.trace", "1")) preview_trace_panel(high ? "light-on" : "light-off");
+}
 
 extern "C" void preview_a4_paint() { discard_boot_clock(); }
 extern "C" void preview_a4_sleep() { prepare_peripherals_for_sleep(); }
@@ -641,12 +660,12 @@ void clients_test() {
     // 1% fully cool is level 2, raised to the floor on the cool bank alone.
     assert(set_frontlight(true, 1, 0) == ESP_OK && light_on);
     assert(light_registers[0x03] == 0 && light_registers[0x04] == 4 && "1% stayed dark");
-    assert(light_registers[0x00] == 0x42 && "dark bank enabled");
+    assert(light_registers[0x00] == 0x02 && "dark bank enabled");
     assert(light_registers[0x01] == 0x18 && light_registers[0x05] == 0xf0 && light_registers[0x06] == 0xf0);
     assert(light_registers[0x50] == 3 && light_registers[0x02] == 0x38);
     // 40% and 60% of full current: 255 - 35.8 ln(2.5) and 255 - 35.8 ln(5/3).
     assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x03] == 222 &&
-           light_registers[0x04] == 237 && light_registers[0x00] == 0x46 && "warmth dimmed the light");
+           light_registers[0x04] == 237 && light_registers[0x00] == 0x06 && "warmth dimmed the light");
     // 1% to 99% warm swaps (90, 255) for (255, 90). A missed second write must
     // not leave both banks at 255.
     assert(set_frontlight(true, 100, 1) == ESP_OK && light_registers[0x03] == 90 && light_registers[0x04] == 255);
@@ -667,20 +686,20 @@ void clients_test() {
     assert(set_frontlight(true, 100, 99) == ESP_OK && light_registers[0x03] == 255 && light_registers[0x04] == 90);
     // A missed Control write is rewritten even when the same mask is asked again.
     refused_register = 0x00;
-    assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && light_registers[0x00] == 0x46);
-    assert(set_frontlight(true, 100, 100) == ESP_OK && light_registers[0x00] == 0x44
+    assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && light_registers[0x00] == 0x06);
+    assert(set_frontlight(true, 100, 100) == ESP_OK && light_registers[0x00] == 0x04
            && "a missed Control write left a bank enabled");
-    assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x00] == 0x46);
+    assert(set_frontlight(true, 100, 40) == ESP_OK && light_registers[0x00] == 0x06);
     landed_failure = 0x00;
-    assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && light_registers[0x00] == 0x44);
+    assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && light_registers[0x00] == 0x04);
     // The retry rewrites Control alone: a setup write that would fail now
     // must not cut the lit chip's power.
     refused_register = 0x50;
-    assert(set_frontlight(true, 100, 40) == ESP_OK && light_on && light_registers[0x00] == 0x46
+    assert(set_frontlight(true, 100, 40) == ESP_OK && light_on && light_registers[0x00] == 0x06
            && "a landed failed write left a bank disabled");
     refused_register = -1;
     assert(set_frontlight(true, 100, 100) == ESP_OK && light_registers[0x03] == 255 &&
-           light_registers[0x04] == 0 && light_registers[0x00] == 0x44 && "dark bank enabled");
+           light_registers[0x04] == 0 && light_registers[0x00] == 0x04 && "dark bank enabled");
     during_operation = [] {
         assert(set_frontlight(true, 50, 50) == ESP_ERR_TIMEOUT && light_on && light_registers[0x03] == 255
                && "a missed update changed the light");
@@ -688,6 +707,26 @@ void clients_test() {
     TouchPoint point{};
     assert(poll_touch(point) == Contact::Lift);
     assert(set_frontlight(true, 0, 40) == ESP_OK && !light_on);
+    assert(set_frontlight(true, 60, 40) == ESP_OK && light_on);
+    // Off is stock's order, and one refused write skips no later step.
+    sleep_steps.clear();
+    refused_register = 0x03;
+    assert(set_frontlight(false, 60, 40) == ESP_OK && !light_on);
+    assert(sleep_steps == "04=00; 00=00; 00=80; light off; wait 1; " && "off cut a running light");
+    sleep_steps.clear();
+    assert(set_frontlight(false, 60, 40) == ESP_OK && sleep_steps == "light off; " && "a dark light was written");
+    // The ramps are set before the chip wakes, and the banks only once it has:
+    // a sleeping chip drops them.
+    sleep_steps.clear();
+    light_wake_reads = 3;
+    assert(set_frontlight(true, 100, 100) == ESP_OK && light_registers[0x03] == 255 && "banks written to a sleeping light");
+    assert(sleep_steps == "light on; wait 2; 50=03; 01=18; 02=38; 05=f0; 06=f0; 07=09; 08=09; 00=40; "
+                          "wait 1; wait 1; wait 1; 04=00; 03=ff; 00=04; " && "the light came on without its soft ramp");
+    assert(set_frontlight(false, 0, 0) == ESP_OK);
+    // A chip that never wakes is refused, in bounded time, for the caller to retry.
+    light_wake_reads = 100;
+    assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && !light_on && "a sleeping light was called lit");
+    light_wake_reads = 0;
     assert(set_frontlight(true, 60, 40) == ESP_OK && light_on);
     assert(set_frontlight(false, 60, 40) == ESP_OK && !light_on);
 
@@ -1162,11 +1201,18 @@ int main() {
     std::puts("PASS A4 Reading loan, RTC, B/W and gray paint, buttons and restart");
     clients_test();
     assert(light_on);
+    isolated([] {
+        next_result = reset_result = ESP_ERR_TIMEOUT;
+        prepare_peripherals_for_sleep();
+        assert(!light_on && "a dead bus: sleep left the light on");
+    });
     sleep_steps.clear();
     prepare_peripherals_for_sleep();
     assert(!light_on && "sleep left the light on");
     assert(touch_asleep && "sleep left touch awake");
-    assert(sleep_steps == "hold 3; hold 12; route; hold 4; " && "sleep routed the wake pad out of order");
+    const std::string shutdown = "03=00; 04=00; 00=00; 00=80; light off; wait 1; touch asleep; ";
+    assert(sleep_steps.rfind(shutdown, 0) == 0 && "sleep cut a running light");
+    assert(sleep_steps == shutdown + "hold 3; light off; hold 12; route; hold 4; " && "sleep routed the wake pad out of order");
     assert(latch_held && latch_high && latch_output);
     latch_output = latch_high = latch_released = false;
     assert_power_latch();
