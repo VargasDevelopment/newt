@@ -39,12 +39,12 @@ def crc32(data: bytes) -> int:
     return zlib.crc32(data) & 0xffffffff
 
 
-def boot(firmware, world, keys, clock=(2026, 11, 3, 12, 0), clock_unset=False, extra_conf=None):
+def boot(firmware, world, keys, clock=(2026, 11, 3, 12, 0), clock_unset=False, extra_conf=None, boot_kind="power-on"):
     preview_driver.fresh(world)
     preview_driver.set_clock(world, clock_unset, clock)
     (world / "fixture.conf").unlink(missing_ok=True)
     preview_driver.write_conf(world, {"telemetry": "sample", **(extra_conf or {})})
-    _, serial = rust_preview.run(firmware, world, keys)
+    _, serial = rust_preview.run(firmware, world, keys, boot_kind=boot_kind)
     receipt = world / "receipt.txt"
     fields = dict(re.findall(r"([a-z_]+)=(\d+)", receipt.read_text())) if receipt.exists() else {}
     return fields, serial
@@ -407,7 +407,8 @@ def section_3_1_and_budget(firmware):
 
         # 7. Edited EPUB (valid EPUB with changed chapter content -> different size & digest) ->
         #    AUTOMATICALLY hashes new bytes -> clean empty state (NO false old stats!),
-        #    and restoring original bytes restores alltime_frame without reopening!
+        #    opening starts a distinct digest record, and restoring original bytes
+        #    automatically reloads alltime_frame without reopening!
         import zipfile
         sd_before = {p.name for p in stats_dir.iterdir() if p.name.startswith("sd")}
         with zipfile.ZipFile(renamed) as src, zipfile.ZipFile(world / "edited.epub", "w", zipfile.ZIP_STORED) as dst:
@@ -421,16 +422,34 @@ def section_3_1_and_budget(firmware):
         boot(firmware, world, OPEN_STATS)
         assert (world / "frame.pbm").read_bytes() == empty_frame, \
             "Edited EPUB must show clean empty state (not old book's stats)"
-        # Restore original bytes -> automatically shows alltime_frame again!
+        boot(firmware, world, [CONFIRM, CONFIRM, RIGHT, 7, BACK, BACK])
+        sd_after = {p.name for p in stats_dir.iterdir() if p.name.startswith("sd")}
+        new_sd = sd_after - sd_before
+        assert len(new_sd) == 1, f"Edited EPUB did not create a distinct digest record: {sd_before} -> {sd_after}"
+        boot(firmware, world, OPEN_STATS)
+        edited_fresh = (world / "frame.pbm").read_bytes()
+        assert edited_fresh not in (alltime_frame, empty_frame), \
+            "Edited EPUB must start fresh history (not old stats or empty)"
+        new_hex = next(iter(new_sd))[2:-4]
+        for p in (
+            stats_dir / f"sd{new_hex}.nrs",
+            stats_dir / f"sb{new_hex}.nrs",
+            world / "card/Newt/State" / f"nb{new_hex}.nrs",
+        ):
+            p.unlink(missing_ok=True)
+        # Restore original bytes -> automatically hashes & reloads alltime_frame WITHOUT reopening!
         renamed.write_bytes(saved_bytes)
         os.utime(renamed, (saved_stat.st_atime, saved_stat.st_mtime))
         boot(firmware, world, OPEN_STATS)
         assert (world / "frame.pbm").read_bytes() == alltime_frame, \
             "Restored original EPUB did not automatically reload historical stats"
 
-        # 8. Sleep in Book stats -> visit dropped, wake shows Home!
+        # 8. Sleep in Book stats -> exits with sleep, visit dropped, deep-sleep wake shows Home!
         boot(firmware, world, OPEN_STATS + [POWER])
-        fields, _ = boot(firmware, world, [])
+        assert (world / "exit.txt").read_text().strip() == "sleep", \
+            f"Power in Book stats did not sleep: {(world / 'exit.txt').read_text()!r}"
+        fields, _ = boot(firmware, world, [], boot_kind="deep-sleep")
+        assert (world / "exit.txt").read_text().strip() == "idle"
         assert fields["screen"] == HOME, f"Wake after sleep in Book stats did not land on Home: {fields}"
 
         # 9. CrossInk import display: inject imported totals into NWTD -> All time & Time of day change
@@ -877,8 +896,8 @@ def static_and_negative_controls():
     # Negative control 1: Reading the EPUB on the hinted fast path must be caught by 0-EPUB-read check.
     read_epub_mutation = (
         "reader_book_details.rs",
-        "SourceHintLookup::Matched => {}",
-        "SourceHintLookup::Matched => { let mut p = io.port(); if let Ok(fd) = newt_native_storage::Native::open(&mut p, path, newt_native_storage::Open::SourceReadOnly) { let mut b = [0u8; 64]; let _ = newt_native_storage::Native::read(&mut p, fd, &mut b); let _ = newt_native_storage::Native::close(&mut p, fd); } }",
+        "SourceHintLookup::Matched => {",
+        "SourceHintLookup::Matched => { { let mut p = io.port(); if let Ok(fd) = newt_native_storage::Native::open(&mut p, path, newt_native_storage::Open::SourceReadOnly) { let mut b = [0u8; 64]; let _ = newt_native_storage::Native::read(&mut p, fd, &mut b); let _ = newt_native_storage::Native::close(&mut p, fd); } }",
     )
     # Negative control 2: Writing to /Newt/Stats inside book_stats must be caught by State/Stats read-only check.
     write_mutation = (

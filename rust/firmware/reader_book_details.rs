@@ -267,6 +267,13 @@ impl Book {
 const HASH_CHUNK_BYTES: usize = super::cover_producer::io::CRC_BYTES;
 const _: () = assert!(newt_core::frame::FRAME_BYTES >= HASH_CHUNK_BYTES);
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum StopReason {
+    None,
+    User,
+    TimedOut,
+}
+
 struct StatsStop<'a, 'q> {
     queue: &'a UiQueue<'q>,
     control: &'a UiControl<'q>,
@@ -274,9 +281,16 @@ struct StatsStop<'a, 'q> {
 }
 
 impl StatsStop<'_, '_> {
-    fn cancelled_by_user(&self) -> bool {
-        self.queue.panel_pending()
-            || (self.control.cancelled_at(millis()) && !self.control.timed_out())
+    fn reason(&self) -> StopReason {
+        let now = millis();
+        let _ = self.control.cancelled_at(now);
+        if self.queue.panel_pending() || self.control.snapshot(now).reason & 1 != 0 {
+            StopReason::User
+        } else if self.control.timed_out() {
+            StopReason::TimedOut
+        } else {
+            StopReason::None
+        }
     }
 }
 
@@ -295,12 +309,6 @@ impl Authority for StatsStop<'_, '_> {
     }
 }
 
-enum HashDigest {
-    Ok(newt_native_storage::SourceChangeHints),
-    Cancelled,
-    Unavailable,
-}
-
 /// Stream-hash an EPUB read-only into `digest` using an 8 KiB slice of `logical`
 /// (0 B stack buffer, 0 B heap). Verifies handle + pathname stability so a
 /// concurrent replacement never yields a stale digest or hint.
@@ -311,12 +319,12 @@ fn hash_epub_digest(
     logical: &mut Frame,
     stop: &StatsStop<'_, '_>,
     digest: &mut [u8; 32],
-) -> HashDigest {
+) -> Option<newt_native_storage::SourceChangeHints> {
     use newt_phased_reader::imported_revision::RevisionHasher;
     let files = Files::new(io, None);
     let mut source = Source::new(&files, stop);
     if !source.open(path, EXTERNAL_MAX_BYTES) {
-        return if stop.cancelled_by_user() { HashDigest::Cancelled } else { HashDigest::Unavailable };
+        return None;
     }
     let binding = source.binding();
     // SAFETY: book_stats runs on the live UI task under Home's SDK loan.
@@ -328,16 +336,10 @@ fn hash_epub_digest(
         && source.close()
         && !stop.stopped()
         && hash.finish(digest);
-    if ok {
-        HashDigest::Ok(newt_native_storage::SourceChangeHints {
-            bytes: binding.size as u64,
-            modified: binding.seconds,
-        })
-    } else if stop.cancelled_by_user() {
-        HashDigest::Cancelled
-    } else {
-        HashDigest::Unavailable
-    }
+    ok.then_some(newt_native_storage::SourceChangeHints {
+        bytes: binding.size as u64,
+        modified: binding.seconds,
+    })
 }
 
 /// Best-effort cache refresh of `/Newt/Cache/Imported/<8>.SHN` after a verified
@@ -465,7 +467,7 @@ impl Runtime {
         let (clock, _) = home.observe_history_clock(&mut stats.visit);
         let back = events.control.back_button();
         let mut mount_ok = true;
-        let mut user_cancelled = false;
+        let mut stop_reason = StopReason::None;
         events.control.with_open(millis(), |control, _| {
             let stop = StatsStop {
                 queue: events.queue,
@@ -481,29 +483,20 @@ impl Runtime {
                 let mut digest = [0u8; 32];
                 let mut refresh_hints = None;
                 match lookup_name_digest(io, name, path, &stop, &mut digest) {
-                    SourceHintLookup::Matched => {}
+                    SourceHintLookup::Matched => {
+                        if stop.stopped() { return; }
+                    }
                     SourceHintLookup::NoHint | SourceHintLookup::Mismatch => {
-                        match hash_epub_digest(io, path_cstr, logical, &stop, &mut digest) {
-                            HashDigest::Ok(hints) => { refresh_hints = Some(hints); }
-                            HashDigest::Cancelled => {
-                                user_cancelled = true;
-                                stats.status = BookStatsStatus::Fault(StatsAvailability::Unavailable);
-                                return;
-                            }
-                            HashDigest::Unavailable => {
-                                stats.status = BookStatsStatus::Fault(StatsAvailability::Unavailable);
-                                return;
-                            }
-                        }
+                        let Some(hints) = hash_epub_digest(io, path_cstr, logical, &stop, &mut digest) else {
+                            return;
+                        };
+                        refresh_hints = Some(hints);
                     }
                     SourceHintLookup::Newer => {
                         stats.status = BookStatsStatus::Fault(StatsAvailability::Newer);
                         return;
                     }
-                    SourceHintLookup::Error => {
-                        stats.status = BookStatsStatus::Fault(StatsAvailability::Unavailable);
-                        return;
-                    }
+                    SourceHintLookup::Error => return,
                 }
                 let load = load_book_stats_with_cross_ink_into(
                     store,
@@ -513,6 +506,7 @@ impl Runtime {
                     &crate::reader_hash::package_hash,
                     &mut stats.snap,
                 );
+                if stop.stopped() { return; }
                 stats.status = match load {
                     BookStatsLoad::Ready => {
                         stats.snap.bind_visit(&mut stats.visit, clock, system_history_days(INPUT_CAPS.touch_first()));
@@ -520,11 +514,9 @@ impl Runtime {
                     }
                     BookStatsLoad::Empty => BookStatsStatus::Empty,
                     BookStatsLoad::Newer => BookStatsStatus::Fault(StatsAvailability::Newer),
-                    BookStatsLoad::Cancelled => {
-                        user_cancelled = stop.cancelled_by_user();
+                    BookStatsLoad::Cancelled | BookStatsLoad::Unavailable => {
                         BookStatsStatus::Fault(StatsAvailability::Unavailable)
                     }
-                    BookStatsLoad::Unavailable => BookStatsStatus::Fault(StatsAvailability::Unavailable),
                 };
                 if let Some(hints) = refresh_hints
                     && matches!(load, BookStatsLoad::Ready | BookStatsLoad::Empty)
@@ -532,20 +524,22 @@ impl Runtime {
                     record_name_digest_hint(io, name, path, &digest, hints, &stop);
                 }
             });
-            // Capture Back/Power/touch that arrived during any read inside with_open
-            // (including fast-path sd* reads), because Details retires CancelBack with
-            // dispatch_back=false once with_open ends.
-            user_cancelled |= stop.cancelled_by_user();
+            // Capture Back/Power/touch or deadline expiry across every read inside
+            // with_open (including fast-path sd* reads), because Details retires
+            // CancelBack with dispatch_back=false once with_open ends.
+            stop_reason = stop.reason();
         });
         if home.bus.board.sd_mount_generation() != expected_mount || !mount_ok {
             self.drop_to_books(home, ui, logical, events);
-        } else if user_cancelled {
+        } else if stop_reason == StopReason::User {
             // Back (retired by Details' Screen::Other CancelBack), Power (dispatched
             // next as Sleep), and A4 touch (retired across the Details epoch) all
             // cancel Book stats entry cleanly; drop leading nav so Right+Back keeps
             // Book stats focused on Details and Right+Power sleeps immediately.
             events.queue.discard_navigation(back);
             *stats_slot = None;
+        } else if stop_reason == StopReason::TimedOut {
+            stats.status = BookStatsStatus::Fault(StatsAvailability::Unavailable);
         }
         true
     }

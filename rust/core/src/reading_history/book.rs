@@ -9,7 +9,7 @@ use super::{
 use crate::{
     book_days::{BOOK_BLOCK_DAYS, BOOK_IMPORT_CHECKED, BookDayBlock, BookDays, BookImported, book_block, book_window_end},
     book_days_store::load_book_days,
-    book_stats_import::{load_cross_ink_import_marker, sum_book_cross_ink},
+    book_stats_import::{CrossInkLookup, load_cross_ink_import_marker, sum_book_cross_ink},
     durable::Load,
     external_progress_store::{self, ExternalProgressStore},
     progress::Progress,
@@ -18,7 +18,6 @@ use crate::{
         StatsState, finished,
     },
     reading_stats_once::Sha256,
-    reading_stats_service::StatsResult,
     reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
     stats_clock::StatsClock,
     stats_graph_data::{StatsDayKind, stats_unknown_seconds, stats_weekday},
@@ -311,26 +310,30 @@ pub fn load_book_stats_with_cross_ink_into<B: NamespaceBackend>(
     if !matches!(loaded, BookStatsLoad::Ready | BookStatsLoad::Empty) {
         return loaded;
     }
+    // Keeping BOOK_IMPORT_CHECKED as the O(1) cutover avoids walking /Stats on
+    // every opened book (NWTD v1 flags only define BOOK_IMPORT_CHECKED).
     if out.days.flags & BOOK_IMPORT_CHECKED == 0 && !out.has_cross_ink() {
-        match load_cross_ink_import_marker(store) {
-            StatsLoad::Absent | StatsLoad::Corrupt => {}
-            StatsLoad::Unsupported => return BookStatsLoad::Newer,
-            StatsLoad::Unavailable => return BookStatsLoad::Unavailable,
-            StatsLoad::Loaded => {
-                let mut imported = BookImported::default();
-                let mut completed = false;
-                match sum_book_cross_ink(store, &out.digest, cancelled, sha256, &mut imported, &mut completed) {
-                    StatsResult::Done => {
-                        out.days.imported = imported;
-                        out.total_seconds = out.total_seconds.saturating_add(imported.seconds);
-                        out.total_pages = out.total_pages.saturating_add(imported.pages);
-                        out.total_sessions = out.total_sessions.saturating_add(imported.sessions);
-                        if completed && !finished(&out.facts) && out.facts.flags & CROSS_INK_FINISHED == 0 {
-                            out.cross_ink_completed = true;
-                        }
+        let marker = load_cross_ink_import_marker(store);
+        if let Some(err) = stats_err(marker) {
+            return err;
+        }
+        if marker == StatsLoad::Loaded {
+            let mut imported = BookImported::default();
+            let mut completed = false;
+            match sum_book_cross_ink(store, &out.digest, cancelled, sha256, &mut imported, &mut completed) {
+                CrossInkLookup::Loaded => {
+                    out.days.imported = imported;
+                    out.total_seconds = out.total_seconds.saturating_add(imported.seconds);
+                    out.total_pages = out.total_pages.saturating_add(imported.pages);
+                    out.total_sessions = out.total_sessions.saturating_add(imported.sessions);
+                    if completed && !finished(&out.facts) && out.facts.flags & CROSS_INK_FINISHED == 0 {
+                        out.cross_ink_completed = true;
                     }
-                    StatsResult::Cancelled => return BookStatsLoad::Cancelled,
-                    _ => return BookStatsLoad::Unavailable,
+                }
+                CrossInkLookup::Unsupported => return BookStatsLoad::Newer,
+                CrossInkLookup::Cancelled => return BookStatsLoad::Cancelled,
+                CrossInkLookup::Corrupt | CrossInkLookup::Unavailable => {
+                    return BookStatsLoad::Unavailable;
                 }
             }
         }
