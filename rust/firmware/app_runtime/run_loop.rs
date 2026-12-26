@@ -746,7 +746,7 @@ fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader
             let now = home.bus.board.millis();
             reader.cancel_sleep(home, now);
             let _ = home.bus.board.with_retained(|mut words| words.clear_sd_resume_magic());
-            let _ = home.bus.log.write_str("Newt sleep abandoned: wake pin unavailable\n");
+            let _ = home.bus.log.write_str("Newt sleep: no wake pin\n");
         }
         Ok::<_, ImageError>(entered)
     }))??;
