@@ -597,8 +597,8 @@ mod touch_tests {
         let issues = (0..=u8::MAX).filter_map(ReaderIssue::text_raw).map(|text| text.to_bytes());
         for notice in issues.chain([longest]) {
             let rows = newt_ui_canvas::paragraph_rows(Some(notice), 21, PAGE_WIDTH);
-            // The lower of the two pages' notes.
-            assert!(PAGE_BODY_TOP + 439 + 60 + 26 + rows * 30 <= PAGE_BOTTOM, "{rows} rows are clipped");
+            // The lower of the two pages' notes; `paragraph` steps 30 px and clips a row by its own 26.
+            assert!(PAGE_BODY_TOP + 439 + 60 + 26 + (rows - 1) * 30 + 26 <= PAGE_BOTTOM, "{rows} rows are clipped");
         }
     }
 
