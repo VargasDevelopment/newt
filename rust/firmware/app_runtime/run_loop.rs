@@ -381,6 +381,10 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 }
             }
             let vertical = matches!(button, Some(4 | 5));
+            // Every sleep starts here. The light goes out before the reader's exit writes and
+            // the sleep paint, so the boost never loads the supply under them.
+            #[cfg(feature = "a4")]
+            if action == Action::Sleep { home.light.darken(&mut home.bus.board); }
             let dispatched = ui.dispatch(home, reader, logical, action, vertical, physical, events)?;
             #[cfg(feature = "dev-usb")]
             { timer_wake = !physical && button == Some(dev_usb::SLEEP_TIMER_BUTTON); }
@@ -395,6 +399,11 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
             // Release the open's stack before leasing statistics and committing progress.
             // Complete the pair before another input can change the acknowledged page.
             reader.publish_accepted_open(home, ui, logical, events);
+            // A failed or timed-out reader exit can answer Power without sleeping.
+            #[cfg(feature = "a4")]
+            if action == Action::Sleep && ui.app.screen != Screen::Sleeping {
+                home.light.cancel(&mut home.bus.board);
+            }
             if zone_move { moved |= dispatched.changed; } else { changed |= dispatched.changed; }
             if INPUT_CAPS.touch.is_some() {
                 let leavable = ui.app.screen != Screen::Home && ui.app.screen != Screen::Sleeping;
@@ -674,9 +683,6 @@ fn acknowledge(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &impl Read
 fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader,
     logical: &mut Frame, events: &mut Events<'_, '_>, completion: Option<SleepCompletion>,
 ) -> Result<(), ImageError> {
-    // Before the sleep paint and card work, so the boost never loads the supply under them.
-    #[cfg(feature = "a4")]
-    home.light.darken(&mut home.bus.board);
     let now = home.bus.board.millis();
     let Events { queue, control, task, action: trace } = events;
     let entered = task.with_suspended(|suspended, input| newt_c3_board::with_power_press(&input, |power_press| {
@@ -739,7 +745,7 @@ fn sleep(home: &mut Home<'_>, ui: &mut Application<'_>, reader: &mut impl Reader
             let now = home.bus.board.millis();
             reader.cancel_sleep(home, now);
             let _ = home.bus.board.with_retained(|mut words| words.clear_sd_resume_magic());
-            ui.info.wake = Some(b"sleep wake pin unavailable");
+            let _ = home.bus.log.write_str("Newt sleep abandoned: wake pin unavailable\n");
         }
         Ok::<_, ImageError>(entered)
     }))??;
