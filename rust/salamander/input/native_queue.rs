@@ -14,10 +14,17 @@ impl UiQueue<'_> {
         None
     }
 
+    /// Observe pending touch-panel input without taking an event.
+    pub fn panel_pending(&self) -> bool {
+        #[cfg(feature = "a4")]
+        { crate::a4_panel::pending() }
+        #[cfg(not(feature = "a4"))]
+        { false }
+    }
+
     /// Observe pending input without taking an event.
     pub fn pending(&self) -> bool {
-        #[cfg(feature = "a4")]
-        if crate::a4_panel::pending() { return true; }
+        if self.panel_pending() { return true; }
         // SAFETY: the live endpoint holds the same synchronized FreeRTOS queue;
         // this scalar query neither removes an event nor retains a loan.
         unsafe { np_pending(self.queue.as_ptr()) != 0 }

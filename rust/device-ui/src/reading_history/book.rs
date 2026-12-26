@@ -15,10 +15,10 @@ use crate::{
 use newt_core::{
     app::Action,
     reading_history::{
-        BookEmptyReason, BookStatsSnapshot, BookTimeOfDay, CivilDate, HistoryCalendar, HistoryDays,
+        BookStatsSnapshot, BookTimeOfDay, CivilDate, HistoryCalendar, HistoryDays,
         HistoryVisit,
     },
-    reading_stats::finished,
+    reading_stats::{DAY_UNDATED, finished},
 };
 use newt_system_ui::{ButtonStyle, Card, HitTargetSink, SystemButtons};
 
@@ -29,7 +29,7 @@ pub enum BookStatsContent<'a> {
     Calendar(&'a HistoryCalendar),
     TimeOfDay(&'a BookTimeOfDay),
     Undated,
-    Empty(BookEmptyReason),
+    Empty,
     Fault(StatsAvailability),
 }
 
@@ -51,7 +51,7 @@ pub fn render_book_stats_to(
     targets: &mut impl HitTargetSink,
 ) {
     let buttons = match *content {
-        BookStatsContent::Empty(_) => SystemButtons::back_confirm(b"Back", (!TOUCH).then_some(b"Open".as_slice())),
+        BookStatsContent::Empty => SystemButtons::back_confirm(b"Back", (!TOUCH).then_some(b"Open".as_slice())),
         BookStatsContent::Fault(avail) => history_buttons(visit, avail),
         _ => history_buttons(visit, StatsAvailability::Ready),
     };
@@ -69,8 +69,8 @@ pub fn render_book_stats_to(
         BookStatsContent::Undated => {
             foot_line(page.canvas(), CONTENT_TOP + 24, b"No dated Newt reading is available.");
         }
-        BookStatsContent::Empty(reason) => {
-            render_book_empty_body(page.canvas(), *reason);
+        BookStatsContent::Empty => {
+            render_book_empty_body(page.canvas());
             if TOUCH {
                 page.touch_button(
                     Card { x: PAGE_LEFT, y: 654, width: PAGE_WIDTH, height: 56 },
@@ -121,7 +121,14 @@ fn render_book_all_time(c: &mut UiCanvas<'_>, snap: &BookStatsSnapshot) {
     top += pitch;
     day_row(c, top, b"Last read", Some(snap.facts.last_day));
     top += pitch;
-    day_row(c, top, b"Finished", finished(&snap.facts).then(|| stats_finish_day(&snap.facts)));
+    let finish_day = if finished(&snap.facts) {
+        Some(stats_finish_day(&snap.facts))
+    } else if snap.cross_ink_completed {
+        Some(DAY_UNDATED)
+    } else {
+        None
+    };
+    day_row(c, top, b"Finished", finish_day);
     top += pitch;
     if snap.has_cross_ink() {
         {
@@ -144,37 +151,18 @@ const SECRET_BODY: &[&[u8]] = &[
     b"Nothing to show yet, and the book",
     b"isn't telling. Open it and find out.",
 ];
-const READ_BEFORE_NOTE: &[&[u8]] = &[
-    b"Read it before? Open it once",
-    b"and its history comes back.",
-];
-const MISMATCH_HEADLINE: &[u8] = b"Have we met?";
-const MISMATCH_BODY: &[&[u8]] = &[
-    b"This file looks new to Newt. If it's a book",
-    b"you've read, open it once and its",
-    b"history comes back.",
-];
 
 #[inline(never)]
-fn render_book_empty_body(c: &mut UiCanvas<'_>, reason: BookEmptyReason) {
-    let (headline, lines, note): (&[u8], &[&[u8]], &[&[u8]]) = match reason {
-        BookEmptyReason::NoHint => (SECRET_HEADLINE, SECRET_BODY, READ_BEFORE_NOTE),
-        BookEmptyReason::NoRecords => (SECRET_HEADLINE, SECRET_BODY, &[]),
-        BookEmptyReason::Mismatch => (MISMATCH_HEADLINE, MISMATCH_BODY, &[]),
-    };
+fn render_book_empty_body(c: &mut UiCanvas<'_>) {
     let mid = PAGE_LEFT + PAGE_WIDTH / 2;
     let top = CONTENT_TOP + if TOUCH { 34 } else { 62 };
     pond(c, mid, top);
     let mut y = top + 196;
-    calendar::centered(c, mid, y, headline, 32, true);
+    calendar::centered(c, mid, y, SECRET_HEADLINE, 32, true);
     y += 50;
-    for (block, size, step) in [(lines, 21, 30), (note, 17, 24)] {
-        if block.is_empty() { continue; }
-        for &s in block {
-            calendar::centered(c, mid, y, s, size, false);
-            y += step;
-        }
-        y += 16;
+    for &s in SECRET_BODY {
+        calendar::centered(c, mid, y, s, 21, false);
+        y += 30;
     }
 }
 
@@ -224,12 +212,8 @@ mod tests {
     fn empty_copy_fits_narrower_x3_column() {
         const X3_WIDTH: i32 = 476;
         assert!(width(SECRET_HEADLINE, 32, true) <= X3_WIDTH);
-        assert!(width(MISMATCH_HEADLINE, 32, true) <= X3_WIDTH);
-        for &line in SECRET_BODY.iter().chain(MISMATCH_BODY.iter()) {
+        for &line in SECRET_BODY {
             assert!(width(line, 21, false) <= X3_WIDTH);
-        }
-        for &line in READ_BEFORE_NOTE {
-            assert!(width(line, 17, false) <= X3_WIDTH);
         }
         assert!(width(b"Minutes by weekday in Newt (last 12 months)", 17, true) <= X3_WIDTH);
         assert!(width(b"Minutes by weekday in Newt (newest 6 blocks)", 17, true) <= X3_WIDTH);

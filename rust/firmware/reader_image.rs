@@ -149,21 +149,25 @@ fn book_path<'a>(name: &[u8], buf: &'a mut [u8; BOOK_PATH_BYTES]) -> Option<&'a 
     core::ffi::CStr::from_bytes_until_nul(buf).ok()?.to_str().ok()
 }
 
+pub(crate) fn book_route_key<'a>(name: &[u8], key: &'a mut [u8; 64]) -> Option<&'a str> {
+    let filename = newt_core::library_name::name_bytes(name)
+        .and_then(|name| core::str::from_utf8(name).ok())?;
+    let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
+    crate::reader_book::route_key(filename, &mut hash, key)
+}
+
 #[inline(never)]
 pub(crate) fn lookup_name_digest(io: &newt_native_io::UiIo, name: &[u8], path: &str,
     cancel: &dyn newt_native_storage::Authority, digest: &mut [u8; 32],
 ) -> newt_native_storage::SourceHintLookup {
     use newt_native_storage::{Kind, Native, ReaderSourceHints,
         ReaderSourceHintsState, RouteState, SourceChangeHints, SourceHintLookup};
-    let Some(filename) = newt_core::library_name::name_bytes(name)
-        .and_then(|name| core::str::from_utf8(name).ok()) else { return SourceHintLookup::Error; };
+    let mut key = [0; 64];
+    let Some(key) = book_route_key(name, &mut key) else { return SourceHintLookup::Error; };
     let mut native = io.port();
     let Ok(stat) = native.stat(path, false) else { return SourceHintLookup::Error; };
     if stat.kind != Kind::Regular || stat.size < 0 { return SourceHintLookup::Error; }
     let hints = SourceChangeHints { bytes: stat.size as u64, modified: stat.seconds };
-    let mut key = [0; 64];
-    let mut hash = crate::reader_hash::PackageHasher::from_live_sdk();
-    let Some(key) = crate::reader_book::route_key(filename, &mut hash, &mut key) else { return SourceHintLookup::Error; };
     let state = RouteState::new(crate::reader_book::CACHE_ROOT, key);
     let route = state.lend(cancel, millis);
     let mut state = ReaderSourceHintsState::new(&mut native, &route);
