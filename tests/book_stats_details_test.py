@@ -19,151 +19,15 @@ import preview_driver
 import rust_preview
 from a4_touch_journey_test import panel_tap
 from book_stats_auto_lookup_cases import (
-    epub_read_bytes, non_cache_hint_writes, run_crossink_unopened_cases,
-    run_large_invariance_and_cancel_cases, snapshot_tree_hashes,
+    run_crossink_unopened_cases, run_large_invariance_and_cancel_cases,
 )
-from library_preview_test import DETAILS, HOLD_OPEN, LIBRARY, READING, HOME, firmware_of, write_large_epub
-
-BACK, CONFIRM, LEFT, RIGHT, UP, DOWN, POWER = 0, 1, 2, 3, 4, 5, 6
-OPEN_STATS = DETAILS + [RIGHT, CONFIRM]  # Books -> Hold Confirm -> Next (Book stats) -> Confirm
-
-
-def fnv1a(data: bytes) -> int:
-    h = 0x811c9dc5
-    for b in data:
-        h = ((h ^ b) * 0x01000193) & 0xffffffff
-    return h
-
-
-def crc32(data: bytes) -> int:
-    return zlib.crc32(data) & 0xffffffff
-
-
-def boot(firmware, world, keys, clock=(2026, 11, 3, 12, 0), clock_unset=False, extra_conf=None, boot_kind="power-on"):
-    preview_driver.fresh(world)
-    preview_driver.set_clock(world, clock_unset, clock)
-    (world / "fixture.conf").unlink(missing_ok=True)
-    preview_driver.write_conf(world, {"telemetry": "sample", **(extra_conf or {})})
-    _, serial = rust_preview.run(firmware, world, keys, boot_kind=boot_kind)
-    receipt = world / "receipt.txt"
-    fields = dict(re.findall(r"([a-z_]+)=(\d+)", receipt.read_text())) if receipt.exists() else {}
-    return fields, serial
-
-
-def make_world(firmware, world, epub_bytes=None, rel="Newt/Books/sample.epub", a4=False):
-    preview_driver.world(firmware, world, preview_driver.parse(["--library-fixture", "empty", "--telemetry", "sample"]), a4)
-    book = world / "card" / rel
-    book.parent.mkdir(parents=True, exist_ok=True)
-    book.write_bytes(preview_driver.SAMPLE.read_bytes() if epub_bytes is None else epub_bytes)
-    return book
-
-
-def record_reading_sessions(firmware, world, sessions):
-    """Run real firmware reading sessions on (year, month, day, hour, minute) timestamps
-    so real NWTR, NWTB, NWTD, NWTE, and NTSH0002 source hints are written by firmware."""
-    for idx, ts in enumerate(sessions):
-        # Home -> Books -> open book -> read pages with clock advance -> Back to Home
-        # Key 7 is sleep/advance in preview_driver? No: use key 7? Wait: 3=Next page, 7=1-min advance!
-        keys = [CONFIRM, CONFIRM, RIGHT, 7, RIGHT, 7, RIGHT, BACK] if idx == 0 else [CONFIRM, RIGHT, 7, RIGHT, BACK]
-        # On subsequent boots Home has Read focused on row 0? Wait: Home row 0 is Books; press Read or Books->Open.
-        keys = [CONFIRM, CONFIRM, RIGHT, 7, RIGHT, 7, BACK, BACK]
-        boot(firmware, world, keys, clock=ts)
-
-
-def parse_trace_segments(trace_path: Path):
-    """Return one list of trace lines per completed paint (lines before each 'paint /newt-sd/Newt')."""
-    if not trace_path.exists():
-        return []
-    segs, cur = [], []
-    for line in trace_path.read_text().splitlines():
-        if line == "paint /newt-sd/Newt":
-            segs.append(cur)
-            cur = []
-        else:
-            cur.append(line)
-    return segs
-
-
-def trace_stats(lines):
-    opened = set()
-    read_bytes = 0
-    read_calls = 0
-    writes = []
-    epub_reads = []
-    stats_lists = []
-    for line in lines:
-        if line.startswith("open "):
-            opened.add(line[5:])
-        elif line.startswith("read-bytes "):
-            parts = line.split(" ", 2)
-            read_bytes += int(parts[1])
-            read_calls += 1
-            if parts[2].lower().endswith(".epub"):
-                epub_reads.append(line)
-        elif line.startswith("card-write ") or line.startswith("card-create ") or line.startswith("card-unlink ") or line.startswith("card-rename "):
-            writes.append(line)
-        elif line.startswith("list ") and "/Stats" in line:
-            stats_lists.append(line)
-    return {
-        "files": opened,
-        "read_bytes": read_bytes,
-        "read_calls": read_calls,
-        "writes": writes,
-        "epub_reads": epub_reads,
-        "stats_lists": stats_lists,
-    }
-
-
-def crc32c(data: bytes) -> int:
-    crc = 0xffffffff
-    for b in data:
-        crc ^= b
-        for _ in range(8):
-            crc = (crc >> 1) ^ (0x82f63b78 if (crc & 1) else 0)
-    return crc ^ 0xffffffff
-
-
-def patch_nrs_payload(path: Path, mutate, inner_fnv1a: bool = True):
-    """Modify every valid NRSK slot in an .nrs file and reseal inner FNV-1a (if requested) and outer CRC32C."""
-    raw = bytearray(path.read_bytes())
-    patched = 0
-    for i in range(2, 8):
-        off = 512 * i
-        if off + 256 > len(raw):
-            break
-        slot = bytearray(raw[off:off + 256])
-        if slot[:4] != b"NRSK" or struct.unpack_from("<I", slot, 252)[0] != crc32c(slot[:252]):
-            continue
-        length = struct.unpack_from("<I", slot, 12)[0]
-        if length < 16 or length > 232:
-            continue
-        payload = bytearray(slot[20:20 + length])
-        mutate(payload)
-        if inner_fnv1a:
-            struct.pack_into("<I", payload, length - 4, fnv1a(payload[:-4]))
-        slot[20:20 + length] = payload
-        struct.pack_into("<I", slot, 252, crc32c(slot[:252]))
-        raw[off:off + 256] = slot
-        patched += 1
-    assert patched > 0, f"no valid NRSK slot in {path}"
-    path.write_bytes(raw)
-
-
-def build_read_fixture(firmware, world, epub_bytes=None):
-    """Create a card with a book read across 3 months (Sep, Oct, Nov 2026) so
-    NWTR, NWTB, NWTD, NWTE (archive block!), and NTSH0002 hint all exist."""
-    book = make_world(firmware, world, epub_bytes=epub_bytes)
-    sessions = [
-        (2026, 9, 9, 8, 15),    # Morning, Sep 2026 (block 1)
-        (2026, 9, 12, 14, 30),  # Afternoon, Sep 2026
-        (2026, 10, 5, 19, 45),  # Evening, Oct 2026
-        (2026, 11, 2, 22, 10),  # Night, Nov 2026 (new 62-day block -> archives Sep/Oct!)
-        (2026, 11, 3, 9, 20),   # Morning, Nov 2026
-    ]
-    record_reading_sessions(firmware, world, sessions)
-    # Settle idle covers before tracing.
-    boot(firmware, world, [CONFIRM])
-    return book
+from book_stats_test_helpers import (
+    BACK, CONFIRM, DETAILS, DOWN, HOME, LEFT, OPEN_STATS, POWER, READING, RIGHT, UP,
+    boot, build_read_fixture, crc32c, epub_read_bytes, make_world,
+    non_cache_hint_writes, parse_trace_segments, patch_nrs_payload,
+    record_reading_sessions, snapshot_tree_hashes, trace_stats, write_large_epub,
+)
+from library_preview_test import firmware_of
 
 
 def section_3_1_and_budget(firmware):
@@ -690,8 +554,8 @@ def section_3_1_and_budget(firmware):
                 f"Queued {btn_label} failed to stop before 2nd archive block (opened {all_se_opened})"
 
     # 17-18. CrossInk-unopened (1st & 2nd visit), 2-book invariance, 4 MB latency, and cancellation/timeout cases.
-    run_crossink_unopened_cases(sys.modules[__name__], firmware, empty_frame, unavail_frame, newer_frame, trace_conf)
-    run_large_invariance_and_cancel_cases(sys.modules[__name__], firmware, small_entry_reads, unavail_frame, trace_conf)
+    run_crossink_unopened_cases(firmware, empty_frame, unavail_frame, newer_frame, trace_conf)
+    run_large_invariance_and_cancel_cases(firmware, small_entry_reads, unavail_frame, trace_conf)
 
     # 19. Non-removable book outside /Newt/Books shows 2 rows (Open book, Book stats) and opens Book stats!
     with tempfile.TemporaryDirectory(prefix="newt-bs-outside-") as td:
