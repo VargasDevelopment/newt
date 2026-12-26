@@ -1,39 +1,33 @@
 // SPDX-License-Identifier: MIT
 //! Per-book reading statistics snapshot and bounded lazy view queries.
-//! Never walks `/Newt/Stats` and never writes to storage.
+//! Never writes to storage; matched/checked books stay O(1) with zero
+//! `/Newt/Stats` walks, while unopened CrossInk books do a bounded,
+//! cancellable read-only `ci*` walk.
 #![forbid(unsafe_code)]
 
 use super::{
     ArchiveStatus, CivilDate, DayEvidence, DaysWindow, HistoryDays, HistoryHabits, HistoryVisit,
 };
 use crate::{
-    book_days::{BOOK_BLOCK_DAYS, BookDayBlock, BookDays, book_block, book_window_end},
+    book_days::{BOOK_BLOCK_DAYS, BOOK_IMPORT_CHECKED, BookDayBlock, BookDays, BookImported, book_block, book_window_end},
     book_days_store::load_book_days,
+    book_stats_import::{CrossInkLookup, load_cross_ink_import_marker, sum_book_cross_ink},
     durable::Load,
     external_progress_store::{self, ExternalProgressStore},
     progress::Progress,
     reading_stats::{
-        BookFacts, DAY_UNSET, FIRST_DAY, LAST_DAY, STREAK_SECONDS, StatsDigest,
+        BookFacts, CROSS_INK_FINISHED, DAY_UNSET, FIRST_DAY, LAST_DAY, STREAK_SECONDS, StatsDigest,
         StatsState, finished,
     },
+    reading_stats_once::Sha256,
     reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
     stats_clock::StatsClock,
     stats_graph_data::{StatsDayKind, stats_unknown_seconds, stats_weekday},
+    stats_service_backend::NamespaceBackend,
 };
 
 /// Weekday bars read at most the newest six archived 62-day blocks (~12 months).
 pub const BOOK_WEEKDAY_MAX_ARCHIVE_BLOCKS: usize = 6;
-
-/// Why a book's stats page shows an empty state rather than figures.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BookEmptyReason {
-    /// No saved source hint exists for this filename (never opened, renamed, or CrossInk before first open).
-    NoHint,
-    /// Source hint matched the EPUB, but no reading records exist yet (e.g. opened under a minute).
-    NoRecords,
-    /// A source hint exists for this filename, but size or modified time does not match.
-    Mismatch,
-}
 
 /// Outcome of loading one archived 62-day block (`NWTE`) for a book.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,6 +115,9 @@ pub struct BookStatsSnapshot {
     pub total_seconds: u32,
     pub total_pages: u32,
     pub total_sessions: u32,
+    /// True when a frozen CrossInk source marked this book completed and Newt
+    /// has not recorded an explicit finish/not-finished state for it.
+    pub cross_ink_completed: bool,
 }
 
 impl Default for BookStatsSnapshot {
@@ -133,6 +130,7 @@ impl Default for BookStatsSnapshot {
             total_seconds: 0,
             total_pages: 0,
             total_sessions: 0,
+            cross_ink_completed: false,
         }
     }
 }
@@ -144,6 +142,7 @@ pub enum BookStatsLoad {
     Empty,
     Newer,
     Unavailable,
+    Cancelled,
 }
 
 /// Per-book Time of day payload combining lifetime time-of-save ring and recent weekday bars.
@@ -159,12 +158,13 @@ pub struct BookTimeOfDay {
 }
 
 impl BookStatsSnapshot {
-    /// True when any CrossInk reading data (time, pages, sessions, or periods) was imported.
+    /// True when any CrossInk reading data (time, pages, sessions, periods, or completion) was imported.
     #[inline(never)]
     pub fn has_cross_ink(&self) -> bool {
         let p = self.days.imported.periods;
-        (self.days.imported.seconds | self.days.imported.pages | self.days.imported.sessions
-            | p[0] | p[1] | p[2] | p[3]) != 0
+        self.cross_ink_completed
+            || (self.days.imported.seconds | self.days.imported.pages | self.days.imported.sessions
+                | p[0] | p[1] | p[2] | p[3]) != 0
     }
 
     /// True when no reading time, pages, sessions, finish, or daily records exist for this book.
@@ -291,6 +291,70 @@ pub fn load_book_stats_snapshot_into<B: StatsBackend>(
     out.total_seconds = newt_seconds.saturating_add(out.days.imported.seconds);
     out.total_pages = progress.forward_pages.saturating_add(out.days.imported.pages);
     out.total_sessions = progress.qualified_sessions.saturating_add(out.days.imported.sessions);
+    if out.is_empty() { BookStatsLoad::Empty } else { BookStatsLoad::Ready }
+}
+
+/// Read-only complete Book stats entry load: O(1) snapshot load plus optional
+/// bounded cancellable read-only CrossInk `ci*` fold when `BOOK_IMPORT_CHECKED`
+/// is unset and `newt_import` is present on storage. Never writes to storage.
+/// Stays strictly O(1) (0 `/Stats` walks) whenever `newt_import` is absent or
+/// `BOOK_IMPORT_CHECKED` is already set.
+#[inline(never)]
+pub fn load_book_stats_with_cross_ink_into<B: NamespaceBackend>(
+    store: &mut B,
+    digest: &StatsDigest,
+    progress_absent: fn(&mut B, &str) -> bool,
+    cancelled: &mut dyn FnMut() -> bool,
+    sha256: Sha256<'_>,
+    out: &mut BookStatsSnapshot,
+) -> BookStatsLoad {
+    let loaded = load_book_stats_snapshot_into(store, digest, progress_absent, out);
+    if !matches!(loaded, BookStatsLoad::Ready | BookStatsLoad::Empty) {
+        return loaded;
+    }
+    // Keeping BOOK_IMPORT_CHECKED as the O(1) cutover avoids walking /Stats on
+    // every opened book (NWTD v1 flags only define BOOK_IMPORT_CHECKED).
+    if out.days.flags & BOOK_IMPORT_CHECKED == 0 && !out.has_cross_ink() {
+        if cancelled() {
+            return BookStatsLoad::Cancelled;
+        }
+        let mut import_record = crate::crossink_stats::ImportRecord::default();
+        let marker = load_cross_ink_import_marker(store, &mut import_record);
+        if let Some(err) = stats_err(marker) {
+            return err;
+        }
+        if marker == StatsLoad::Loaded {
+            if cancelled() {
+                return BookStatsLoad::Cancelled;
+            }
+            let mut imported = BookImported::default();
+            let mut completed = false;
+            match sum_book_cross_ink(
+                store,
+                &out.digest,
+                import_record.sources,
+                cancelled,
+                sha256,
+                &mut imported,
+                &mut completed,
+            ) {
+                CrossInkLookup::Loaded => {
+                    out.days.imported = imported;
+                    out.total_seconds = out.total_seconds.saturating_add(imported.seconds);
+                    out.total_pages = out.total_pages.saturating_add(imported.pages);
+                    out.total_sessions = out.total_sessions.saturating_add(imported.sessions);
+                    if completed && !finished(&out.facts) && out.facts.flags & CROSS_INK_FINISHED == 0 {
+                        out.cross_ink_completed = true;
+                    }
+                }
+                CrossInkLookup::Unsupported => return BookStatsLoad::Newer,
+                CrossInkLookup::Cancelled => return BookStatsLoad::Cancelled,
+                CrossInkLookup::Corrupt | CrossInkLookup::Unavailable => {
+                    return BookStatsLoad::Unavailable;
+                }
+            }
+        }
+    }
     if out.is_empty() { BookStatsLoad::Empty } else { BookStatsLoad::Ready }
 }
 
@@ -447,6 +511,7 @@ mod tests {
             total_seconds: 7200 + imported_sec,
             total_pages: 90,
             total_sessions: 4,
+            cross_ink_completed: false,
         }
     }
 
@@ -789,6 +854,7 @@ mod tests {
             total_seconds: 3000,
             total_pages: 25,
             total_sessions: 3,
+            cross_ink_completed: false,
         };
         let restored_clock = crate::stats_clock::stats_clock_for_day(may15.day(), 12);
         let mut rb_visit = HistoryVisit::default();
@@ -836,6 +902,7 @@ mod tests {
             total_seconds: 3600,
             total_pages: 24,
             total_sessions: 3,
+            cross_ink_completed: false,
         };
         let mut rb_long_reads = 0usize;
         let mut rb_long_tod = BookTimeOfDay::default();

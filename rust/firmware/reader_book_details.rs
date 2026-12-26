@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! One bounded visit, with no live descriptor between the two decisions.
-use super::{Runtime, ReaderBacking, ReaderCheckpoint, BOOK_PATH_BYTES, book_path, lookup_name_digest,
-    millis, YieldCadence, cover_producer::io::{Control, Files, Source}};
+use super::{Runtime, ReaderBacking, ReaderCheckpoint, BOOK_PATH_BYTES, book_path, book_route_key,
+    lookup_name_digest, millis, YieldCadence, cover_producer::io::{Control, Files, Source}};
 use crate::{app_image::{Application, Events, Home}, rest_app::VisitState};
 use core::ffi::CStr;
 use newt_core::{
@@ -10,16 +10,16 @@ use newt_core::{
     book_days_store::load_day_block,
     frame::{Frame, INPUT_CAPS},
     reading_history::{
-        BookArchiveLoad, BookEmptyReason, BookQueryStop, BookStatsLoad, BookStatsSnapshot,
+        BookArchiveLoad, BookQueryStop, BookStatsLoad, BookStatsSnapshot,
         BookTimeOfDay, CivilDate, HistoryCalendar, HistoryDays, HistoryDispatch, HistoryTab,
-        HistoryTap, HistoryView, HistoryVisit, load_book_stats_snapshot_into, query_book_days_into,
-        query_book_time_of_day_into, system_history_days,
+        HistoryTap, HistoryView, HistoryVisit, load_book_stats_with_cross_ink_into,
+        query_book_days_into, query_book_time_of_day_into, system_history_days,
     },
     reading_stats_store::{StatsLoad, StatsStore},
     xml_session::SourcePolicy,
 };
 use newt_device_ui::{reading_history::{BookStatsContent, render_book_stats_to}, stats::StatsAvailability};
-use newt_input_policy::{native::UiQueue, touch_dispatch::DeviceTouch};
+use newt_input_policy::{UiControl, native::UiQueue, touch_dispatch::DeviceTouch};
 use newt_library_current::{Name, library_name_file};
 use newt_library_current_ui::Details;
 use newt_native_io::{LibraryFiles, UiIo, cover::Facts};
@@ -30,7 +30,7 @@ use newt_system_ui::SystemBar;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum BookStatsStatus {
     Loaded,
-    Empty(BookEmptyReason),
+    Empty,
     Fault(StatsAvailability),
 }
 
@@ -39,6 +39,9 @@ pub struct BookStatsVisit {
     pub status: BookStatsStatus,
     pub snap: BookStatsSnapshot,
     pub pending_paint: bool,
+    /// True once this visit has painted at least one frame, so an Activation
+    /// queued during the entry lookup cannot open the book from an unshown Empty page.
+    painted: bool,
     /// Last visit actually painted on the touch panel, so a queued tap on a cancelled
     /// view change resolves against the controls still visible on screen.
     #[cfg(feature = "a4")]
@@ -97,7 +100,9 @@ impl BookStatsVisit {
                     HistoryDispatch::Sleep => BookStatsIntent::ExitToShelf,
                 }
             }
-            BookStatsStatus::Empty(_) if action == Action::Activate => BookStatsIntent::ExitToShelf,
+            BookStatsStatus::Empty if action == Action::Activate => {
+                if self.painted { BookStatsIntent::ExitToShelf } else { BookStatsIntent::Ignore }
+            }
             _ if action == Action::Back => BookStatsIntent::Leave,
             _ => BookStatsIntent::Ignore,
         }
@@ -264,6 +269,93 @@ impl Book {
     }
 }
 
+const HASH_CHUNK_BYTES: usize = super::cover_producer::io::CRC_BYTES;
+const _: () = assert!(newt_core::frame::FRAME_BYTES >= HASH_CHUNK_BYTES);
+
+struct StatsStop<'a, 'q> {
+    queue: &'a UiQueue<'q>,
+    control: &'a UiControl<'q>,
+    cadence: YieldCadence,
+}
+
+impl StatsStop<'_, '_> {
+    fn user_cancelled(&self) -> bool {
+        let now = millis();
+        let _ = self.control.cancelled_at(now);
+        self.queue.panel_pending() || self.control.snapshot(now).reason & 1 != 0
+    }
+}
+
+impl Control for StatsStop<'_, '_> {
+    fn stopped(&self) -> bool {
+        self.queue.panel_pending() || self.control.cancelled_at(millis())
+    }
+    fn yield_now(&self) {
+        self.cadence.service(millis(), || crate::app_power::delay_ms(1), millis);
+    }
+}
+
+impl Authority for StatsStop<'_, '_> {
+    fn cancelled(&self) -> bool {
+        self.stopped()
+    }
+}
+
+/// Stream-hash an EPUB read-only into `digest` using an 8 KiB slice of `logical`
+/// (0 B stack buffer, 0 B heap). Verifies handle + pathname stability so a
+/// concurrent replacement never yields a stale digest or hint.
+#[inline(never)]
+fn hash_epub_digest(
+    io: &UiIo,
+    path: &CStr,
+    logical: &mut Frame,
+    stop: &StatsStop<'_, '_>,
+    digest: &mut [u8; 32],
+) -> Option<newt_native_storage::SourceChangeHints> {
+    use newt_phased_reader::imported_revision::RevisionHasher;
+    let files = Files::new(io, None);
+    let mut source = Source::new(&files, stop);
+    if !source.open(path, EXTERNAL_MAX_BYTES) {
+        return None;
+    }
+    let binding = source.binding();
+    // SAFETY: book_stats runs on the live UI task under Home's SDK loan.
+    let mut hash = unsafe { crate::reader_hash::MbedHasher::new(None) };
+    let buf = &mut logical[..HASH_CHUNK_BYTES];
+    let ok = hash.begin()
+        && source.blocks(buf, &mut |chunk| hash.update(chunk)).is_some()
+        && source.still_bound(path)
+        && source.close()
+        && !stop.stopped()
+        && hash.finish(digest);
+    ok.then_some(newt_native_storage::SourceChangeHints {
+        bytes: binding.size as u64,
+        modified: binding.seconds,
+    })
+}
+
+/// Best-effort cache refresh of `/Newt/Cache/Imported/<8>.SHN` after a verified
+/// full-file SHA-256 hash. Never writes to State, Stats, Books, or NVS, and
+/// re-checks size/mtime stability immediately before saving.
+#[inline(never)]
+fn record_name_digest_hint(
+    io: &UiIo,
+    name: &[u8],
+    path: &str,
+    digest: &[u8; 32],
+    hints: newt_native_storage::SourceChangeHints,
+    stop: &StatsStop<'_, '_>,
+) {
+    if !hints.valid() || stop.stopped() { return; }
+    let mut key = [0; 64];
+    let Some(key) = book_route_key(name, &mut key) else { return; };
+    let mut native = io.port();
+    if super::hints::current(&mut native, path) != hints { return; }
+    let route = newt_native_storage::RouteState::new(crate::reader_book::CACHE_ROOT, key);
+    let route = route.lend(stop, millis);
+    super::hints::record(&mut native, &route, digest, hints);
+}
+
 impl Runtime {
     // Reader and cover work are synchronous on this task. Paused cover work
     // has no open file and must never resume against the rebuilt catalog.
@@ -344,7 +436,7 @@ impl Runtime {
 
     #[inline(never)]
     pub(super) fn book_stats(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
-        events: &Events<'_, '_>,
+        events: &mut Events<'_, '_>,
     ) -> bool {
         #[cfg(feature = "dev-usb")]
         let _stage = events.action.scope(crate::reader_action::ActionStage::BOOK_STATS_ENTRY);
@@ -361,40 +453,86 @@ impl Runtime {
             status: BookStatsStatus::Fault(StatsAvailability::Unavailable),
             snap: BookStatsSnapshot::default(),
             pending_paint: false,
+            painted: false,
             #[cfg(feature = "a4")]
             published_visit: None,
         });
         let (clock, _) = home.observe_history_clock(&mut stats.visit);
-        struct NoCancel;
-        impl Authority for NoCancel {
-            fn cancelled(&self) -> bool { false }
-        }
+        let back = events.control.back_button();
         let mut mount_ok = true;
-        home.with_history_store(&mut |store, io, mount| {
-            if mount != expected_mount { mount_ok = false; return; }
-            let mut buf = [0; BOOK_PATH_BYTES];
-            let Some(path) = book_path(name, &mut buf) else { return; };
-            let mut digest = [0u8; 32];
-            stats.status = match lookup_name_digest(io, name, path, &NoCancel, &mut digest) {
-                SourceHintLookup::NoHint => BookStatsStatus::Empty(BookEmptyReason::NoHint),
-                SourceHintLookup::Mismatch => BookStatsStatus::Empty(BookEmptyReason::Mismatch),
-                SourceHintLookup::Newer => BookStatsStatus::Fault(StatsAvailability::Newer),
-                SourceHintLookup::Matched => match load_book_stats_snapshot_into(
-                    store, &digest, newt_native_storage::reading_state::ReadingStateRouter::absent, &mut stats.snap,
-                ) {
+        let mut user_cancelled = false;
+        events.control.with_open(millis(), |control, _| {
+            let stop = StatsStop {
+                queue: events.queue,
+                control,
+                cadence: YieldCadence::new(),
+            };
+            home.with_history_store(&mut |store, io, mount| {
+                if mount != expected_mount { mount_ok = false; return; }
+                let mut buf = [0; BOOK_PATH_BYTES];
+                if book_path(name, &mut buf).is_none() { return; }
+                let Ok(path_cstr) = CStr::from_bytes_until_nul(&buf) else { return; };
+                let Ok(path) = path_cstr.to_str() else { return; };
+                let mut digest = [0u8; 32];
+                let mut refresh_hints = None;
+                let hint = lookup_name_digest(io, name, path, &stop, &mut digest);
+                if stop.stopped() { return; }
+                match hint {
+                    SourceHintLookup::Matched => {}
+                    SourceHintLookup::NoHint | SourceHintLookup::Mismatch => {
+                        let Some(hints) = hash_epub_digest(io, path_cstr, logical, &stop, &mut digest) else {
+                            return;
+                        };
+                        refresh_hints = Some(hints);
+                    }
+                    SourceHintLookup::Newer => {
+                        stats.status = BookStatsStatus::Fault(StatsAvailability::Newer);
+                        return;
+                    }
+                    SourceHintLookup::Error => return,
+                }
+                let load = load_book_stats_with_cross_ink_into(
+                    store,
+                    &digest,
+                    newt_native_storage::reading_state::ReadingStateRouter::absent,
+                    &mut || stop.stopped(),
+                    &crate::reader_hash::package_hash,
+                    &mut stats.snap,
+                );
+                if stop.stopped() { return; }
+                stats.status = match load {
                     BookStatsLoad::Ready => {
                         stats.snap.bind_visit(&mut stats.visit, clock, system_history_days(INPUT_CAPS.touch_first()));
                         BookStatsStatus::Loaded
                     }
-                    BookStatsLoad::Empty => BookStatsStatus::Empty(BookEmptyReason::NoRecords),
+                    BookStatsLoad::Empty => BookStatsStatus::Empty,
                     BookStatsLoad::Newer => BookStatsStatus::Fault(StatsAvailability::Newer),
-                    BookStatsLoad::Unavailable => BookStatsStatus::Fault(StatsAvailability::Unavailable),
-                },
-                SourceHintLookup::Error => BookStatsStatus::Fault(StatsAvailability::Unavailable),
-            };
+                    BookStatsLoad::Cancelled | BookStatsLoad::Unavailable => {
+                        BookStatsStatus::Fault(StatsAvailability::Unavailable)
+                    }
+                };
+                // Best-effort cache refresh after stats have already loaded within budget:
+                // a slow hint write must not retract valid loaded stats (and if promote
+                // completed, UI status stays consistent with the published .SHN).
+                if let Some(hints) = refresh_hints
+                    && matches!(load, BookStatsLoad::Ready | BookStatsLoad::Empty)
+                {
+                    record_name_digest_hint(io, name, path, &digest, hints, &stop);
+                }
+            });
+            // Capture Back/Power/touch that arrived during any read or hint write inside
+            // with_open, because Details retires CancelBack with dispatch_back=false.
+            user_cancelled = stop.user_cancelled();
         });
         if home.bus.board.sd_mount_generation() != expected_mount || !mount_ok {
             self.drop_to_books(home, ui, logical, events);
+        } else if user_cancelled {
+            // Back (retired by Details' Screen::Other CancelBack), Power (dispatched
+            // next as Sleep), and A4 touch (retired across the Details epoch) all
+            // cancel Book stats entry cleanly; drop leading nav so Right+Back keeps
+            // Book stats focused on Details and Right+Power sleeps immediately.
+            events.queue.discard_navigation(back);
+            *stats_slot = None;
         }
         true
     }
@@ -465,7 +603,7 @@ pub(crate) fn paint_book_stats(
     }
     let Some(stats) = &mut book.stats else { return BookStatsPaint::Painted; };
     let BookStatsVisit {
-        visit, status, snap, pending_paint,
+        visit, status, snap, pending_paint, painted,
         #[cfg(feature = "a4")]
         published_visit,
     } = stats;
@@ -480,7 +618,7 @@ pub(crate) fn paint_book_stats(
     let title = &book.page.title;
     let count = system_history_days(INPUT_CAPS.touch_first());
     let mut simple = match *status {
-        BookStatsStatus::Empty(reason) => Some(BookStatsContent::Empty(reason)),
+        BookStatsStatus::Empty => Some(BookStatsContent::Empty),
         BookStatsStatus::Fault(avail) => Some(BookStatsContent::Fault(avail)),
         BookStatsStatus::Loaded if visit.view == HistoryView::AllTime => Some(BookStatsContent::AllTime(snap)),
         BookStatsStatus::Loaded => None,
@@ -543,6 +681,7 @@ pub(crate) fn paint_book_stats(
     if let Some(content) = simple {
         render_book_stats_frame(title, visit, &content, bar, logical, touch);
     }
+    *painted = true;
     #[cfg(feature = "a4")]
     { *published_visit = Some(*visit); }
     BookStatsPaint::Painted

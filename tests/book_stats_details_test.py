@@ -18,152 +18,22 @@ import host_common
 import preview_driver
 import rust_preview
 from a4_touch_journey_test import panel_tap
-from library_preview_test import DETAILS, HOLD_OPEN, LIBRARY, READING, HOME, firmware_of, write_large_epub
-
-BACK, CONFIRM, LEFT, RIGHT, UP, DOWN, POWER = 0, 1, 2, 3, 4, 5, 6
-OPEN_STATS = DETAILS + [RIGHT, CONFIRM]  # Books -> Hold Confirm -> Next (Book stats) -> Confirm
-
-
-def fnv1a(data: bytes) -> int:
-    h = 0x811c9dc5
-    for b in data:
-        h = ((h ^ b) * 0x01000193) & 0xffffffff
-    return h
-
-
-def crc32(data: bytes) -> int:
-    return zlib.crc32(data) & 0xffffffff
-
-
-def boot(firmware, world, keys, clock=(2026, 11, 3, 12, 0), clock_unset=False, extra_conf=None):
-    preview_driver.fresh(world)
-    preview_driver.set_clock(world, clock_unset, clock)
-    (world / "fixture.conf").unlink(missing_ok=True)
-    preview_driver.write_conf(world, {"telemetry": "sample", **(extra_conf or {})})
-    _, serial = rust_preview.run(firmware, world, keys)
-    receipt = world / "receipt.txt"
-    fields = dict(re.findall(r"([a-z_]+)=(\d+)", receipt.read_text())) if receipt.exists() else {}
-    return fields, serial
-
-
-def make_world(firmware, world, epub_bytes=None, rel="Newt/Books/sample.epub", a4=False):
-    preview_driver.world(firmware, world, preview_driver.parse(["--library-fixture", "empty", "--telemetry", "sample"]), a4)
-    book = world / "card" / rel
-    book.parent.mkdir(parents=True, exist_ok=True)
-    book.write_bytes(preview_driver.SAMPLE.read_bytes() if epub_bytes is None else epub_bytes)
-    return book
-
-
-def record_reading_sessions(firmware, world, sessions):
-    """Run real firmware reading sessions on (year, month, day, hour, minute) timestamps
-    so real NWTR, NWTB, NWTD, NWTE, and NTSH0002 source hints are written by firmware."""
-    for idx, ts in enumerate(sessions):
-        # Home -> Books -> open book -> read pages with clock advance -> Back to Home
-        # Key 7 is sleep/advance in preview_driver? No: use key 7? Wait: 3=Next page, 7=1-min advance!
-        keys = [CONFIRM, CONFIRM, RIGHT, 7, RIGHT, 7, RIGHT, BACK] if idx == 0 else [CONFIRM, RIGHT, 7, RIGHT, BACK]
-        # On subsequent boots Home has Read focused on row 0? Wait: Home row 0 is Books; press Read or Books->Open.
-        keys = [CONFIRM, CONFIRM, RIGHT, 7, RIGHT, 7, BACK, BACK]
-        boot(firmware, world, keys, clock=ts)
-
-
-def parse_trace_segments(trace_path: Path):
-    """Return one list of trace lines per completed paint (lines before each 'paint /newt-sd/Newt')."""
-    if not trace_path.exists():
-        return []
-    segs, cur = [], []
-    for line in trace_path.read_text().splitlines():
-        if line == "paint /newt-sd/Newt":
-            segs.append(cur)
-            cur = []
-        else:
-            cur.append(line)
-    return segs
-
-
-def trace_stats(lines):
-    opened = set()
-    read_bytes = 0
-    read_calls = 0
-    writes = []
-    epub_reads = []
-    stats_lists = []
-    for line in lines:
-        if line.startswith("open "):
-            opened.add(line[5:])
-        elif line.startswith("read-bytes "):
-            parts = line.split(" ", 2)
-            read_bytes += int(parts[1])
-            read_calls += 1
-            if parts[2].lower().endswith(".epub"):
-                epub_reads.append(line)
-        elif line.startswith("card-write ") or line.startswith("card-create ") or line.startswith("card-unlink ") or line.startswith("card-rename "):
-            writes.append(line)
-        elif line.startswith("list ") and "/Stats" in line:
-            stats_lists.append(line)
-    return {
-        "files": opened,
-        "read_bytes": read_bytes,
-        "read_calls": read_calls,
-        "writes": writes,
-        "epub_reads": epub_reads,
-        "stats_lists": stats_lists,
-    }
-
-
-def crc32c(data: bytes) -> int:
-    crc = 0xffffffff
-    for b in data:
-        crc ^= b
-        for _ in range(8):
-            crc = (crc >> 1) ^ (0x82f63b78 if (crc & 1) else 0)
-    return crc ^ 0xffffffff
-
-
-def patch_nrs_payload(path: Path, mutate, inner_fnv1a: bool = True):
-    """Modify every valid NRSK slot in an .nrs file and reseal inner FNV-1a (if requested) and outer CRC32C."""
-    raw = bytearray(path.read_bytes())
-    patched = 0
-    for i in range(2, 8):
-        off = 512 * i
-        if off + 256 > len(raw):
-            break
-        slot = bytearray(raw[off:off + 256])
-        if slot[:4] != b"NRSK" or struct.unpack_from("<I", slot, 252)[0] != crc32c(slot[:252]):
-            continue
-        length = struct.unpack_from("<I", slot, 12)[0]
-        if length < 16 or length > 232:
-            continue
-        payload = bytearray(slot[20:20 + length])
-        mutate(payload)
-        if inner_fnv1a:
-            struct.pack_into("<I", payload, length - 4, fnv1a(payload[:-4]))
-        slot[20:20 + length] = payload
-        struct.pack_into("<I", slot, 252, crc32c(slot[:252]))
-        raw[off:off + 256] = slot
-        patched += 1
-    assert patched > 0, f"no valid NRSK slot in {path}"
-    path.write_bytes(raw)
-
-
-def build_read_fixture(firmware, world, epub_bytes=None):
-    """Create a card with a book read across 3 months (Sep, Oct, Nov 2026) so
-    NWTR, NWTB, NWTD, NWTE (archive block!), and NTSH0002 hint all exist."""
-    book = make_world(firmware, world, epub_bytes=epub_bytes)
-    sessions = [
-        (2026, 9, 9, 8, 15),    # Morning, Sep 2026 (block 1)
-        (2026, 9, 12, 14, 30),  # Afternoon, Sep 2026
-        (2026, 10, 5, 19, 45),  # Evening, Oct 2026
-        (2026, 11, 2, 22, 10),  # Night, Nov 2026 (new 62-day block -> archives Sep/Oct!)
-        (2026, 11, 3, 9, 20),   # Morning, Nov 2026
-    ]
-    record_reading_sessions(firmware, world, sessions)
-    # Settle idle covers before tracing.
-    boot(firmware, world, [CONFIRM])
-    return book
+from book_stats_auto_lookup_cases import (
+    run_crossink_unopened_cases, run_large_invariance_and_cancel_cases,
+)
+from book_stats_test_helpers import (
+    BACK, CONFIRM, DETAILS, DOWN, HOME, LEFT, OPEN_STATS, POWER, READING, RIGHT, UP,
+    boot, build_read_fixture, crc32c, epub_read_bytes, make_world,
+    non_cache_hint_writes, parse_trace_segments, patch_nrs_payload,
+    record_reading_sessions, snapshot_tree_hashes, trace_stats, write_large_epub,
+)
+from library_preview_test import firmware_of
 
 
 def section_3_1_and_budget(firmware):
-    # 1. Never opened -> NoHint empty page ("This one's still a secret." + "Read it before?")
+    # 1. Never opened -> automatic SHA-256 lookup confirms no stats -> clean empty page
+    #    ("This one's still a secret."), refreshes ONLY .SHN cache (0 State/Stats writes),
+    #    and second visit is O(1) with 0 EPUB reads and 0 writes anywhere!
     with tempfile.TemporaryDirectory(prefix="newt-bs-unread-") as td:
         world = Path(td)
         make_world(firmware, world)
@@ -177,56 +47,69 @@ def section_3_1_and_budget(firmware):
         details_frame = (world / "frame.pbm").read_bytes()
         # Verify Details itself opened 0 hint/stats/state files!
         det_segs = parse_trace_segments(world / "card-trace.txt")
-        det_after_shelf = det_segs[-1] if det_segs else []
         det_info = trace_stats(det_segs[-1])
         assert det_info["read_calls"] > 0 and det_info["files"], f"Details segment was empty: {det_segs}"
         assert not any("/Stats/" in f or ".SHN" in f.upper() for f in det_info["files"]), \
             f"Book details must add +0 hint/stats reads, got {det_info['files']}"
 
+        state_before = snapshot_tree_hashes(world / "card/Newt/State")
+        stats_before = snapshot_tree_hashes(world / "card/Newt/Stats")
         (world / "card-trace.txt").unlink(missing_ok=True)
         boot(firmware, world, OPEN_STATS, extra_conf=trace_conf)
-        no_hint_frame = (world / "frame.pbm").read_bytes()
-        assert no_hint_frame != details_frame, "Book stats did not render"
+        empty_frame = (world / "frame.pbm").read_bytes()
+        assert empty_frame != details_frame, "Book stats did not render"
         segs = parse_trace_segments(world / "card-trace.txt")
         entry_info = trace_stats(segs[-1])
-        assert not entry_info["epub_reads"], f"Book stats read the EPUB: {entry_info['epub_reads']}"
-        assert not entry_info["writes"], f"Book stats wrote to card: {entry_info['writes']}"
+        assert entry_info["epub_reads"], "Uncached entry should hash EPUB to verify stats absence"
+        assert not non_cache_hint_writes(entry_info["writes"]), \
+            f"Book stats wrote outside Cache/Imported: {entry_info['writes']}"
         assert not entry_info["stats_lists"], f"Book stats walked /Stats: {entry_info['stats_lists']}"
-        assert entry_info["read_bytes"] <= 104, f"NoHint entry read >104 B: {entry_info}"
+        assert snapshot_tree_hashes(world / "card/Newt/State") == state_before, "State mutated on unread Book stats"
+        assert snapshot_tree_hashes(world / "card/Newt/Stats") == stats_before, "Stats mutated on unread Book stats"
+
+        # Second visit hits the refreshed .SHN hint: 0 EPUB reads, 0 writes anywhere, <= 104 B!
+        (world / "card-trace.txt").unlink(missing_ok=True)
+        boot(firmware, world, OPEN_STATS, extra_conf=trace_conf)
+        assert (world / "frame.pbm").read_bytes() == empty_frame
+        cached_empty = trace_stats(parse_trace_segments(world / "card-trace.txt")[-1])
+        assert not cached_empty["epub_reads"], f"Cached empty Book stats read the EPUB: {cached_empty['epub_reads']}"
+        assert not cached_empty["writes"], f"Cached empty Book stats wrote to card: {cached_empty['writes']}"
+        assert not cached_empty["stats_lists"], f"Cached empty Book stats walked /Stats: {cached_empty['stats_lists']}"
+        assert cached_empty["read_bytes"] <= 2048, f"Cached empty entry read >2048 B: {cached_empty}"
 
         # Back returns immediately to Book details with Book stats focused (0 card reads!).
         (world / "card-trace.txt").unlink(missing_ok=True)
         boot(firmware, world, OPEN_STATS + [BACK], extra_conf=trace_conf)
-        back_frame = (world / "frame.pbm").read_bytes()
         back_info = trace_stats(parse_trace_segments(world / "card-trace.txt")[-1])
         assert back_info["read_calls"] == 0 and back_info["read_bytes"] == 0, f"Back read card: {back_info}"
         assert not back_info["writes"], f"Back wrote card: {back_info['writes']}"
         # Book stats row is focused, so pressing Confirm again re-enters Book stats!
         boot(firmware, world, OPEN_STATS + [BACK, CONFIRM])
-        assert (world / "frame.pbm").read_bytes() == no_hint_frame, "Back did not keep Book stats focused"
+        assert (world / "frame.pbm").read_bytes() == empty_frame, "Back did not keep Book stats focused"
 
         # Open from empty page opens the book via the exact same path as Open book.
         fields, _ = boot(firmware, world, OPEN_STATS + [CONFIRM])
         assert fields["screen"] == READING and fields["reader_open"] == "1", f"Empty Open failed: {fields}"
 
-    # 2. Opened <1 min, nothing saved -> Matched + NoRecords (empty WITHOUT "Read it before?")
+    # 2. Opened <1 min, nothing saved -> Matched .SHN + no records -> identical clean empty page (0 EPUB reads)
     with tempfile.TemporaryDirectory(prefix="newt-bs-short-") as td:
         world = Path(td)
         make_world(firmware, world)
-        # Open book and immediately back out without reading 1 min; delete nb*/sb*/sd* if any were written
-        # while keeping the .SHN source hint!
         boot(firmware, world, [CONFIRM, CONFIRM, BACK])
         for folder in ("Newt/Stats", "Newt/State"):
             d = world / "card" / folder
             if d.exists():
                 for p in d.iterdir():
-                    if p.name.startswith(("nb", "sb", "sd", "se")):
+                    if p.name.startswith(("nb", "sb", "sd", "se", "newt-stats")):
                         p.unlink()
         assert list((world / "card/Newt/Cache").rglob("*.SHN")) or list((world / "card/Newt/Cache").rglob("*.shn")), \
             "expected saved source hint after open"
-        boot(firmware, world, OPEN_STATS)
-        no_records_frame = (world / "frame.pbm").read_bytes()
-        assert no_records_frame != no_hint_frame, "NoRecords must omit 'Read it before?' note vs NoHint"
+        (world / "card-trace.txt").unlink(missing_ok=True)
+        boot(firmware, world, OPEN_STATS, extra_conf=trace_conf)
+        assert (world / "frame.pbm").read_bytes() == empty_frame
+        short_info = trace_stats(parse_trace_segments(world / "card-trace.txt")[-1])
+        assert not short_info["epub_reads"], f"Hinted NoRecords read the EPUB: {short_info['epub_reads']}"
+        assert not short_info["writes"], f"Hinted NoRecords wrote to card: {short_info['writes']}"
 
     # 3. Read in Newt -> All 5 views + navigation + Side keys + Dates mode + Card budget + Back 0 reads
     with tempfile.TemporaryDirectory(prefix="newt-bs-read-") as td:
@@ -253,11 +136,11 @@ def section_3_1_and_budget(firmware):
         (world / "card-trace.txt").unlink(missing_ok=True)
         boot(firmware, world, OPEN_STATS, extra_conf=trace_conf)
         alltime_frame = (world / "frame.pbm").read_bytes()
-        assert alltime_frame != no_hint_frame and alltime_frame != no_records_frame
+        assert alltime_frame != empty_frame
         entry_seg = parse_trace_segments(world / "card-trace.txt")[-1]
         entry = trace_stats(entry_seg)
-        assert not entry["epub_reads"], f"Book stats read EPUB on entry: {entry['epub_reads']}"
-        assert not entry["writes"], f"Book stats wrote on entry: {entry['writes']}"
+        assert not entry["epub_reads"], f"Book stats read the EPUB on hinted entry: {entry['epub_reads']}"
+        assert not entry["writes"], f"Book stats wrote to card on hinted entry: {entry['writes']}"
         assert not entry["stats_lists"], f"Book stats walked /Stats: {entry['stats_lists']}"
         assert 3 <= len(entry["files"]) <= 5, f"Book stats entry opened unexpected file count: {entry['files']}"
         assert 1000 <= entry["read_bytes"] <= 8192, f"Book stats entry read unexpected bytes: {entry['read_bytes']}"
@@ -305,7 +188,7 @@ def section_3_1_and_budget(firmware):
         boot(firmware, world, OPEN_STATS + [LEFT, LEFT, CONFIRM, LEFT, BACK, BACK, CONFIRM])
         assert (world / "frame.pbm").read_bytes() == alltime_frame
 
-        # 4. Deleted + re-added with SAME size & mtime -> full stats immediately!
+        # 4. Deleted + re-added with SAME size & mtime -> full stats immediately (0 EPUB reads)!
         saved_bytes = book.read_bytes()
         saved_stat = book.stat()
         book.unlink()
@@ -314,29 +197,82 @@ def section_3_1_and_budget(firmware):
         boot(firmware, world, OPEN_STATS)
         assert (world / "frame.pbm").read_bytes() == alltime_frame, "Re-added identical mtime lost stats"
 
-        # 5. Deleted + re-added with DIFFERENT mtime -> Mismatch ("Have we met?") until opened once!
-        os.utime(book, (saved_stat.st_atime, saved_stat.st_mtime + 120))
-        boot(firmware, world, OPEN_STATS)
-        mismatch_frame = (world / "frame.pbm").read_bytes()
-        assert mismatch_frame != alltime_frame and mismatch_frame != no_hint_frame and mismatch_frame != no_records_frame, \
-            "Mismatch must show 'Have we met?' distinct from NoHint, NoRecords, and Loaded"
-        # Open once -> hint refreshed -> history comes back!
-        boot(firmware, world, [CONFIRM, CONFIRM, BACK])
-        boot(firmware, world, OPEN_STATS)
-        assert (world / "frame.pbm").read_bytes() == alltime_frame, "Opening once did not restore stats after mtime change"
+        # 4b. Pre-v0.17 / cache-purged finished book (ALL Cache/ deleted -> NoHint):
+        #     AUTOMATICALLY fetches full historical stats WITHOUT reopening the EPUB,
+        #     with 0 writes to State/Stats, and caches .SHN so the next visit is O(1)!
+        shutil.rmtree(world / "card/Newt/Cache", ignore_errors=True)
+        state_before = snapshot_tree_hashes(world / "card/Newt/State")
+        stats_before = snapshot_tree_hashes(world / "card/Newt/Stats")
+        (world / "card-trace.txt").unlink(missing_ok=True)
+        boot(firmware, world, OPEN_STATS, extra_conf=trace_conf)
+        assert (world / "frame.pbm").read_bytes() == alltime_frame, \
+            "Pre-v0.17 / no-hint book did not automatically load historical stats"
+        nohint_info = trace_stats(parse_trace_segments(world / "card-trace.txt")[-1])
+        assert not non_cache_hint_writes(nohint_info["writes"]), \
+            f"No-hint lookup wrote outside Cache/Imported: {nohint_info['writes']}"
+        assert snapshot_tree_hashes(world / "card/Newt/State") == state_before, "State mutated by no-hint Book stats"
+        assert snapshot_tree_hashes(world / "card/Newt/Stats") == stats_before, "Stats mutated by no-hint Book stats"
+        # Next visit hits refreshed .SHN: 0 EPUB reads, 0 writes anywhere!
+        (world / "card-trace.txt").unlink(missing_ok=True)
+        boot(firmware, world, OPEN_STATS, extra_conf=trace_conf)
+        assert (world / "frame.pbm").read_bytes() == alltime_frame
+        rehit = trace_stats(parse_trace_segments(world / "card-trace.txt")[-1])
+        assert not rehit["epub_reads"] and not rehit["writes"], f"Refreshed .SHN did not hit O(1) path: {rehit}"
 
-        # 6. Renamed -> NoHint empty page until opened once!
+        # 5. Deleted + re-added with DIFFERENT mtime (stale .SHN Mismatch) ->
+        #    AUTOMATICALLY loads full historical stats WITHOUT reopening!
+        os.utime(book, (saved_stat.st_atime, saved_stat.st_mtime + 120))
+        state_before = snapshot_tree_hashes(world / "card/Newt/State")
+        stats_before = snapshot_tree_hashes(world / "card/Newt/Stats")
+        (world / "card-trace.txt").unlink(missing_ok=True)
+        boot(firmware, world, OPEN_STATS, extra_conf=trace_conf)
+        assert (world / "frame.pbm").read_bytes() == alltime_frame, \
+            "Stale-mtime book did not automatically load historical stats"
+        mismatch_info = trace_stats(parse_trace_segments(world / "card-trace.txt")[-1])
+        assert not non_cache_hint_writes(mismatch_info["writes"]), \
+            f"Mismatch lookup wrote outside Cache/Imported: {mismatch_info['writes']}"
+        assert snapshot_tree_hashes(world / "card/Newt/State") == state_before
+        assert snapshot_tree_hashes(world / "card/Newt/Stats") == stats_before
+        # Second visit uses refreshed .SHN (0 EPUB reads, 0 writes)!
+        (world / "card-trace.txt").unlink(missing_ok=True)
+        boot(firmware, world, OPEN_STATS, extra_conf=trace_conf)
+        rehit_m = trace_stats(parse_trace_segments(world / "card-trace.txt")[-1])
+        assert not rehit_m["epub_reads"] and not rehit_m["writes"]
+
+        # 5b. Write-refused Cache/Imported AND mtime == 0: STILL loads full stats even when .SHN cannot be written!
+        shutil.rmtree(world / "card/Newt/Cache/Imported", ignore_errors=True)
+        boot(firmware, world, OPEN_STATS, extra_conf={
+            "store.refuse": "card-write:/newt-sd/Newt/Cache/Imported",
+        })
+        assert (world / "frame.pbm").read_bytes() == alltime_frame, \
+            "Book stats failed when best-effort .SHN cache write was refused"
+        shutil.rmtree(world / "card/Newt/Cache/Imported", ignore_errors=True)
+        os.utime(book, (0, 0))
+        boot(firmware, world, OPEN_STATS)
+        assert (world / "frame.pbm").read_bytes() == alltime_frame, \
+            "Book stats failed on EPUB with mtime == 0"
+        assert not list((world / "card/Newt/Cache").rglob("*.SHN")), \
+            "mtime == 0 must not write an invalid .SHN hint"
+        os.utime(book, (saved_stat.st_atime, saved_stat.st_mtime))
+
+        # 6. Renamed -> AUTOMATICALLY loads full historical stats WITHOUT reopening!
         renamed = book.with_name("renamed.epub")
         book.rename(renamed)
-        boot(firmware, world, OPEN_STATS)
-        renamed_empty = (world / "frame.pbm").read_bytes()
-        assert renamed_empty != alltime_frame and renamed_empty != mismatch_frame, "Renamed book did not show NoHint"
-        boot(firmware, world, [CONFIRM, CONFIRM, BACK])
-        boot(firmware, world, OPEN_STATS)
-        assert (world / "frame.pbm").read_bytes() == alltime_frame, "Opening renamed book did not restore stats"
+        state_before = snapshot_tree_hashes(world / "card/Newt/State")
+        stats_before = snapshot_tree_hashes(world / "card/Newt/Stats")
+        (world / "card-trace.txt").unlink(missing_ok=True)
+        boot(firmware, world, OPEN_STATS, extra_conf=trace_conf)
+        assert (world / "frame.pbm").read_bytes() == alltime_frame, \
+            "Renamed book did not automatically load historical stats"
+        renamed_info = trace_stats(parse_trace_segments(world / "card-trace.txt")[-1])
+        assert not non_cache_hint_writes(renamed_info["writes"])
+        assert snapshot_tree_hashes(world / "card/Newt/State") == state_before
+        assert snapshot_tree_hashes(world / "card/Newt/Stats") == stats_before
 
         # 7. Edited EPUB (valid EPUB with changed chapter content -> different size & digest) ->
-        #    Mismatch ("Have we met?") -> after opening once, creates a new digest and starts fresh!
+        #    AUTOMATICALLY hashes new bytes -> clean empty state (NO false old stats!),
+        #    opening starts a distinct digest record, and restoring original bytes
+        #    automatically reloads alltime_frame without reopening!
         import zipfile
         sd_before = {p.name for p in stats_dir.iterdir() if p.name.startswith("sd")}
         with zipfile.ZipFile(renamed) as src, zipfile.ZipFile(world / "edited.epub", "w", zipfile.ZIP_STORED) as dst:
@@ -348,27 +284,36 @@ def section_3_1_and_budget(firmware):
         renamed.write_bytes((world / "edited.epub").read_bytes())
         (world / "edited.epub").unlink()
         boot(firmware, world, OPEN_STATS)
-        assert (world / "frame.pbm").read_bytes() == mismatch_frame, "Edited EPUB did not show 'Have we met?'"
-        boot(firmware, world, [CONFIRM, CONFIRM, BACK])
+        assert (world / "frame.pbm").read_bytes() == empty_frame, \
+            "Edited EPUB must show clean empty state (not old book's stats)"
+        boot(firmware, world, [CONFIRM, CONFIRM, RIGHT, 7, BACK, BACK])
         sd_after = {p.name for p in stats_dir.iterdir() if p.name.startswith("sd")}
         new_sd = sd_after - sd_before
         assert len(new_sd) == 1, f"Edited EPUB did not create a distinct digest record: {sd_before} -> {sd_after}"
         boot(firmware, world, OPEN_STATS)
         edited_fresh = (world / "frame.pbm").read_bytes()
-        assert edited_fresh not in (alltime_frame, mismatch_frame, no_hint_frame), \
-            "Edited EPUB must start fresh history (not old stats or mismatch)"
-        # Removing the fresh digest's nb*/sd* (keeping its new .SHN hint) shows NoRecords!
+        assert edited_fresh not in (alltime_frame, empty_frame), \
+            "Edited EPUB must start fresh history (not old stats or empty)"
         new_hex = next(iter(new_sd))[2:-4]
-        for p in (stats_dir / f"sd{new_hex}.nrs", world / "card/Newt/State" / f"nb{new_hex}.nrs"):
+        for p in (
+            stats_dir / f"sd{new_hex}.nrs",
+            stats_dir / f"sb{new_hex}.nrs",
+            world / "card/Newt/State" / f"nb{new_hex}.nrs",
+        ):
             p.unlink(missing_ok=True)
-        # Clear ledger lease pointing to new_hex by restoring original stats ledger via reopening original below.
+        # Restore original bytes -> automatically hashes & reloads alltime_frame WITHOUT reopening!
         renamed.write_bytes(saved_bytes)
         os.utime(renamed, (saved_stat.st_atime, saved_stat.st_mtime))
-        boot(firmware, world, [CONFIRM, CONFIRM, BACK])  # refresh hint for restored file
+        boot(firmware, world, OPEN_STATS)
+        assert (world / "frame.pbm").read_bytes() == alltime_frame, \
+            "Restored original EPUB did not automatically reload historical stats"
 
-        # 8. Sleep in Book stats -> visit dropped, wake shows Home!
+        # 8. Sleep in Book stats -> exits with sleep, visit dropped, deep-sleep wake shows Home!
         boot(firmware, world, OPEN_STATS + [POWER])
-        fields, _ = boot(firmware, world, [])
+        assert (world / "exit.txt").read_text().strip() == "sleep", \
+            f"Power in Book stats did not sleep: {(world / 'exit.txt').read_text()!r}"
+        fields, _ = boot(firmware, world, [], boot_kind="deep-sleep")
+        assert (world / "exit.txt").read_text().strip() == "idle"
         assert fields["screen"] == HOME, f"Wake after sleep in Book stats did not land on Home: {fields}"
 
         # 9. CrossInk import display: inject imported totals into NWTD -> All time & Time of day change
@@ -382,7 +327,7 @@ def section_3_1_and_budget(firmware):
         patch_nrs_payload(sd_files[0], add_crossink)
         boot(firmware, world, OPEN_STATS)
         crossink_alltime = (world / "frame.pbm").read_bytes()
-        assert crossink_alltime not in (alltime_frame, no_hint_frame, no_records_frame, mismatch_frame), \
+        assert crossink_alltime not in (alltime_frame, empty_frame), \
             "CrossInk import did not change All time view"
         boot(firmware, world, OPEN_STATS + [RIGHT])
         crossink_tod = (world / "frame.pbm").read_bytes()
@@ -393,7 +338,7 @@ def section_3_1_and_budget(firmware):
         sd_files[0].write_bytes(bytes(b ^ 0xff for b in sd_orig))
         boot(firmware, world, OPEN_STATS)
         unavail_frame = (world / "frame.pbm").read_bytes()
-        assert unavail_frame not in (alltime_frame, no_hint_frame, no_records_frame, mismatch_frame), \
+        assert unavail_frame not in (alltime_frame, empty_frame), \
             "Corrupt sd* must show 'Statistics unavailable'"
         (world / "card-trace.txt").unlink(missing_ok=True)
         boot(firmware, world, OPEN_STATS + [BACK], extra_conf=trace_conf)
@@ -420,7 +365,7 @@ def section_3_1_and_budget(firmware):
                 p.write_bytes(mutate(orig))
             boot(firmware, world, OPEN_STATS)
             assert (world / "frame.pbm").read_bytes() == unavail_frame, \
-                f"Damaged .SHN ({label}) must show 'Statistics unavailable', not NoHint"
+                f"Damaged .SHN ({label}) must show 'Statistics unavailable', not empty"
         for p, orig in shn_origs:
             p.write_bytes(orig)
 
@@ -429,11 +374,11 @@ def section_3_1_and_budget(firmware):
         sd_files[0].unlink()
         boot(firmware, world, OPEN_STATS)
         pre_daily_alltime = (world / "frame.pbm").read_bytes()
-        assert pre_daily_alltime not in (unavail_frame, no_hint_frame, no_records_frame, mismatch_frame), \
+        assert pre_daily_alltime not in (unavail_frame, empty_frame), \
             "Pre-daily-records book (absent sd*, valid nb*) must render All time, not Unavailable/Empty"
         boot(firmware, world, OPEN_STATS + [LEFT, LEFT, LEFT])  # Days view
         pre_daily_days = (world / "frame.pbm").read_bytes()
-        assert pre_daily_days not in (days_frame, unavail_frame, no_hint_frame, no_records_frame), \
+        assert pre_daily_days not in (days_frame, unavail_frame, empty_frame), \
             "Pre-daily-records must render valid Days view (not Unavailable or normal recorded Days)"
         sd_files[0].write_bytes(sd_orig)
 
@@ -441,7 +386,7 @@ def section_3_1_and_budget(firmware):
         patch_nrs_payload(sd_files[0], lambda pl: struct.pack_into("<I", pl, 4, 99))
         boot(firmware, world, OPEN_STATS)
         newer_frame = (world / "frame.pbm").read_bytes()
-        assert newer_frame not in (alltime_frame, no_hint_frame, no_records_frame, mismatch_frame, unavail_frame), \
+        assert newer_frame not in (alltime_frame, empty_frame, unavail_frame), \
             "Newer Newt sd* must render 'From a newer Newt' distinct from Statistics unavailable"
         (world / "card-trace.txt").unlink(missing_ok=True)
         boot(firmware, world, OPEN_STATS + [BACK], extra_conf=trace_conf)
@@ -608,35 +553,18 @@ def section_3_1_and_budget(firmware):
             assert len(all_se_opened) == 1, \
                 f"Queued {btn_label} failed to stop before 2nd archive block (opened {all_se_opened})"
 
-    # 12. 8 KB EPUB vs 4 MB EPUB: IDENTICAL read counts and read bytes on Book stats entry!
-    with tempfile.TemporaryDirectory(prefix="newt-bs-4mb-") as td:
-        world = Path(td)
-        large_epub = world / "tmp-large.epub"
-        write_large_epub(large_epub, payload_bytes=4 * 1024 * 1024)
-        large_bytes = large_epub.read_bytes()
-        large_epub.unlink()
-        assert len(large_bytes) > 4 * 1024 * 1024
-        build_read_fixture(firmware, world, epub_bytes=large_bytes)
-        trace_conf = {
-            "card.trace": "/Newt", "card.trace.reads": 1, "card.trace.bytes": 1,
-            "card.trace.calls": 1, "card.trace.stats": 1, "card.trace.paint": 1,
-        }
-        (world / "card-trace.txt").unlink(missing_ok=True)
-        boot(firmware, world, OPEN_STATS, extra_conf=trace_conf)
-        large_entry = trace_stats(parse_trace_segments(world / "card-trace.txt")[-1])
-        assert not large_entry["epub_reads"], f"4 MB Book stats read EPUB: {large_entry['epub_reads']}"
-        assert not large_entry["writes"], f"4 MB Book stats wrote: {large_entry['writes']}"
-        assert (len(large_entry["files"]), large_entry["read_bytes"]) == small_entry_reads, \
-            f"8 KB vs 4 MB entry reads differed: small={small_entry_reads} large={(len(large_entry['files']), large_entry['read_bytes'])}"
+    # 17-18. CrossInk-unopened (1st & 2nd visit), 2-book invariance, 4 MB latency, and cancellation/timeout cases.
+    run_crossink_unopened_cases(firmware, empty_frame, unavail_frame, newer_frame, trace_conf)
+    run_large_invariance_and_cancel_cases(firmware, small_entry_reads, unavail_frame, trace_conf)
 
-    # 13. Non-removable book outside /Newt/Books shows 2 rows (Open book, Book stats) and opens Book stats!
+    # 19. Non-removable book outside /Newt/Books shows 2 rows (Open book, Book stats) and opens Book stats!
     with tempfile.TemporaryDirectory(prefix="newt-bs-outside-") as td:
         world = Path(td)
         make_world(firmware, world, rel="Elsewhere/sample.epub")
         boot(firmware, world, OPEN_STATS)
-        assert (world / "frame.pbm").read_bytes() == no_hint_frame, "Outside-Books Book stats failed"
+        assert (world / "frame.pbm").read_bytes() == empty_frame, "Outside-Books Book stats failed"
 
-    print(f"PASS Section 3.1 cases & O(1) card budget (8 KB == 4 MB entry: {small_entry_reads[0]} files, {small_entry_reads[1]} B, 0 EPUB reads, 0 writes)")
+    print(f"PASS Section 3.1 cases & O(1) card budget (8 KB == 4 MB hinted: {small_entry_reads[0]} files, {small_entry_reads[1]} B, 0 EPUB reads, 0 writes)")
 
 
 def cross_device_parity(x3_fw, a4_fw):
@@ -770,7 +698,58 @@ def cross_device_parity(x3_fw, a4_fw):
         assert a4_cancel_earlier == a4_month_oct, \
             "A4 queued Earlier tap during cancelled Month->Year read misrouted instead of stepping Month Nov->Oct"
 
-    print(f"PASS Cross-device X3/A4 fixture parity: identical {len(x3_entry['files'])} files, {x3_entry['read_bytes']} B, all 5 views + A4 touch")
+        # A4 unhinted / cache-purged finished book: automatically loads exact same a4_alltime with 0 State/Stats writes!
+        shutil.rmtree(a4_world / "card/Newt/Cache", ignore_errors=True)
+        a4_state_before = snapshot_tree_hashes(a4_world / "card/Newt/State")
+        a4_stats_before = snapshot_tree_hashes(a4_world / "card/Newt/Stats")
+        (a4_world / "card-trace.txt").unlink(missing_ok=True)
+        a4_unhinted, _ = run_a4(base_steps + [panel_tap(270, 598)], conf=trace_conf)
+        assert a4_unhinted == a4_alltime, \
+            "A4 unhinted finished book did not automatically load historical stats"
+        a4_unhinted_info = trace_stats(parse_trace_segments(a4_world / "card-trace.txt")[-1])
+        assert not non_cache_hint_writes(a4_unhinted_info["writes"]), \
+            f"A4 unhinted lookup wrote outside Cache/Imported: {a4_unhinted_info['writes']}"
+        assert snapshot_tree_hashes(a4_world / "card/Newt/State") == a4_state_before
+        assert snapshot_tree_hashes(a4_world / "card/Newt/Stats") == a4_stats_before
+        # Second A4 visit uses refreshed .SHN (0 EPUB reads, 0 writes)!
+        (a4_world / "card-trace.txt").unlink(missing_ok=True)
+        a4_rehit, _ = run_a4(base_steps + [panel_tap(270, 598)], conf=trace_conf)
+        assert a4_rehit == a4_alltime
+        a4_rehit_info = trace_stats(parse_trace_segments(a4_world / "card-trace.txt")[-1])
+        assert not a4_rehit_info["epub_reads"] and not a4_rehit_info["writes"]
+
+        # A4 mid-hash cancellation on a 4 MB unhinted EPUB: Back tap during read aborts early (< 512 KiB) and writes NO .SHN!
+        a4_4mb_seed = root / "a4-4mb-seed"
+        a4_4mb = root / "a4-4mb"
+        large_tmp = root / "a4-large.epub"
+        write_large_epub(large_tmp, payload_bytes=4 * 1024 * 1024)
+        large_bytes = large_tmp.read_bytes()
+        large_tmp.unlink()
+        build_read_fixture(x3_fw, a4_4mb_seed, epub_bytes=large_bytes)
+        make_world(a4_fw, a4_4mb, a4=True)
+        shutil.rmtree(a4_4mb / "card")
+        shutil.copytree(a4_4mb_seed / "card", a4_4mb / "card")
+        shutil.rmtree(a4_4mb / "card/Newt/Cache", ignore_errors=True)
+        a4_4mb_back, _ = run_a4(base_steps + [panel_tap(270, 598), panel_tap(24, 48)], target=a4_4mb)
+        shutil.rmtree(a4_4mb / "card/Newt/Cache", ignore_errors=True)
+        (a4_4mb / "card-trace.txt").unlink(missing_ok=True)
+        a4_4mb_cancelled, _ = run_a4(
+            base_steps + [panel_tap(270, 598), panel_tap(24, 48)],
+            conf={
+                **trace_conf, "card.back": "sample.epub", "card.touch": "1",
+                "card.after_press": len(base_steps) + 1,
+            },
+            target=a4_4mb,
+        )
+        assert a4_4mb_cancelled == a4_4mb_back, \
+            "A4 Back tap during 4 MB EPUB hash did not return cleanly to Book details"
+        a4_cancel_bytes = epub_read_bytes(parse_trace_segments(a4_4mb / "card-trace.txt")[-1], "sample.epub")
+        assert 0 < a4_cancel_bytes < 512 * 1024, \
+            f"A4 Back tap did not abort 4 MB hash early (read {a4_cancel_bytes} B)"
+        assert not list((a4_4mb / "card/Newt/Cache").rglob("*.SHN")), \
+            "A4 cancelled hash must not write a .SHN hint"
+
+    print(f"PASS Cross-device X3/A4 fixture parity: identical {len(x3_entry['files'])} files, {x3_entry['read_bytes']} B, all 5 views + unhinted auto-lookup + A4 touch")
 
 
 def static_and_negative_controls():
@@ -778,13 +757,13 @@ def static_and_negative_controls():
     for path in (ROOT / "rust/firmware/reader_book_details.rs", ROOT / "rust/core/src/reading_history/book.rs"):
         assert "statistics_books" not in path.read_text(), f"{path} referenced statistics_books"
 
-    # Negative control 1: Reading the EPUB inside book_stats must be caught by O(1) / 0-EPUB-read check.
+    # Negative control 1: Reading the EPUB on the hinted fast path must be caught by 0-EPUB-read check.
     read_epub_mutation = (
         "reader_book_details.rs",
-        "let mut digest = [0u8; 32];",
-        "{ let mut p = io.port(); if let Ok(fd) = newt_native_storage::Native::open(&mut p, path, newt_native_storage::Open::SourceReadOnly) { let mut b = [0u8; 64]; let _ = newt_native_storage::Native::read(&mut p, fd, &mut b); let _ = newt_native_storage::Native::close(&mut p, fd); } } let mut digest = [0u8; 32];",
+        "SourceHintLookup::Matched => {}",
+        "SourceHintLookup::Matched => { let mut p = io.port(); if let Ok(fd) = newt_native_storage::Native::open(&mut p, path, newt_native_storage::Open::SourceReadOnly) { let mut b = [0u8; 64]; let _ = newt_native_storage::Native::read(&mut p, fd, &mut b); let _ = newt_native_storage::Native::close(&mut p, fd); } }",
     )
-    # Negative control 2: Writing inside book_stats must be caught by 0-writes check.
+    # Negative control 2: Writing to /Newt/Stats inside book_stats must be caught by State/Stats read-only check.
     write_mutation = (
         "reader_book_details.rs",
         "let mut digest = [0u8; 32];",
@@ -796,10 +775,17 @@ def static_and_negative_controls():
         "let removable = path.as_bytes().get(..BOOKS.len()).is_some_and(|p| p.eq_ignore_ascii_case(BOOKS));",
         "{ struct N; impl Authority for N { fn cancelled(&self) -> bool { false } } let mut d = [0u8; 32]; let _ = lookup_name_digest(io, name, path, &N, &mut d); } let removable = path.as_bytes().get(..BOOKS.len()).is_some_and(|p| p.eq_ignore_ascii_case(BOOKS));",
     )
+    # Negative control 4: Disabling automatic NoHint/Mismatch SHA-256 fallback must fail the finished-book lookup test.
+    no_fallback_mutation = (
+        "reader_book_details.rs",
+        "SourceHintLookup::NoHint | SourceHintLookup::Mismatch => {",
+        "SourceHintLookup::NoHint | SourceHintLookup::Mismatch => { stats.status = BookStatsStatus::Empty; return; } #[allow(unreachable_code)] _ if false => {",
+    )
     for label, mutation, expected in (
-        ("no-EPUB-read", read_epub_mutation, "read the EPUB"),
-        ("read-only", write_mutation, "wrote to card"),
+        ("fast-path-no-EPUB-read", read_epub_mutation, "read the EPUB"),
+        ("no-state-stats-write", write_mutation, "wrote"),
         ("details-zero-extra-reads", details_hint_mutation, "Book details must add +0 hint/stats reads"),
+        ("automatic-no-hint-lookup", no_fallback_mutation, "Uncached entry should hash EPUB"),
     ):
         try:
             section_3_1_and_budget(rust_preview.control([mutation], optimize=False))

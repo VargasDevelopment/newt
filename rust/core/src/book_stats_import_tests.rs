@@ -17,6 +17,7 @@ struct Medium {
     current: String,
     failed: Option<String>,
     listed: usize,
+    cancellable_listed: usize,
     list_fail: bool,
     puts: usize,
     aside: usize,
@@ -82,6 +83,21 @@ impl NamespaceBackend for Medium {
         if self.list_fail { return false; }
         for name in self.order.clone() {
             if name.starts_with(prefix) && !visitor(self, &name) { return false; }
+        }
+        true
+    }
+    fn for_each_namespace_cancellable(
+        &mut self,
+        prefix: &str,
+        cancelled: &mut dyn FnMut() -> bool,
+        visitor: &mut dyn FnMut(&mut Self, &str) -> bool,
+    ) -> bool {
+        self.cancellable_listed += 1;
+        if self.list_fail { return false; }
+        for name in self.order.clone() {
+            if name.starts_with(prefix) {
+                if cancelled() || !visitor(self, &name) { return false; }
+            }
         }
         true
     }
@@ -171,7 +187,7 @@ fn sums_every_matching_bound_source_and_preserves_native_days() {
     wrote = false;
     assert_eq!(import(&mut store, &digest, &mut wrote), StatsResult::Done);
     assert!(!wrote);
-    assert_eq!((store.listed, store.puts), (1, 1));
+    assert_eq!((store.listed, store.cancellable_listed, store.puts), (1, 0, 1));
     // The out parameter is not reset by a no-op.
     wrote = true;
     assert_eq!(import(&mut store, &digest, &mut wrote), StatsResult::Done);
@@ -258,4 +274,196 @@ fn unconfirmed_save_reports_attempt_without_retrying_the_service() {
     assert_eq!(import(&mut store, &digest, &mut wrote), StatsResult::Unconfirmed);
     assert!(wrote);
     assert_eq!(store.puts, 2, "only the shared durable primitive's bounded retry");
+}
+
+fn completed_v2_source(name: &[u8], digest: StatsDigest, seconds: u32) -> ci::CrossInkSource {
+    let mut s = source(name, digest, ci::CrossInkBinding::Unverified, seconds);
+    s.copy.size = 12;
+    s.copy.bytes[0] = 2;
+    if seconds == 0 {
+        s.copy.bytes[1..11].fill(0);
+    }
+    s.copy.bytes[11] = 1;
+    s
+}
+
+#[test]
+fn readonly_book_stats_cross_ink_folds_unopened_and_completion_only_without_writes() {
+    use crate::reading_history::{BookStatsLoad, BookStatsSnapshot, load_book_stats_with_cross_ink_into};
+    let digest = [0xAB; 32];
+    let comp_only = [0xAC; 32];
+    let mut store = Medium::default();
+    inject_source(&mut store, &source(b"book_1", digest, ci::CrossInkBinding::Unverified, 1800));
+    inject_source(&mut store, &completed_v2_source(b"book_2", comp_only, 0));
+    inject_source(&mut store, &source(b"book_3", [0xCD; 32], ci::CrossInkBinding::Manifest, 9999));
+
+    let mut snap = BookStatsSnapshot::default();
+    // Without newt_import marker, never scans ci*.
+    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Empty);
+    assert_eq!((store.listed, store.puts, store.aside), (0, 0, 0));
+
+    // Frozen newt_import marker enables bounded cancellable read-only fold for counters AND completion-only v2 sources.
+    store.inject("newt_import", "slot0", &ci::encode_import(&ci::ImportRecord::default()));
+    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Ready);
+    assert_eq!((store.listed, store.cancellable_listed), (0, 1));
+    assert_eq!((snap.total_seconds, snap.total_pages, snap.total_sessions, snap.cross_ink_completed), (1800, 3, 2, false));
+    assert!(snap.has_cross_ink());
+
+    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &comp_only, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Ready);
+    assert_eq!((snap.total_seconds, snap.total_pages, snap.total_sessions, snap.cross_ink_completed), (0, 0, 0, true));
+    assert!(snap.has_cross_ink());
+    assert!(!snap.is_empty());
+
+    // Truly unread digest stays Empty.
+    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &[0xEF; 32], |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Empty);
+    assert_eq!((store.puts, store.aside), (0, 0));
+}
+
+#[test]
+fn readonly_book_stats_cross_ink_respects_newt_finish_checked_cancel_and_marker_faults() {
+    use crate::reading_history::{BookStatsLoad, BookStatsSnapshot, load_book_stats_with_cross_ink_into};
+    use crate::reading_stats::{BookFacts, CROSS_INK_FINISHED, encode_book_facts};
+    use crate::reading_stats_store::stats_book_namespace;
+
+    let digest = [0xAD; 32];
+    let mut store = Medium::default();
+    store.inject("newt_import", "slot0", &ci::encode_import(&ci::ImportRecord::default()));
+    inject_source(&mut store, &completed_v2_source(b"book_4", digest, 0));
+
+    // Explicit Newt NotFinished (CROSS_INK_FINISHED set on sb*, end_day/MANUAL_FINISHED unset) takes precedence.
+    let facts = BookFacts { flags: CROSS_INK_FINISHED, ..BookFacts::default() };
+    store.inject(stats_book_namespace(&digest).as_str(), "slot0", &encode_book_facts(&digest, &facts, 1));
+    let mut snap = BookStatsSnapshot::default();
+    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Empty);
+    assert!(!snap.cross_ink_completed);
+
+    // Already BOOK_IMPORT_CHECKED skips marker and ci* listing completely.
+    let listed_before = store.cancellable_listed;
+    let checked = BookDays { flags: BOOK_IMPORT_CHECKED, ..BookDays::default() };
+    store.inject(book_days_namespace(&digest).as_str(), "slot0", &encode_book_days(&digest, &checked, 1));
+    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Empty);
+    assert_eq!(store.cancellable_listed, listed_before);
+
+    // Remove sd* to test cancellation and marker faults.
+    store.records.remove(book_days_namespace(&digest).as_str());
+    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || true, &source_hash, &mut snap), BookStatsLoad::Cancelled);
+
+    let mut newer = ci::encode_import(&ci::ImportRecord::default());
+    newer[4] = 2;
+    stamp(&mut newer, 1);
+    store.inject("newt_import", "slot0", &newer);
+    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Newer);
+
+    store.failed = Some("newt_import".to_string());
+    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Unavailable);
+    assert_eq!((store.puts, store.aside), (0, 0));
+}
+
+#[test]
+fn readonly_book_stats_cross_ink_reports_corrupt_and_newer_evidence_instead_of_empty() {
+    use crate::reading_history::{BookStatsLoad, BookStatsSnapshot, load_book_stats_with_cross_ink_into};
+
+    let digest = [0xAE; 32];
+    let other = [0xAF; 32];
+    let mut snap = BookStatsSnapshot::default();
+
+    // 1. Corrupt newt_import marker -> Unavailable (never Empty).
+    let mut store = Medium::default();
+    let mut bad_marker = ci::encode_import(&ci::ImportRecord::default());
+    bad_marker[48] = 1;
+    stamp(&mut bad_marker, 0);
+    store.inject("newt_import", "slot0", &bad_marker);
+    inject_source(&mut store, &source(b"book_1", digest, ci::CrossInkBinding::Manifest, 1200));
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap),
+        BookStatsLoad::Unavailable
+    );
+
+    // 2. Sole corrupt frozen ci* source -> Unavailable (never Empty), while reader import still skips it.
+    let mut store = Medium::default();
+    store.inject("newt_import", "slot0", &ci::encode_import(&ci::ImportRecord::default()));
+    let bad_ns = inject_source(&mut store, &source(b"book_1", digest, ci::CrossInkBinding::Manifest, 1200));
+    let mut bad_src = ci::encode_cross_ink_source(&source(b"book_1", digest, ci::CrossInkBinding::Manifest, 1200)).unwrap();
+    bad_src[50] ^= 0xff;
+    store.inject(&bad_ns, "slot0", &bad_src);
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap),
+        BookStatsLoad::Unavailable
+    );
+    let mut wrote = false;
+    assert_eq!(import(&mut store, &digest, &mut wrote), StatsResult::Done);
+    assert!(wrote);
+
+    // 3. Newer-schema frozen ci* source -> Newer (never Empty).
+    let mut store = Medium::default();
+    store.inject("newt_import", "slot0", &ci::encode_import(&ci::ImportRecord::default()));
+    let newer_ns = inject_source(&mut store, &source(b"book_1", digest, ci::CrossInkBinding::Manifest, 1200));
+    let mut newer_src = ci::encode_cross_ink_source(&source(b"book_1", digest, ci::CrossInkBinding::Manifest, 1200)).unwrap();
+    newer_src[4] = 2;
+    stamp(&mut newer_src, 0);
+    store.inject(&newer_ns, "slot0", &newer_src);
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap),
+        BookStatsLoad::Newer
+    );
+
+    // 4. Bound Unrecoverable ci* for THIS book -> Unavailable; unbound/other-book Unrecoverable stays ignored!
+    let mut store = Medium::default();
+    store.inject("newt_import", "slot0", &ci::encode_import(&ci::ImportRecord::default()));
+    let mut unbound_unrec = ci::CrossInkSource::default();
+    unbound_unrec.name[..6].copy_from_slice(b"text_9");
+    inject_source(&mut store, &unbound_unrec);
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap),
+        BookStatsLoad::Empty
+    );
+    let mut bound_unrec = ci::CrossInkSource {
+        binding: ci::CrossInkBinding::Unverified,
+        digest,
+        ..ci::CrossInkSource::default()
+    };
+    bound_unrec.name[..6].copy_from_slice(b"book_2");
+    inject_source(&mut store, &bound_unrec);
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap),
+        BookStatsLoad::Unavailable
+    );
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &other, |_, _| true, &mut || false, &source_hash, &mut snap),
+        BookStatsLoad::Empty
+    );
+
+    // 5. Missing frozen ci* source (marker.sources > enumerated valid ci* records) -> Unavailable, never Empty/partial!
+    let mut store = Medium::default();
+    store.inject("newt_import", "slot0", &ci::encode_import(&ci::ImportRecord { sources: 1, ..ci::ImportRecord::default() }));
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap),
+        BookStatsLoad::Unavailable
+    );
+    store.inject("newt_import", "slot0", &ci::encode_import(&ci::ImportRecord { sources: 2, ..ci::ImportRecord::default() }));
+    inject_source(&mut store, &source(b"book_1", digest, ci::CrossInkBinding::Manifest, 600));
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap),
+        BookStatsLoad::Unavailable
+    );
+
+    // 6. Cancellation right after snapshot load avoids opening marker or walking /Stats;
+    //    cancellation right after marker load avoids walking /Stats.
+    let mut store = Medium::default();
+    store.inject("newt_import", "slot0", &ci::encode_import(&ci::ImportRecord { sources: 1, ..ci::ImportRecord::default() }));
+    inject_source(&mut store, &source(b"book_1", digest, ci::CrossInkBinding::Manifest, 600));
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || true, &source_hash, &mut snap),
+        BookStatsLoad::Cancelled
+    );
+    assert_eq!(store.cancellable_listed, 0);
+    assert_ne!(store.current, "newt_import", "cancelled after snapshot must not open newt_import");
+
+    let mut calls = 0;
+    assert_eq!(
+        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || { calls += 1; calls >= 2 }, &source_hash, &mut snap),
+        BookStatsLoad::Cancelled
+    );
+    assert_eq!(store.cancellable_listed, 0, "cancelled after marker must not enumerate ci*");
+    assert_eq!((store.puts, store.aside), (0, 0));
 }
