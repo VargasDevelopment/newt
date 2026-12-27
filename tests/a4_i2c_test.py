@@ -285,6 +285,7 @@ def main():
                  "        {Control, 0x9f, 0},", "the light came on without its soft ramp"),
                 (2, "sleep-exit", "        control_known = !(control & SleepStatus);", "        control_known = !(control & SleepStatus & 0);",
                  "banks written to a sleeping light"),
+                (2, "wake-bound", "tries < 10; ++tries", "tries < 20; ++tries", "a stuck light was polled past its bound"),
                 (2, "sleep-stuck", "    return ESP_ERR_TIMEOUT;\n}", "    return ESP_OK;\n}",
                  "a sleeping light was called lit"),
                 (2, "lower-first", "    if (cool < cool_code) {", "    if (false) {", "a missed write doubled the light"),

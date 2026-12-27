@@ -726,6 +726,7 @@ void clients_test() {
     // A chip that never wakes is refused, in bounded time, for the caller to retry.
     light_wake_reads = 100;
     assert(set_frontlight(true, 100, 100) == ESP_ERR_TIMEOUT && !light_on && "a sleeping light was called lit");
+    assert(light_wake_reads == 90 && "a stuck light was polled past its bound");
     light_wake_reads = 0;
     assert(set_frontlight(true, 60, 40) == ESP_OK && light_on);
     assert(set_frontlight(false, 60, 40) == ESP_OK && !light_on);

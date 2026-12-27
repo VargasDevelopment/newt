@@ -56,7 +56,9 @@ void shut_down() {
     };
     for (const auto& step : steps) write_register(step[0], step[1]);
     power_off();
-    delay(1);  // Let the shared bus settle before its next owner, such as touch.
+    // Let the shared bus settle before this task uses it again. A touch poll
+    // may still land here: the panel rides out one missed read.
+    delay(1);
 }
 
 esp_err_t write_bank(uint8_t reg, uint8_t value, uint8_t& cached) {
