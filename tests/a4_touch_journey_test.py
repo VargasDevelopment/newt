@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive the A4 app through raw GSLX680 registers and its real input task."""
+"""Drive A4 touch through raw GSLX680 registers and the DEV USB bridge."""
 from pathlib import Path
 import argparse
 import re
@@ -275,9 +275,11 @@ def usb_journey(firmware, commands, orientation=None):
         results = []
         for i, command in enumerate(commands, 1):
             rows = replies[i]
-            if len(rows) > 1:
+            if command.split()[0] in ("TAP", "HOLD", "SWIPE", "PRESS") and not rows[0].startswith("ERROR "):
                 assert len(rows) == 3 and rows[:2] == ["ACCEPTED", "CONSUMED"], rows
                 assert re.fullmatch(r"(RENDER_RETURN|NO_VISUAL_CHANGE) gen=[0-9]+", rows[2]), rows
+            else:
+                assert len(rows) == 1, rows
             results.append(rows[-1])
         return results, serial, (world / "frame.pbm").read_bytes()
 
@@ -331,7 +333,18 @@ def usb_takeover(firmware):
             replies = usb_replies(serial)
             assert replies[1] == ["ACCEPTED"] and 2 not in replies, f"physical takeover: {replies}"
             assert f"STATUS screen={screen} " in (world / "receipt.txt").read_text(), serial
-    print("PASS USB A4 physical panel and button takeover during acknowledgement")
+    with host_common.native_fixture_root() as world:
+        rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+        preview_driver.fresh(world)
+        # The real down has drained from the panel queue. A fresh session
+        # must not be able to finish that contact with a synthetic lift.
+        preview_driver.write_conf(world, {"script.next-press-ms": 20, "usb.later-gap-ms": 600})
+        (world / "touch.txt").write_text("65535 0 0\n%d %d 0\n" % panel_tap(112, 658)[:2])
+        usb_input(world, [])
+        (world / "usb-later.txt").write_text("N1 HELLO\nN1 42 2 1 TAP 440 658\n")
+        _, serial = rust_preview.run(firmware, world, [10, 11])
+        assert "!N1 42 2 1 ERROR busy " in serial and "STATUS screen=0 " in (world / "receipt.txt").read_text()
+    print("PASS USB A4 physical panel and button takeover during acknowledgement and held contact exclusion")
 
 
 def main():
