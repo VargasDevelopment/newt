@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from gate_tier import negative_controls
 
 BINARY = 'dev_usb_live_capture'
-TESTS = 7
+TESTS = 8
 # (what breaks, path under rust/, good text, broken text, test that must fail)
 CONTROLS = (
     ('Bridge skips flush_tx_tail on Apps live capture (reproduces Apps stall)',
@@ -229,7 +229,9 @@ def main():
         shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
         (output / 'logs').mkdir()
         run = support.Run(output / 'logs', support.verify_tools(), time.monotonic() + 300)
-        run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
+        # This core test includes the firmware bridge directly. Its touch
+        # feature is known to rustc here, but remains off for the X3 model.
+        run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1 --check-cfg=cfg(feature,values("touch-ui"))'
         target = output / 'target'
         try:
             result = run.run([test_binary(run, workspace, target)], workspace)

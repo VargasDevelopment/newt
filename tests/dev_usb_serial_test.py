@@ -397,7 +397,7 @@ def freshness_validation():
     assert len(replay.writes) == 3 and replay.writes[-1].endswith(b'2147483666 STATUS\n')
     replay = Replay([framed(12345, 1, 0, hello), framed(12345, 2, 0, hello),
                      framed(12345, 2, 1, status), framed(12345, 2, 2, 'DIAG available=0')])
-    args = SimpleNamespace(mode='live', expect_build='diagnostic-fixture', press=['next'],
+    args = SimpleNamespace(mode='live', expect_build='diagnostic-fixture', actions=['PRESS next'],
                            diagnostics=True, output=Path('/outside-project/not-written'))
     report = module.run_session(replay, args)
     assert 'Stale' in report['error'] and report['connection']['closed']
@@ -490,7 +490,87 @@ def dirty_session_recovery():
 
 
 
+def touch_validation():
+    from contextlib import redirect_stderr, redirect_stdout
+    import io
+    import tempfile
+
+    class TouchPeer(DiagnosticPeer):
+        pixels = bytes(552 * 768 // 8)
+
+        def establish_session(self, expected_build):
+            return self.hello(expected_build)
+
+        def close(self):
+            self.connection['closed'] = True
+
+        def write_data(self, data, remaining):
+            tokens = data.decode().split()
+            if len(tokens) < 5 or tokens[4] == 'STATUS':
+                return super().write_data(data, remaining)
+            self.writes.append(data)
+            if tokens[4] == 'FRAME':
+                replies = [f'FRAME gen=7 width=768 height=552 bytes=52992 format=pbm1 polarity=one-black '
+                           f'crc={zlib.crc32(self.pixels):08x} chunk=160']
+            elif tokens[4] == 'CHUNK':
+                offset = int(tokens[6])
+                replies = [f'CHUNK 7 {offset} {self.pixels[offset:offset+160].hex()}']
+            else:
+                replies = ['ACCEPTED', 'CONSUMED', 'RENDER_RETURN gen=7']
+            for body in replies:
+                payload = f'!N1 {self.peer_boot} {self.peer_session} {tokens[3]} {body}'.encode()
+                self.pending += payload + f' *{zlib.crc32(payload):08x}\n'.encode()
+
+    argv = ['dev-usb.py', 'live', '--port', '/dev/mock-only', '--expect-build', 'diagnostic-fixture']
+    for args, reason in (
+        (['--tap', '01,2'], 'TAP needs 2 unsigned decimal coordinates'),
+        (['--tap', '3,-1'], 'TAP needs'),
+        (['--tap', '768,0'], 'TAP outside every supported touch frame'),
+        (['--hold', '1,2,3'], 'HOLD needs'),
+        (['--tap', '1,2\n'], 'TAP needs'),
+        (['--swipe', '1,2,3'], 'SWIPE needs 4 unsigned decimal coordinates'),
+        (['--swipe', '700,1,1,700'], 'SWIPE outside every supported touch frame'),
+        (['--press', 'sleep', '--tap', '4,5'], 'sleep must be the final request'),
+        (['--tap', '1,2'] * 33, 'at most 32 actions'),
+        (['--frame', 'x'] * 3, 'At most two captures'),
+    ):
+        with patch.object(sys, 'argv', argv + args), redirect_stderr(io.StringIO()) as stderr, \
+                patch.object(module, 'approved_serial', side_effect=AssertionError('reached serial boundary')):
+            try:
+                module.main()
+            except SystemExit as error:
+                assert error.code == 2
+                assert reason in stderr.getvalue(), stderr.getvalue()
+            else:
+                raise AssertionError(args)
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / 'landscape'
+        args = ['--press', 'back', '--tap', '440,658', '--status', '--frame', str(path),
+                '--swipe', '767,551,0,0', '--hold', '390,250']
+        def run(peer):
+            with patch.object(sys, 'argv', argv + args), patch.object(module, 'approved_serial'), \
+                    patch.object(module, 'SerialClient', return_value=peer), patch.object(module, 'lease_port'), \
+                    redirect_stdout(io.StringIO()):
+                module.main()
+        old = TouchPeer(None)
+        rejects(lambda: run(old), 'lacks touch')
+        assert len(old.writes) == 3, 'partial input before touch capability check'
+        peer = TouchPeer(None, capabilities='press,status,frame,diag2,put,touch')
+        run(peer)
+        commands = [line.decode().strip().split(' ', 4)[4] for line in peer.writes[2:]]
+        assert commands[:5] == ['STATUS', 'PRESS back', 'TAP 440 658', 'STATUS', 'FRAME']
+        assert commands[5:-3] == [f'CHUNK 7 {i}' for i in range(0, 52992, 160)]
+        assert commands[-3:] == ['SWIPE 767 551 0 0', 'HOLD 390 250', 'STATUS']
+        assert path.with_suffix('.pbm').read_bytes() == b'P4\n768 552\n' + peer.pixels
+        assert path.with_suffix('.png').read_bytes().startswith(b'\x89PNG')
+        with patch.object(peer, 'record', side_effect=module.ProtocolTimeout()):
+            rejects(lambda: peer.request('HOLD 1 2'), 'HOLD completion unknown')
+        assert sum(b'HOLD 1 2' in line for line in peer.writes) == 1
+    print('PASS touch CLI validation, ordered requests, A4 capture, capability refusal and no retry')
+
+
 def main():
+    touch_validation()
     from dev_usb_telemetry_test import firmware_row_validation, telemetry_validation
     telemetry_validation()
     firmware_row_validation()

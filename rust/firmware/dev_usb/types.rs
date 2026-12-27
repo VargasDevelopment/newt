@@ -79,6 +79,8 @@ pub trait Device {
     fn status(&mut self) -> Status;
     fn frame(&mut self) -> Option<&[u8; FRAME_BYTES]>;
     fn enqueue(&mut self, event: ButtonEvent) -> bool;
+    #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+    fn enqueue_touch(&mut self, ticket: u32, gesture: newt_input_policy::touch::Gesture) -> bool;
     fn panel_ring(&mut self) -> Option<&PanelRing>;
     fn diagnostics(&mut self) -> Diagnostics;
     /// Grants one card-write lease to this PUT, or says why not. The lease

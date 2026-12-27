@@ -9,7 +9,19 @@ impl UiQueue<'_> {
     /// preserve the stamp when dequeuing, even if the UI is now on a new frame.
     pub fn try_receive_panel(&mut self) -> Option<crate::touch::PanelEvent> {
         #[cfg(feature = "a4")]
-        return crate::a4_panel::receive();
+        {
+            let event = crate::a4_panel::receive()?;
+            #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+            {
+                use crate::touch::PanelEvent;
+                match event {
+                    PanelEvent::Touch(sample) => self.panel_down = sample.point.is_some(),
+                    PanelEvent::Cancel => self.panel_down = false,
+                    PanelEvent::HomeKey { .. } => {}
+                }
+            }
+            Some(event)
+        }
         #[cfg(not(feature = "a4"))]
         None
     }
@@ -87,5 +99,24 @@ impl UiQueue<'_> {
                 button: event.button,
             }
         })
+    }
+}
+
+#[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+impl UiQueue<'_> {
+    pub fn manual_panel_input(&self) -> bool {
+        self.panel_down || self.panel_pending()
+    }
+
+    // The UI task owns both ends of a DEV ticket. Keep its larger payload
+    // beside the queue, without widening any of the 32 native entries.
+    pub fn enqueue_touch(&mut self, contact: crate::touch::InjectedContact) -> bool {
+        if !self.enqueue_ticket(contact.ticket, super::TOUCH_TICKET) { return false; }
+        self.contact = Some(contact);
+        true
+    }
+
+    pub fn take_touch(&mut self, acknowledged: impl FnOnce(u32) -> bool) -> Option<crate::touch::InjectedContact> {
+        self.contact.take_if(|contact| acknowledged(contact.ticket))
     }
 }

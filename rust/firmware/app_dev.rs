@@ -15,6 +15,8 @@ pub enum Put { Unavailable, Admits(dev_put::Facts), Granted(Session) }
 pub struct Publication<'a, 'queue> {
     pub status: Status,
     pub frame: Option<&'a [u8; dev_usb::FRAME_BYTES]>,
+    #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+    pub touch_generation: Option<u32>,
     pub queue: &'a mut UiQueue<'queue>,
     pub panels: &'a PanelRing,
     pub diagnostics: Diagnostics,
@@ -25,6 +27,12 @@ impl Device for Publication<'_, '_> {
     fn frame(&mut self) -> Option<&[u8; dev_usb::FRAME_BYTES]> { self.frame }
     fn enqueue(&mut self, event: ButtonEvent) -> bool {
         self.queue.enqueue_ticket(event.ticket, event.button)
+    }
+    #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+    fn enqueue_touch(&mut self, ticket: u32, gesture: newt_input_policy::touch::Gesture) -> bool {
+        let Some(generation) = self.touch_generation else { return false; };
+        if self.queue.manual_panel_input() || self.queue.physical_at_head() { return false; }
+        self.queue.enqueue_touch(newt_input_policy::touch::InjectedContact { ticket, generation, gesture })
     }
     fn panel_ring(&mut self) -> Option<&PanelRing> { Some(self.panels) }
     fn diagnostics(&mut self) -> Diagnostics { self.diagnostics }
@@ -37,7 +45,27 @@ impl Device for Publication<'_, '_> {
 }
 pub fn poll(bridge: &mut Bridge, channel: &mut dyn Channel,
             publication: &mut Publication<'_, '_>, build: &str, answer: bool) {
+    #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+    if publication.queue.panel_pending() { bridge.physical_input(); }
     bridge.poll(channel, publication, build, answer);
+}
+
+#[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+const _: () = assert!(newt_core::frame::INPUT_CAPS.has_touch());
+
+/// A physical event can arrive during the serial acknowledgement. Check
+/// both producers again before handing a whole contact to the UI task.
+#[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+pub(crate) fn take_touch(bridge: &mut Bridge, events: &mut crate::app_image::Events<'_, '_>)
+    -> Option<newt_input_policy::touch::InjectedContact>
+{
+    if !bridge.request_pending() { return None; }
+    if events.queue.manual_panel_input() || events.queue.physical_at_head() {
+        bridge.physical_input();
+        return None;
+    }
+    events.task.gate().with_pending(|pending| bridge.drain_pending(pending));
+    events.queue.take_touch(|ticket| bridge.consumption_acknowledged(ticket))
 }
 
 /// Same private install-receipt identity as frozen device_fingerprint.h. Only

@@ -12,7 +12,7 @@ import host_common
 import preview_driver
 import rust_preview
 from a4_clock_update_test import write_a4_world
-from a4_touch_journey_test import SETTINGS_Y, panel_tap
+from a4_touch_journey_test import SETTINGS_Y, panel_tap, usb_input, usb_replies
 
 
 def key(x, row):
@@ -184,12 +184,29 @@ def networks_focus_continuity(firmware):
     print("PASS A4 Wi-Fi Networks: in-place focus repaint preserves follow-up tap during refresh")
 
 
+def usb_keyboard(firmware):
+    with host_common.native_fixture_root() as world:
+        write_a4_world(world, binary=firmware)
+        preview_driver.fresh(world)
+        usb_input(world, ["TAP 440 658", f"TAP 220 {SETTINGS_Y['Wifi']}"])
+        assert rust_preview.boot(firmware, world, [], "power-on") == ("restart", [])
+        preview_driver.fresh(world)
+        usb_input(world, ["TAP 220 237", "FRAME", "TAP 60 495", "TAP 76 112"])
+        assert rust_preview.boot(firmware, world, [], "software") == ("idle", [])
+        replies = usb_replies((world / "serial.log").read_text())
+        assert replies[2] == ["ERROR no-frame"], "USB exposed a private frame"
+        for i in (1, 3, 4):
+            assert replies[i][:2] == ["ACCEPTED", "CONSUMED"] and replies[i][2].startswith("RENDER_RETURN ")
+    print("PASS USB A4 separate Wi-Fi boot accepts keyboard taps and keeps FRAME private")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--negative-controls", action="store_true")
     args = parser.parse_args()
     firmware = rust_preview.build(a4=True)
     save_password(firmware)
+    usb_keyboard(firmware)
     fast_typing(firmware)
     leave_password_clears_full(firmware)
     layout_flip_retires(firmware)

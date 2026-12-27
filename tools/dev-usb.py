@@ -12,6 +12,7 @@ import time
 import zlib
 
 from host_common import ROOT, png_from_pbm
+from device_profiles import REGISTRY
 from bench_lease import lease_port
 from dev_usb_panel_telemetry import (
     MAX_PRESS_TELEMETRY, collect_press_telemetry, decode_panel_ring)
@@ -25,7 +26,47 @@ RESYNC_QUIET_SECONDS = 4.1  # PUT's 3 s receive bound, 1 s statistics output, an
 SESSION_REFRESH_SECONDS = 55
 FAILURE_TAIL_SECONDS = 1.1  # Includes the firmware's bounded best-effort PUT_STATS output.
 CAPS = ('press,status,frame', 'press,status,frame,diag', 'press,status,frame,diag2',
-        'press,status,frame,diag2,put')
+        'press,status,frame,diag2,put', 'press,status,frame,diag2,put,touch')
+BUTTONS = ('previous', 'next', 'activate', 'back', 'sleep', 'sleep-timer', 'purge-cache')
+TOUCH = {'TAP': 2, 'HOLD': 2, 'SWIPE': 4}
+GEOMETRIES = {
+    (display[a], display[b])
+    for device in REGISTRY['devices'] for display in [device['display']]
+    for a, b in [('width', 'height'), ('height', 'width')]
+}
+TOUCH_SCREENS = {
+    (device['display']['width'], device['display']['height'])
+    for device in REGISTRY['devices'] if device['capabilities']['touch']
+}
+
+
+def touch_command(kind, coordinates, separator):
+    parts = coordinates.split(separator)
+    if len(parts) != TOUCH[kind] or not all(re.fullmatch(r'0|[1-9][0-9]{0,4}', n) for n in parts):
+        raise ValueError(f'{kind} needs {TOUCH[kind]} unsigned decimal coordinates')
+    points = list(zip(map(int, parts[::2]), map(int, parts[1::2])))
+    # Before opening a port we know the supported panels, not the current rotation.
+    if not any(all(x < w and y < h for x, y in points)
+               for width, height in TOUCH_SCREENS for w, h in ((width, height), (height, width))):
+        raise ValueError(f'{kind} outside every supported touch frame')
+    return kind + ' ' + ' '.join(parts)
+
+
+def touch_argument(kind):
+    def parse(value):
+        try:
+            return touch_command(kind, value, ',')
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(str(error)) from error
+    return parse
+
+
+def capture_file(client, path):
+    fields, pbm = client.capture()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.with_suffix('.pbm').write_bytes(pbm)
+    path.with_suffix('.png').write_bytes(png_from_pbm(pbm, GEOMETRIES))
+    return {'capture': fields, 'image': str(path.with_suffix('.png'))}
 
 
 def timestamp():
@@ -274,11 +315,17 @@ class ProtocolClient:
         return body
 
     def request(self, command, capture_deadline=None):
-        if command not in ('STATUS', 'FRAME', 'DIAG', 'PANEL') and not re.fullmatch(
-                r'PRESS (previous|next|activate|back|sleep|sleep-timer|purge-cache)|CHUNK [0-9]+ [0-9]+', command):
+        kind, _, arguments = command.partition(' ')
+        if kind in TOUCH:
+            touch_command(kind, arguments, ' ')
+        elif not (command in ('STATUS', 'FRAME', 'DIAG', 'PANEL')
+                  or kind == 'PRESS' and arguments in BUTTONS
+                  or re.fullmatch(r'CHUNK [0-9]+ [0-9]+', command)):
             raise ValueError('Unsupported bounded command')
         if self.last_sent is not None and time.monotonic() - self.last_sent >= SESSION_REFRESH_SECONDS:
             self.hello(self.expected_build)
+        if kind in TOUCH and 'touch' not in self.capabilities:
+            raise ValueError('Connected firmware lacks touch')
         self.request_id += 1
         if self.request_id > 0xffffffff:
             raise ValueError('Session request IDs exhausted; request a fresh handshake')
@@ -287,7 +334,7 @@ class ProtocolClient:
             deadline = min(deadline, capture_deadline)
         if deadline <= time.monotonic():
             raise ValueError('Capture deadline expired')
-        press = command.startswith('PRESS ')
+        press = kind == 'PRESS' or kind in TOUCH
         written = False
         records = []
         self.active_press = (self.boot, self.session, self.request_id) if press else None
@@ -317,7 +364,7 @@ class ProtocolClient:
             raise
         except (ValueError, OSError, KeyboardInterrupt) as error:
             if press:
-                uncertain = ValueError('PRESS completion unknown; do not retry automatically. '
+                uncertain = ValueError(f'{kind} completion unknown; do not retry automatically. '
                                        'Establish a fresh handshake and inspect status/capture first.')
                 uncertain.press_delivery = {'host_write_completed': written,
                                             'validated_replies': len(records)}
@@ -341,23 +388,25 @@ class ProtocolClient:
         metadata = self.request('FRAME', deadline)[0]
         fields = decode_fields(metadata, {'format', 'polarity', 'bytes', 'chunk',
                                           'gen', 'crc', 'width', 'height'})
-        if (fields.get('format') != 'pbm1' or fields.get('polarity') != 'one-black' or
-                int(fields['bytes']) != 52272 or int(fields['chunk']) != 160):
+        geometry = int(fields['width']), int(fields['height'])
+        size = geometry[0] * geometry[1] // 8
+        if (geometry not in GEOMETRIES or fields.get('format') != 'pbm1' or fields.get('polarity') != 'one-black' or
+                int(fields['bytes']) != size or int(fields['chunk']) != 160):
             raise ValueError('Unsupported capture format')
         generation = int(fields['gen'])
         pixels = bytearray()
-        for offset in range(0, 52272, 160):
+        for offset in range(0, size, 160):
             _, frame, start, data = self.request(f'CHUNK {generation} {offset}', deadline)[0].split()
             if int(frame) != generation or int(start) != offset:
                 raise ValueError('Mixed capture generations or offsets')
             chunk = bytes.fromhex(data)
-            if len(chunk) != min(160, 52272 - offset):
+            if len(chunk) != min(160, size - offset):
                 raise ValueError('Wrong capture chunk size')
             pixels.extend(chunk)
         if zlib.crc32(pixels) != int(fields['crc'], 16):
             raise ValueError('Whole frame checksum mismatch')
         pbm = f"P4\n{fields['width']} {fields['height']}\n".encode() + pixels
-        png_from_pbm(pbm)
+        png_from_pbm(pbm, GEOMETRIES)
         return fields, pbm
 
 
@@ -451,32 +500,31 @@ def run_session(client, args):
             put_files(client, args.folder, args.files, args.timeout, report['put'])
         if args.mode == 'panel-ring':
             report['panel_ring'] = decode_panel_ring(client.request('PANEL')[0])
-        for action in args.press:
-            report['actions'].append(client.request('PRESS ' + action))
-        final_press = args.press[-1] if args.press else None
+        if 'touch' not in client.capabilities and any(
+                isinstance(a, str) and a.partition(' ')[0] in TOUCH for a in args.actions):
+            raise ValueError('Connected firmware lacks touch')
+        for action in args.actions:
+            result = capture_file(client, action) if isinstance(action, Path) else client.request(action)
+            report['actions'].append(result)
+        final_press = args.actions[-1] if args.actions else None
         if getattr(args, 'listen', 0):
             try:
                 listen(client.record, args.listen, ProtocolTimeout)
             except OSError:
-                if final_press != 'sleep-timer' or not any(
+                if final_press != 'PRESS sleep-timer' or not any(
                     row['row'] == 'sleep_tail_us' for row in client.firmware_rows.rows
                 ):
                     raise
-        if args.mode == 'live' and final_press in ('sleep', 'sleep-timer'):
+        if args.mode == 'live' and final_press in ('PRESS sleep', 'PRESS sleep-timer'):
             report['sleep'] = ('USB timer wake requested after five seconds in deep sleep.'
-                               if final_press == 'sleep-timer' else
+                               if final_press == 'PRESS sleep-timer' else
                                'Entry requested; render return does not prove sleep or wake. Wake requires physical power button.')
         else:
             report['status'] = client.request('STATUS')[0]
             if args.diagnostics:
                 report['diagnostics'] = client.diagnostics()
         if args.output:
-            fields, pbm = client.capture()
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.with_suffix('.pbm').write_bytes(pbm)
-            args.output.with_suffix('.png').write_bytes(png_from_pbm(pbm))
-            report['capture'] = fields
-            report['image'] = str(args.output.with_suffix('.png'))
+            report.update(capture_file(client, args.output))
     except (ValueError, OSError, KeyboardInterrupt) as error:
         report['error'] = str(error) or 'Interrupted by operator'
         if isinstance(error, KeyboardInterrupt) or isinstance(error.__cause__, KeyboardInterrupt):
@@ -512,8 +560,16 @@ def main():
     parser.add_argument('--timeout', type=float, default=8, help='per-command deadline in seconds (0.1–30)')
     # purge-cache is development-only: accepted on Home with the reader closed, it
     # removes derived reader caches so the next open is cold (rust/firmware/reader_image_purge.rs).
-    parser.add_argument('--press', action='append', choices=['previous', 'next', 'activate', 'back', 'sleep', 'sleep-timer', 'purge-cache'],
-                        default=[])
+    parser.set_defaults(actions=[])
+    parser.add_argument('--press', dest='actions', action='append', type=lambda key: 'PRESS ' + key,
+                        choices=['PRESS ' + key for key in BUTTONS], metavar='BUTTON', help=', '.join(BUTTONS))
+    for kind, count in TOUCH.items():
+        parser.add_argument('--' + kind.lower(), dest='actions', action='append',
+                            type=touch_argument(kind),
+                            metavar='X,Y' if count == 2 else 'X1,Y1,X2,Y2', help='logical FRAME pixels')
+    parser.add_argument('--status', dest='actions', action='append_const', const='STATUS', help='read status here')
+    parser.add_argument('--frame', dest='actions', action='append', type=Path, metavar='PATH',
+                        help='capture here, in argument order (up to two captures including --output)')
     parser.add_argument('--output', type=Path, help='host capture basename')
     parser.add_argument('--diagnostics', action='store_true', help='read boot/reader diagnostics after STATUS')
     parser.add_argument('--listen', type=float, default=0, help='after the last press, read firmware rows (0–600 s)')
@@ -522,16 +578,18 @@ def main():
     parser.add_argument('--file', action='append', type=Path, default=[], help='put: local file, repeatable; 4 KiB raw blocks, limited by free card space')
     parser.add_argument('--name', help='put: the card name for a single --file (default: its own name)')
     args = parser.parse_args()
-    if not 0.1 <= args.timeout <= 30 or len(args.press) > 32 or not 0 <= args.listen <= MAX_LISTEN_SECONDS:
-        parser.error('Use a 0.1–30 second deadline, at most 32 button requests and 0–600 listening seconds')
+    if not 0.1 <= args.timeout <= 30 or len(args.actions) > 32 or not 0 <= args.listen <= MAX_LISTEN_SECONDS:
+        parser.error('Use a 0.1–30 second deadline, at most 32 actions and 0–600 listening seconds')
+    if sum(isinstance(a, Path) for a in args.actions) + bool(args.output) > 2:
+        parser.error('At most two captures fit the protocol audit')
     if not args.port or '://' in args.port or not args.expect_build or not args.port.startswith('/dev/'):
         parser.error('Live mode requires an explicit Linux --port and --expect-build')
-    if args.mode == 'panel-ring' and (args.press or args.output or args.diagnostics):
+    if args.mode == 'panel-ring' and (args.actions or args.output or args.diagnostics):
         parser.error('Panel ring read accepts no actions or capture')
     if (args.mode == 'put') != bool(args.folder or args.file or args.name):
         parser.error('--folder, --file and --name belong to put, which needs --folder and --file')
     if args.mode == 'put':
-        if not args.folder or args.press or args.output or args.listen:
+        if not args.folder or args.actions or args.output or args.listen:
             parser.error('put needs --folder and takes no presses, capture or listening')
         try:
             args.files = plan(args.file, args.name)
@@ -539,9 +597,9 @@ def main():
                 card_target(args.folder, name)
         except (ValueError, OSError) as error:
             parser.error(str(error))
-    sleep_presses = [action for action in args.press if action in ('sleep', 'sleep-timer')]
-    if sleep_presses and (sleep_presses != args.press[-1:] or args.output or args.diagnostics
-                          or (sleep_presses == ['sleep'] and args.listen)):
+    sleep_presses = [action for action in args.actions if action in ('PRESS sleep', 'PRESS sleep-timer')]
+    if sleep_presses and (sleep_presses != args.actions[-1:] or args.output or args.diagnostics
+                          or (sleep_presses == ['PRESS sleep'] and args.listen)):
         parser.error('Live sleep must be the final request and takes no capture. Only sleep-timer accepts listening.')
     serial = approved_serial()  # Refuse the interpreter before any lease or USB inspection.
     with lease_port(args.port):

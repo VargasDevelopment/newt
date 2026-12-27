@@ -33,3 +33,23 @@ impl<'task> TaskAccess<'_, 'task> {
         }
     }
 }
+
+impl super::Events<'_, '_> {
+    /// Panels without the frontlight overlay still resolve the complete
+    /// contact, including the lift after a swipe or hold has fired.
+    pub fn take_panel(&mut self, touch: &mut newt_input_policy::touch_dispatch::DeviceTouch,
+        #[cfg(all(feature = "dev-usb", feature = "touch-ui"))] bridge: &mut crate::dev_usb::Bridge,
+        #[cfg(all(feature = "dev-usb", feature = "touch-ui"))] now: u32,
+    ) -> Option<(newt_input_policy::touch_dispatch::PanelAction, bool)> {
+        let touch = touch.get()?;
+        #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+        if let Some(contact) = crate::app_dev::take_touch(bridge, self) {
+            let mut action = None;
+            for event in contact.samples(now) {
+                action = touch.resolve(event).or(action);
+            }
+            return action.map(|action| (action, false));
+        }
+        touch.take(|| self.queue.try_receive_panel()).map(|action| (action, true))
+    }
+}

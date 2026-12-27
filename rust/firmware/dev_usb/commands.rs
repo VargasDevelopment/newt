@@ -26,6 +26,9 @@ impl Bridge {
             self.reply(0, b"ERROR line");
             return;
         };
+        #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+        let mut tokens = [""; 9];
+        #[cfg(not(all(feature = "dev-usb", feature = "touch-ui")))]
         let mut tokens = [""; 8];
         let mut count = 0;
         for token in rx.split(' ') {
@@ -79,6 +82,17 @@ impl Bridge {
             return;
         }
         let status = device.status();
+        #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+        if matches!(tokens[4], "TAP" | "HOLD" | "SWIPE") {
+            let gesture = gesture(&tokens[4..count], status.width, status.height);
+            match gesture {
+                Err(error) => self.reply(id, error),
+                Ok(_) if !status.ready || status.screen == newt_core::app::Screen::Sleeping as u32 =>
+                    self.reply(id, b"ERROR busy"),
+                Ok(gesture) => self.submit(id, |ticket| device.enqueue_touch(ticket, gesture), b"ERROR busy"),
+            }
+            return;
+        }
         if count == 5 && tokens[4] == "STATUS" {
             self.status_reply(id, status);
         } else if count == 6 && tokens[4] == "PRESS" {
@@ -109,6 +123,9 @@ impl Bridge {
         let mut bytes = [0; 160];
         let mut body = Text::new(&mut bytes);
         let build = build.split('\0').next().unwrap_or("");
+        #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+        let _ = write!(body, "HELLO build={build} caps=press,status,frame,diag2,put,touch wake=physical-only");
+        #[cfg(not(all(feature = "dev-usb", feature = "touch-ui")))]
         let _ = write!(body, "HELLO build={build} caps=press,status,frame,diag2,put wake=physical-only");
         self.reply(0, body.written());
     }
@@ -193,6 +210,10 @@ impl Bridge {
 
     fn press(&mut self, id: u32, code: Option<u8>, device: &mut dyn Device) {
         let Some(button) = code else { self.reply(id, b"ERROR button"); return; };
+        self.submit(id, |ticket| device.enqueue(ButtonEvent { ticket, button }), b"ERROR queue-full");
+    }
+
+    fn submit(&mut self, id: u32, enqueue: impl FnOnce(u32) -> bool, refused: &[u8]) {
         self.capture = false;
         if self.ticket_counter == u32::MAX {
             self.reply(id, b"ERROR ticket-exhausted");
@@ -200,8 +221,8 @@ impl Bridge {
         }
         self.ticket_counter += 1;
         let ticket = self.ticket_counter;
-        if !device.enqueue(ButtonEvent { ticket, button }) {
-            self.reply(id, b"ERROR queue-full");
+        if !enqueue(ticket) {
+            self.reply(id, refused);
             return;
         }
         self.pending_ticket = ticket;
@@ -265,5 +286,25 @@ impl Bridge {
         }
         self.reply(id, body.written());
         if offset + size == FRAME_BYTES { self.capture = false; }
+    }
+}
+
+#[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+fn gesture(tokens: &[&str], width: u32, height: u32) -> Result<newt_input_policy::touch::Gesture, &'static [u8]> {
+    use newt_core::hit_target::Point;
+    use newt_input_policy::touch::Gesture;
+    const SYNTAX: &[u8] = b"ERROR syntax";
+    const BOUNDS: &[u8] = b"ERROR bounds";
+    let point = |x: &str, y: &str| {
+        let x = number(x).ok_or(SYNTAX)?;
+        let y = number(y).ok_or(SYNTAX)?;
+        if x >= width || y >= height { return Err(BOUNDS); }
+        Ok(Point { x: i16::try_from(x).map_err(|_| BOUNDS)?, y: i16::try_from(y).map_err(|_| BOUNDS)? })
+    };
+    match tokens {
+        ["TAP", x, y] => Ok(Gesture::Tap(point(x, y)?)),
+        ["HOLD", x, y] => Ok(Gesture::Hold(point(x, y)?)),
+        ["SWIPE", x, y, u, v] => Ok(Gesture::Swipe(point(x, y)?, point(u, v)?)),
+        _ => Err(SYNTAX),
     }
 }

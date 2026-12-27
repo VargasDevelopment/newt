@@ -913,3 +913,18 @@ fn console_setup_and_raw_write_route_through_board_dev_usb() {
         assert_eq!(m.available_for_write_calls, 0);
     });
 }
+
+#[test]
+fn x3_neither_advertises_nor_queues_touch() {
+    with_model(|m| *m = HwCdcModel::new(0));
+    let mut bridge = Bridge::new(42);
+    let mut channel = BoardChannel { now_ms: 1_000 };
+    let mut device = FakeDevice::new(0, 1);
+    let mut ask = |line, id| exchange(&mut bridge, &mut channel, &mut device, line, 42, 1, id, None);
+    assert_eq!(ask("N1 HELLO", 0), "HELLO build=8dad3b493384 caps=press,status,frame,diag2,put wake=physical-only");
+    assert_eq!(ask("N1 42 1 1 TAP 3 4", 1), "ERROR command");
+    assert_eq!(ask("N1 42 1 2 HOLD 3 4", 2), "ERROR command");
+    // X3's eight-token limit rejects the ninth token before header decoding.
+    assert_eq!(ask("N1 42 1 3 SWIPE 3 4 5 6", 0), "ERROR syntax");
+    assert!(device.queued.is_empty() && !bridge.request_pending());
+}
