@@ -307,13 +307,23 @@ impl Application<'_> {
 
     pub(super) fn take_panel(&mut self, home: &mut Home<'_>, events: &mut Events<'_, '_>,
         changed: &mut bool, home_painted: bool,
-    ) -> Option<PanelAction> {
+    ) -> Option<(PanelAction, bool)> {
         let allowed = self.frontlight_allowed() && (!self.home_unseen || home_painted);
         let orientation = self.displayed.orientation();
         let touch = self.displayed.touch.get()?;
         if touch.deferring() { return None; }
-        if let Some(action) = touch.take_pending() { return Some(action); }
-        while let Some(event) = events.queue.try_receive_panel() {
+        if let Some(action) = touch.take_pending() { return Some((action, true)); }
+        #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+        let mut injected = crate::app_dev::take_touch(self.bridge, events)
+            .map(|contact| contact.samples(home.bus.board.millis()));
+        #[cfg(not(all(feature = "dev-usb", feature = "touch-ui")))]
+        let mut injected: Option<core::iter::Empty<PanelEvent>> = None;
+        let physical = injected.is_none();
+        let mut resolved = None;
+        while let Some(event) = match &mut injected {
+            Some(samples) => samples.next(),
+            None => events.queue.try_receive_panel(),
+        } {
             // Any contact ends First Breath before it is handled.
             home.light.end_breath(&mut home.bus.board);
             if allowed && let Some(drawer) = &mut self.displayed.frontlight {
@@ -335,16 +345,21 @@ impl Application<'_> {
                             touch.hold();
                             self.frontlight_paint_needed();
                             #[cfg(feature = "dev-usb")]
-                            self.bridge.physical_input();
+                            if physical { self.bridge.physical_input(); }
                             *changed = true;
                             return None;
                         }
                     }
                 }
             }
-            if let Some(action) = touch.resolve(event) { return Some(action); }
+            if let Some(action) = touch.resolve(event) {
+                if physical { return Some((action, true)); }
+                // A swipe or hold resolves before lift. Finish the contact
+                // before returning the action, even if it changes screens.
+                resolved = Some((action, false));
+            }
         }
-        None
+        resolved
     }
 
     pub(super) fn frontlight_paint_needed(&mut self) {

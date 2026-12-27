@@ -2,7 +2,7 @@
 
 `NEWT_DEV_USB` defaults to zero in source, excluding the protocol and its storage; the one firmware build (regional DEV) sets it, so every current Newt image carries the bridge. It is not an installed capability or permission to connect/flash hardware.
 
-The bridge accepts only a handshake, semantic button events, read-only status/boot diagnostics, bounded capture of the existing logical framebuffer, and one cancellable card write (below). Main remains the sole app/display owner; the physical polling task retains InputManager ownership. Synthetic and physical events share the queue. Responses distinguish accepted, consumed, and render-return completion. Render-return does not prove physical panel appearance or waveform quality.
+The bridge accepts only a handshake, semantic button events, touch contacts on touch builds, read-only status/boot diagnostics, bounded capture of the existing logical framebuffer, and one cancellable card write (below). Main remains the sole app/display owner; the physical polling task retains InputManager ownership. Synthetic and physical events share the queue. Responses distinguish accepted, consumed, and render-return completion. Render-return does not prove physical panel appearance or waveform quality.
 
 An installed development image remains development-capable across resets until replaced. A handshake activates a session, which expires on observed disconnect, replacement handshake, physical interaction, stalled output, or 60 seconds without commands. Boot/session/request IDs reject stale input. This is a development test interface, not an authenticated authority boundary. A future build without it (for OTA or a release) would leave it out.
 
@@ -37,7 +37,7 @@ After a separately approved installation and explicit authorization to access th
   --timeout 8 --press next --output .build/dev-usb/live-capture
 ```
 
-The expected build must match the actual approved image; a future combined image has its own identity. Live mode never discovers or guesses a port, uses URL/network transports, flashes/resets firmware, or retries a press with unknown completion. It constructs an unopened Serial instance. On Linux, it presets DTR true and RTS false, opens, then clears DTR. This avoids pySerial 3.5 clearing DTR while the CDC driver still has RTS asserted, the C3's reset combination. The Linux post-open clear tolerates only unsupported-modem ioctl errors (EINVAL/ENOTTY); other errors fail and close the port. Other platforms retain both presets false and perform no post-open DTR write. OS/adapter behavior can still transiently affect control lines; physical verification remains necessary. It clears only the host receive buffer, validates the exact build/capabilities, and uses the same bounded codec as simulation. Deadlines cover write and receive together; capture has a 14-second host total limit under the device's 15-second lease. At most 32 presses are accepted per invocation. Live sleep must be the last command and cannot be followed by capture; it reports requested entry, then closes, with physical wake required.
+The expected build must match the actual approved image; a future combined image has its own identity. Live mode never discovers or guesses a port, uses URL/network transports, flashes/resets firmware, or retries a press with unknown completion. It constructs an unopened Serial instance. On Linux, it presets DTR true and RTS false, opens, then clears DTR. This avoids pySerial 3.5 clearing DTR while the CDC driver still has RTS asserted, the C3's reset combination. The Linux post-open clear tolerates only unsupported-modem ioctl errors (EINVAL/ENOTTY); other errors fail and close the port. Other platforms retain both presets false and perform no post-open DTR write. OS/adapter behavior can still transiently affect control lines; physical verification remains necessary. It clears only the host receive buffer, validates the exact build/capabilities, and uses the same bounded codec as simulation. Deadlines cover write and receive together; capture has a 14-second host total limit under the device's 15-second lease. At most 32 actions are accepted per invocation. Live sleep must be the last command and cannot be followed by capture; it reports requested entry, then closes, with physical wake required.
 
 Fake-driver tests exercise the live transport against a protocol fixture, including fragmented reads, line states before open, wrong-build refusal, short writes, deadlines and no retries. These tests do not establish actual USB control-line transitions.
 
@@ -58,9 +58,46 @@ a failed close reports `closed=false`. Live receipts explicitly report
 `opening_may_reset_device=true`: read-only commands and verified response freshness
 do not make attachment non-disruptive. Raw startup logs are omitted.
 
+## Touch input
+
+A touch build adds `touch` to HELLO. Use `TAP X Y`, `HOLD X Y` or
+`SWIPE X1 Y1 X2 Y2`. Each point is a zero-based **logical FRAME pixel**,
+with the origin at the top left of the exported PNG. Use the displayed
+orientation as-is. A4 portrait is 552 × 768 and either landscape is
+768 × 552. Do not rotate coordinates into digitizer space.
+
+In live mode, repeat and interleave `--tap X,Y`, `--hold X,Y`,
+`--swipe X1,Y1,X2,Y2`, `--press BUTTON`, `--status` and `--frame PATH`.
+For example, on A4 Home with the light fitted, this sequence opens Settings,
+captures it, opens the drawer and captures the result.
+
+```sh
+.toolchain/platformio/penv/bin/python tools/dev-usb.py live \
+  --port /dev/EXPLICIT_OWNER_SELECTED_PORT --expect-build 78c5b1fe6f37 \
+  --tap 440,658 --status --frame .build/settings \
+  --swipe 72,8,72,99 --frame .build/drawer
+```
+
+The limit is 32 ordered actions and two captures including a final
+`--output`. Before opening the port the client checks syntax and that both
+endpoints fit one supported touch geometry. It checks capability before
+the first action. Firmware checks every point against the current frame
+and rejects out-of-range coordinates with `ERROR bounds`. Bad numbers or
+arity give `ERROR syntax`. X3 keeps its existing unknown-command and
+eight-token syntax errors.
+
+Touches use the PRESS ticket and completion sequence. The real gesture
+tracker interprets down, motion and lift, so a short swipe can count as a
+tap and a stationary hold opens details only on a book tile. A miss can
+return `NO_VISUAL_CHANGE`. A busy or unpublished touch surface returns
+`ERROR busy` while the bridge can answer. A physical takeover cancels the
+session. USB input cannot approve computer setup, start a physical-only
+transfer or wake sleeping hardware. While powered down there is no reply.
+Never replay an input automatically after an interrupted acknowledgement.
+
 ## Wire boundary
 
-Host lines are at most 79 printable ASCII bytes, terminated by LF: `N1 HELLO`, then `N1 BOOT SESSION REQUEST STATUS`, `DIAG`, `PRESS previous|next|activate|back|sleep`, `FRAME`, `CHUNK GENERATION OFFSET` or `PUT` (the card write, whose lease lines are longer). Decimal numbers are canonical uint32 values; request IDs strictly increase within a session. Even five maximum uint32 fields in CHUNK occupy only 63 printable bytes. No other command is accepted. The parser rejects overflow, malformed numbers, extra tokens/control bytes and a partial line older than one second.
+Host lines are at most 79 printable ASCII bytes, terminated by LF: `N1 HELLO`, then `N1 BOOT SESSION REQUEST STATUS`, `DIAG`, `PRESS previous|next|activate|back|sleep|sleep-timer|purge-cache`, the touch commands above when advertised, `PANEL`, `FRAME`, `CHUNK GENERATION OFFSET` or `PUT` (the card write, whose lease lines are longer). Decimal numbers are canonical uint32 values; request IDs strictly increase within a session. Even five maximum uint32 fields in CHUNK occupy only 63 printable bytes. No other command is accepted. The parser rejects overflow, malformed numbers, extra tokens/control bytes and a partial line older than one second.
 
 Replies begin `!N1 BOOT SESSION REQUEST`, end with ` *CRC32` and LF, and fit the 512-byte bound. Ordinary logs are outside the protocol. Damaged/interleaved replies must fail checksum and require a new handshake; neither a successful `write()` nor `flush()` proves host receipt. PRESS emits ACCEPTED only after queue insertion, CONSUMED after main accepts its ticket, then RENDER_RETURN after the actual blocking call returns or NO_VISUAL_CHANGE if no refresh happened. Disconnect observed before consumption cancels its ticket; already consumed semantic actions are not rolled back. Physical events can interleave in the ordinary batch, so completion describes the resulting batch frame.
 
@@ -94,7 +131,7 @@ record while listening ends the session with an error. Listening after a final
 
 ## Read-only wake diagnostics
 
-New HELLO advertises `press,status,frame,diag2,put`. The client also accepts the earlier
+HELLO advertises `press,status,frame,diag2,put` on X3 and appends `,touch` on touch builds. The client also accepts the earlier
 `press,status,frame,diag2`, exact `press,status,frame,diag` schema and `press,status,frame` capabilities; the latter
 reports diagnostics unavailable without sending DIAG. `live --diagnostics` requests DIAG after STATUS and performs no press
 or capture unless those options were explicitly supplied. Sleep plus diagnostics

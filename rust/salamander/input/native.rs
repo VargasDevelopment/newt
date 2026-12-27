@@ -83,6 +83,10 @@ pub struct TaskPorts<'a> {
     _owner: PhantomData<(&'a mut (), *mut ())>,
 }
 pub struct UiQueue<'a> {
+    #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+    contact: Option<super::touch::InjectedContact>,
+    #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+    panel_down: bool,
     queue: NonNull<c_void>,
     _ui: PhantomData<(&'a mut (), *mut ())>,
 }
@@ -120,6 +124,10 @@ pub unsafe fn split_initialized<'a>(
             _owner: PhantomData,
         },
         UiQueue {
+            #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+            contact: None,
+            #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+            panel_down: false,
             queue,
             _ui: PhantomData,
         },
@@ -194,3 +202,7 @@ impl TaskPorts<'_> {
 }
 #[path = "native_queue.rs"]
 mod queue;
+
+/// Only a ticket marker. The coordinates stay with the sole UI endpoint.
+#[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+pub const TOUCH_TICKET: u8 = 0x7c;

@@ -217,6 +217,8 @@ impl<'sdk> ModeUi<'sdk> {
                             self.bridge.consume_pending(pending, ticket, connected, clock.millis())) { continue; }
                         if !self.acknowledge(view, logical, events, ticket)? { continue; }
                         *synthetic = true;
+                        #[cfg(feature = "touch-ui")]
+                        if button == input::native::TOUCH_TICKET { return Ok(None); }
                         button
                     }
                     #[cfg(not(feature = "dev-usb"))]
@@ -236,10 +238,13 @@ impl<'sdk> ModeUi<'sdk> {
     }
 
     pub(crate) fn take_panel(&mut self, events: &mut Events<'_, '_>) -> Option<input::touch_dispatch::PanelAction> {
-        let touch = self.displayed.touch.get()?;
-        let action = touch.take(|| events.queue.try_receive_panel())?;
+        let (action, physical) = events.take_panel(&mut self.displayed.touch,
+            #[cfg(all(feature = "dev-usb", feature = "touch-ui"))] &mut self.bridge,
+            #[cfg(all(feature = "dev-usb", feature = "touch-ui"))] self.bus.board.millis())?;
         #[cfg(feature = "dev-usb")]
-        self.bridge.physical_input();
+        if physical { self.bridge.physical_input(); }
+        #[cfg(not(feature = "dev-usb"))]
+        let _ = physical;
         Some(action)
     }
 
@@ -394,9 +399,14 @@ impl Parts<'_, '_> {
     }
 
     pub fn poll(&mut self, board: &mut Board<'_>, view: &UpdateView<'_>, logical: Option<&Frame>, events: &mut Events<'_, '_>) -> Result<(), HardwareError> {
-        self.poll_ready(board, update::update_frame_private(view), logical, events)
+        self.poll_frame(board, update::update_frame_private(view), logical, events, true)
     }
     pub fn poll_ready(&mut self, board: &mut Board<'_>, private: bool, logical: Option<&Frame>, events: &mut Events<'_, '_>) -> Result<(), HardwareError> {
+        self.poll_frame(board, private, logical, events, false)
+    }
+    fn poll_frame(&mut self, board: &mut Board<'_>, private: bool, logical: Option<&Frame>, events: &mut Events<'_, '_>,
+        _interactive: bool,
+    ) -> Result<(), HardwareError> {
         #[cfg(feature = "dev-usb")]
         {
             events.task.gate().with_pending(|pending| self.bridge.drain_pending(pending));
@@ -413,6 +423,10 @@ impl Parts<'_, '_> {
                 device_fingerprint: self.fingerprint, ..Diagnostics::default() };
             let frame = if private { None } else { logical };
             let mut publication = crate::app_dev::Publication { status, frame, queue: events.queue,
+                #[cfg(feature = "touch-ui")]
+                touch_generation: if _interactive && logical.is_some() {
+                    self.displayed.touch.interactive_generation()
+                } else { None },
                 panels: self.panels, diagnostics, put: crate::app_dev::Put::Unavailable };
             let mut channel = self.log.dev_channel(board.monotonic_clock(), self.link);
             crate::app_dev::poll(self.bridge, &mut channel, &mut publication, crate::app_dev::build_id(), true);

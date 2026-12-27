@@ -10,6 +10,8 @@ use newt_core::{app::Screen, frame, preferences::Orientation, update_confirm::{s
 /// There is no app/catalog/controller owner here and no retained view.
 #[derive(Clone, Copy)]
 pub struct Facts {
+    #[cfg(feature = "touch-ui")]
+    touch_enabled: bool,
     screen: Screen,
     library_count: u32,
     library_selected: u32,
@@ -19,7 +21,10 @@ pub struct Facts {
 impl Facts {
     pub fn current(ui: &Application<'_>) -> Self {
         let count = if ui.app.screen == Screen::Library { ui.catalog.as_ref().map_or(0, |catalog| catalog.size() as u32) } else { 0 };
-        Self { screen: ui.app.screen, library_count: count,
+        Self {
+            #[cfg(feature = "touch-ui")]
+            touch_enabled: !ui.home_unseen && ui.visit.setup_phase() == crate::computer_setup::Phase::Idle,
+            screen: ui.app.screen, library_count: count,
             library_selected: if count == 0 { 0 } else { ui.library.selected.min(count as usize - 1) as u32 },
             first_screen: ui.first_screen, fingerprint: ui.device_fingerprint }
     }
@@ -70,6 +75,10 @@ impl Published<'_, '_> {
         let mut channel = home.bus.log.dev_channel(clock, self.link);
         if let Some((rx, ready)) = setup_rx { channel.route_setup(rx, ready); }
         let mut publication = crate::app_dev::Publication { status, frame: facts.frame(self.facts.screen, logical), queue: events.queue,
+            #[cfg(feature = "touch-ui")]
+            touch_generation: if self.writes && self.facts.touch_enabled && !diagnostics.opening && !facts.reopen_owed {
+                self.displayed.touch.interactive_generation()
+            } else { None },
             panels: self.panels, diagnostics, put };
         crate::app_dev::poll(self.bridge, &mut channel, &mut publication, crate::app_dev::build_id(),
             update_confirm::image_confirmed(self.facts.first_screen));

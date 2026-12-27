@@ -216,7 +216,7 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
         build_a4_panel(build)
     features = FEATURES if dev_usb else tuple(f for f in FEATURES if f != 'dev-usb')
     if a4:
-        features = (*features, 'a4')
+        features = (*features, 'a4', 'touch-ui')
     firmware = work / 'firmware'
     build.root(None, features=features)
     build.link(firmware)

@@ -201,5 +201,35 @@ impl TouchTracker {
     }
 }
 
+#[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+#[derive(Clone, Copy)]
+pub enum Gesture {
+    Tap(Point),
+    Hold(Point),
+    Swipe(Point, Point),
+}
+
+#[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+pub struct InjectedContact {
+    pub ticket: u32,
+    pub generation: u32,
+    pub gesture: Gesture,
+}
+
+#[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+impl InjectedContact {
+    /// End at the real clock. Only the shelf interprets elapsed time as a hold.
+    pub fn samples(self, now: u32) -> impl Iterator<Item = PanelEvent> {
+        let (start, motion, duration) = match self.gesture {
+            Gesture::Tap(point) => (point, None, 0),
+            Gesture::Hold(point) => (point, Some(point), crate::HOLD_MS),
+            Gesture::Swipe(start, end) => (start, Some(end), 0),
+        };
+        let sample = |at_ms, point| PanelEvent::Touch(TouchSample { at_ms, point, generation: self.generation });
+        [Some(sample(now.wrapping_sub(duration), Some(start))),
+         motion.map(|p| sample(now, Some(p))), Some(sample(now, None))].into_iter().flatten()
+    }
+}
+
 #[cfg(test)]
 mod tests;

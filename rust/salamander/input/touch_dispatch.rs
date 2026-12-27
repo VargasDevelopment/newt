@@ -94,6 +94,12 @@ impl HomeReturn {
 pub struct DeviceTouch([TouchDispatch; INPUT_CAPS.touch.is_some() as usize]);
 
 impl DeviceTouch {
+    #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+    pub fn interactive_generation(&self) -> Option<u32> {
+        let touch = self.0.first()?;
+        (touch.phase == Phase::Published && !touch.has_pending()).then_some(touch.generation)
+    }
+
     #[inline(always)]
     pub fn get(&mut self) -> Option<&mut TouchDispatch> { self.0.first_mut() }
 }

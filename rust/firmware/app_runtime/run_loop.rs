@@ -250,6 +250,8 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                         });
                         if !accepted || !acknowledge(home, ui, reader, logical, events, *ticket, receive)? { continue; }
                         synthetic_consumed = true;
+                        #[cfg(feature = "touch-ui")]
+                        if button == input::native::TOUCH_TICKET { continue; }
                     }
                 }
                 // A press made before that Home shows is only consumed, except
@@ -293,18 +295,20 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 let Some(action) = action else { continue; };
                 let action = newt_input_policy::facing(core_action(action), button, ui.app.screen, ui.displayed.orientation());
                 (action, physical, Some(button), None)
-            } else if INPUT_CAPS.touch.is_some() && let Some(panel) = {
+            } else if INPUT_CAPS.touch.is_some() && let Some((panel, physical)) = {
                 #[cfg(feature = "a4")]
                 { ui.take_panel(home, events, &mut changed, home_painted) }
                 #[cfg(not(feature = "a4"))]
-                { ui.displayed.touch.get().and_then(|touch| touch.take(|| events.queue.try_receive_panel())) }
+                { events.take_panel(&mut ui.displayed.touch,
+                    #[cfg(all(feature = "dev-usb", feature = "touch-ui"))] ui.bridge,
+                    #[cfg(all(feature = "dev-usb", feature = "touch-ui"))] home.bus.board.millis()) }
             } {
                 // Saving is the one setup phase with nothing to tap. Once Home has
                 // painted after a timeout, panel events are already generation-checked
                 // against Home's confirmed visibility epoch (unlike physical buttons).
                 if (ui.home_unseen && !home_painted) || ui.visit.setup_phase() == Phase::Saving { continue; }
                 #[cfg(feature = "dev-usb")]
-                ui.bridge.physical_input();
+                if physical { ui.bridge.physical_input(); }
                 let PanelAction::Tap(tap) = panel else {
                     #[cfg(feature = "a4")]
                     if ui.displayed.frontlight.as_mut().is_some_and(|drawer| drawer.close(home)) {
@@ -321,7 +325,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 };
                 reader.note_input(home.bus.board.millis());
                 ui.begin_press(reader);
-                (tap.action, true, None, tap.index)
+                (tap.action, physical, None, tap.index)
             } else {
                 break;
             };
@@ -339,7 +343,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 }
                 // Physical queue presses have a button code. Panel taps and the
                 // Backs from the Home key use the same touch modality.
-                if physical && ui.displayed.modality.observe(
+                if (physical || button.is_none()) && ui.displayed.modality.observe(
                     if button.is_some() { InteractionModality::ButtonNavigation } else { InteractionModality::TouchDirect },
                     action, ui.app.screen == Screen::EpubReading && reader.panel() == newt_reader_ui::ReaderPanel::Page,
                 ) {

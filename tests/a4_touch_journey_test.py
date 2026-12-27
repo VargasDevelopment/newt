@@ -5,6 +5,7 @@ import argparse
 import re
 import shutil
 import sys
+import zlib
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -239,11 +240,107 @@ def a4_header_and_quick_start(firmware):
         assert re.search(r"^STATUS screen=0 ", receipt, re.MULTILINE), receipt
 
 
+def usb_input(world, commands):
+    wire = "N1 HELLO\n" + "".join(f"N1 42 1 {i} {cmd}\n" for i, cmd in enumerate(commands, 1))
+    (world / "usb-input.txt").write_text(wire)
+
+
+def usb_replies(serial):
+    replies = {}
+    for line in serial.splitlines():
+        if not line.startswith("!N1 42 1 "):
+            continue
+        payload, crc = line.rsplit(" *", 1)
+        assert zlib.crc32(payload.encode()) == int(crc, 16), line
+        _, _, _, request, body = payload.split(" ", 4)
+        replies.setdefault(int(request), []).append(body)
+    assert replies[0] == ["HELLO build=host-preview caps=press,status,frame,diag2,put,touch wake=physical-only"]
+    return replies
+
+
+def usb_journey(firmware, commands, orientation=None):
+    with host_common.native_fixture_root() as world:
+        books = world / "card/Newt/Books"
+        books.mkdir(parents=True)
+        shutil.copyfile(preview_driver.SAMPLE, books / "Lantern.epub")
+        preview_driver.write_conf(world, {"a4.frontlight": "present", "add-books.battery": 73})
+        setup = preview_driver.QUICK_START[orientation] if orientation else preview_driver.SKIP_QUICK_START
+        rust_preview.run(firmware, world, setup)
+        preview_driver.fresh(world)
+        usb_input(world, commands)
+        # One boot only. A synthetic Start on Add books must never restart.
+        assert rust_preview.boot(firmware, world, [], "power-on") == ("idle", [])
+        serial = (world / "serial.log").read_text()
+        replies = usb_replies(serial)
+        results = []
+        for i, command in enumerate(commands, 1):
+            rows = replies[i]
+            if len(rows) > 1:
+                assert len(rows) == 3 and rows[:2] == ["ACCEPTED", "CONSUMED"], rows
+                assert re.fullmatch(r"(RENDER_RETURN|NO_VISUAL_CHANGE) gen=[0-9]+", rows[2]), rows
+            results.append(rows[-1])
+        return results, serial, (world / "frame.pbm").read_bytes()
+
+
+def usb_bounds(firmware):
+    bad = ["TAP -1 0", "TAP 0", "HOLD 01 2", "HOLD 1 2 3", "SWIPE 1 2 3", "TAP 4294967296 0"]
+    outside = ["TAP 552 0", "HOLD 0 768", "SWIPE 552 0 1 1", "SWIPE 0 0 0 768", "SWIPE 0 0 65536 0"]
+    rows, _, _ = usb_journey(firmware, [*bad, *outside, "TAP 551 767", "STATUS"])
+    assert rows[:len(bad)] == ["ERROR syntax"] * len(bad), rows
+    assert rows[len(bad):-2] == ["ERROR bounds"] * len(outside), f"touch bounds: {rows}"
+    assert rows[-2].startswith("NO_VISUAL_CHANGE ") and rows[-1].startswith("STATUS screen=0 "), rows
+
+
+def usb_touch(firmware):
+    usb_bounds(firmware)
+    commands = ["TAP 440 658", "STATUS", "FRAME", "TAP 4 430", "FRAME",
+                "SWIPE 72 8 72 99", "FRAME", "TAP 192 58", "FRAME", "SWIPE 279 225 279 128", "FRAME",
+                "PRESS back", "TAP 112 658", "HOLD 390 250", "DIAG", "FRAME",
+                "PRESS back", "TAP 390 250", "DIAG", "FRAME", "SWIPE 440 400 100 400", "FRAME",
+                "TAP 100 400", "FRAME"]
+    rows, serial, pbm = usb_journey(firmware, commands)
+    assert rows[1].startswith("STATUS screen=2 ") and rows[3].startswith("NO_VISUAL_CHANGE "), rows
+    assert "reader_open=0 " in rows[14] and "reader_open=1 " in rows[18], "hold opened the book"
+    assert re.findall(r"Reader page: spine=0 page=(\d+)", serial) == ["0", "1", "0"]
+    frames = [dict(token.split("=") for token in row.split()[1:]) for row in rows if row.startswith("FRAME ")]
+    assert all((f["width"], f["height"], f["bytes"]) == ("552", "768", "52992") for f in frames)
+    settings, miss, drawer, toggled, closed, details, first, second, previous = [f["crc"] for f in frames]
+    assert len({settings, drawer, toggled, details, first, second}) == 6
+    assert settings == miss == closed and previous == first
+    assert int(first, 16) == zlib.crc32(pbm.split(b"\n", 2)[2]), "FRAME did not match the rendered page"
+    for orientation in ("landscape-ccw", "landscape-cw"):
+        rows, serial, _ = usb_journey(firmware, ["TAP 112 658", "TAP 390 250", "FRAME",
+            "TAP 300 552", "TAP 700 300"], orientation)
+        assert "width=768 height=552" in rows[2] and f"orientation={orientation}" in rows[2], rows
+        assert rows[3] == "ERROR bounds" and "Reader page: spine=0 page=1 " in serial, rows
+    rows, _, _ = usb_journey(firmware, ["TAP 112 658", "TAP 120 250", "FRAME", "TAP 200 680", "FRAME"])
+    assert rows[2] == rows[4] and rows[3].startswith("NO_VISUAL_CHANGE "), "USB authorized Add books"
+    print("PASS USB A4 bounds, drawer, physical-only Start, shelf hold, page turns and rotated FRAME pixels")
+
+
+def usb_takeover(firmware):
+    # At 21 ms the fake has received ACCEPTED and CONSUMED has not left yet.
+    for key, screen in [(10, 6), (5, 0)]:
+        with host_common.native_fixture_root() as world:
+            rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
+            preview_driver.fresh(world)
+            preview_driver.write_conf(world, {"script.next-press-ms": 21})
+            (world / "touch.txt").write_text("%d %d %d\n" % panel_tap(112, 658))
+            usb_input(world, ["TAP 440 658", "STATUS"])
+            _, serial = rust_preview.run(firmware, world, [key])
+            replies = usb_replies(serial)
+            assert replies[1] == ["ACCEPTED"] and 2 not in replies, f"physical takeover: {replies}"
+            assert f"STATUS screen={screen} " in (world / "receipt.txt").read_text(), serial
+    print("PASS USB A4 physical panel and button takeover during acknowledgement")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--negative-controls", action="store_true")
     args = parser.parse_args()
     firmware = rust_preview.build(a4=True)
+    usb_touch(firmware)
+    usb_takeover(firmware)
     reading_journey(firmware)
     home_focus(firmware)
     settings_modality(firmware)
@@ -257,6 +354,17 @@ def main():
     a4_header_and_quick_start(firmware)
     print("PASS A4 modality, one repaint per change, and preserved state")
     if args.negative_controls:
+        for check, label, edit in [
+            (usb_bounds, "touch bounds", ("dev_usb/commands.rs", "x >= width || y >= height", "x > width || y > height")),
+            (usb_takeover, "physical takeover", ("app_dev.rs", "if publication.queue.panel_pending()", "if false")),
+        ]:
+            try:
+                check(rust_preview.control([edit], a4=True))
+            except AssertionError as error:
+                assert label in str(error), error
+            else:
+                raise AssertionError(f"{label} negative control survived")
+            print(f"PASS A4 negative control: {label}")
         controls = [
             ("healthy focus", home_focus, "healthy Home", [
                 ("salamander/device/input_caps.rs", "Some(InteractionModality::TouchDirect) => false,",
