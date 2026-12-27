@@ -81,9 +81,10 @@ captures it, opens the drawer and captures the result.
 The limit is 32 ordered actions and two captures including a final
 `--output`. Before opening the port the client checks syntax and that both
 endpoints fit one supported touch geometry. It checks capability before
-the first action. Firmware checks every point against the current frame
-and rejects out-of-range coordinates with `ERROR bounds`. Bad numbers or
-arity give `ERROR syntax`. X3 keeps its existing unknown-command and
+the first action. Firmware checks arity, then each point in order, stopping
+at the first invalid point. For each point it parses both numbers before
+checking the current frame bounds. Bad arity or numbers give `ERROR syntax`.
+Out-of-range points give `ERROR bounds`. X3 keeps its existing unknown-command and
 eight-token syntax errors.
 
 Touches use the PRESS ticket and completion sequence. The real gesture

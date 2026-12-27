@@ -522,15 +522,25 @@ def touch_validation():
                 self.pending += payload + f' *{zlib.crc32(payload):08x}\n'.encode()
 
     argv = ['dev-usb.py', 'live', '--port', '/dev/mock-only', '--expect-build', 'diagnostic-fixture']
-    for args in (['--tap', '01,2'], ['--tap', '3,-1'], ['--tap', '768,0'], ['--hold', '1,2,3'],
-                 ['--tap', '1,2\n'], ['--swipe', '1,2,3'], ['--swipe', '700,1,1,700'],
-                 ['--press', 'sleep', '--tap', '4,5'], ['--tap', '1,2'] * 33, ['--frame', 'x'] * 3):
-        with patch.object(sys, 'argv', argv + args), redirect_stderr(io.StringIO()), \
+    for args, reason in (
+        (['--tap', '01,2'], 'TAP needs 2 unsigned decimal coordinates'),
+        (['--tap', '3,-1'], 'TAP needs'),
+        (['--tap', '768,0'], 'TAP outside every supported touch frame'),
+        (['--hold', '1,2,3'], 'HOLD needs'),
+        (['--tap', '1,2\n'], 'TAP needs'),
+        (['--swipe', '1,2,3'], 'SWIPE needs 4 unsigned decimal coordinates'),
+        (['--swipe', '700,1,1,700'], 'SWIPE outside every supported touch frame'),
+        (['--press', 'sleep', '--tap', '4,5'], 'sleep must be the final request'),
+        (['--tap', '1,2'] * 33, 'at most 32 actions'),
+        (['--frame', 'x'] * 3, 'At most two captures'),
+    ):
+        with patch.object(sys, 'argv', argv + args), redirect_stderr(io.StringIO()) as stderr, \
                 patch.object(module, 'approved_serial', side_effect=AssertionError('reached serial boundary')):
             try:
                 module.main()
             except SystemExit as error:
                 assert error.code == 2
+                assert reason in stderr.getvalue(), stderr.getvalue()
             else:
                 raise AssertionError(args)
     with tempfile.TemporaryDirectory() as folder:

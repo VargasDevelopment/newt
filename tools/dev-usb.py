@@ -52,6 +52,15 @@ def touch_command(kind, coordinates, separator):
     return kind + ' ' + ' '.join(parts)
 
 
+def touch_argument(kind):
+    def parse(value):
+        try:
+            return touch_command(kind, value, ',')
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(str(error)) from error
+    return parse
+
+
 def capture_file(client, path):
     fields, pbm = client.capture()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -556,7 +565,7 @@ def main():
                         choices=['PRESS ' + key for key in BUTTONS], metavar='BUTTON', help=', '.join(BUTTONS))
     for kind, count in TOUCH.items():
         parser.add_argument('--' + kind.lower(), dest='actions', action='append',
-                            type=lambda value, kind=kind: touch_command(kind, value, ','),
+                            type=touch_argument(kind),
                             metavar='X,Y' if count == 2 else 'X1,Y1,X2,Y2', help='logical FRAME pixels')
     parser.add_argument('--status', dest='actions', action='append_const', const='STATUS', help='read status here')
     parser.add_argument('--frame', dest='actions', action='append', type=Path, metavar='PATH',

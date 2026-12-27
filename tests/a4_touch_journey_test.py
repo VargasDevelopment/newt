@@ -286,7 +286,8 @@ def usb_journey(firmware, commands, orientation=None):
 
 def usb_bounds(firmware):
     bad = ["TAP -1 0", "TAP 0", "HOLD 01 2", "HOLD 1 2 3", "SWIPE 1 2 3", "TAP 4294967296 0"]
-    outside = ["TAP 552 0", "HOLD 0 768", "SWIPE 552 0 1 1", "SWIPE 0 0 0 768", "SWIPE 0 0 65536 0"]
+    outside = ["TAP 552 0", "HOLD 0 768", "SWIPE 552 0 1 1", "SWIPE 0 0 0 768", "SWIPE 0 0 65536 0",
+               "SWIPE 552 0 01 1"]  # The first invalid point decides the error.
     rows, _, _ = usb_journey(firmware, [*bad, *outside, "TAP 551 767", "STATUS"])
     assert rows[:len(bad)] == ["ERROR syntax"] * len(bad), rows
     assert rows[len(bad):-2] == ["ERROR bounds"] * len(outside), f"touch bounds: {rows}"
