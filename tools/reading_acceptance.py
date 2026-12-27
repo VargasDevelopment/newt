@@ -82,7 +82,7 @@ def procedure_identity(root):
         'tools/release_tools.py', 'tools/update_publish.py', 'tools/code_health_flash_policy.py', 'tools/code_health.py',
         'tests/reading_latency_ready_test.py', 'tests/update_publish_test.py', 'tests/bench_flash_fixtures.py',
         'docs/reading-latency-contract.json',
-        'tools/check.py', 'tools/check_scratch.py', 'tools/gate_scratch.py', 'tools/firmware_host_build.py',
+        'tools/check.py', 'tools/check_scratch.py', 'tools/gate_scratch.py', 'tools/firmware_host_build.py', 'tools/optional_dependencies.py', 'tools/hub_inputs.py', 'tools/hub_workspace.py',
         'tools/gate_cpu.py', 'tools/gate_child.py', 'tools/gate-cpu-budgets.json',
         'tools/gate_plan.py', 'tools/gate_runner.py', 'tools/gate_previews.py', 'tools/gate_tier.py', 'tools/rust_gate_families.py',
         'tools/gate-time-budgets.json', 'tools/release_tag.py', 'tools/host_compile.py', 'tests/reading_acceptance_test.py',

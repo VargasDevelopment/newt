@@ -181,7 +181,10 @@ mod image {
         pub fn checkpoint_due(now: u32, deadline: u32) -> bool { now.wrapping_sub(deadline) < (1 << 31) }
         pub struct Poll<'a, 'task> {
             pub duty: &'a crate::reader_duty::ReaderDuty<'a, 'task>, pub clock: newt_c3_board::MonotonicClock,
-            pub queue: &'a app_image::Queue, pub console: &'a Log, pub view_valid: bool, pub card_missing: bool,
+            pub queue: &'a app_image::Queue,
+            #[cfg(feature = "dev-usb")]
+            pub console: &'a Log,
+            pub view_valid: bool, pub card_missing: bool,
             pub power: &'a Cell<bool>, pub checkpoint_due: &'a Cell<u32>, pub battery: &'a Cell<u32>, pub began: Cell<u32>,
         }
         impl Poll<'_, '_> {
@@ -311,7 +314,7 @@ mod image {
     pub fn execute_open(runtime: &mut Runtime, home: &mut app_image::Home<'_>, ui: &mut app_image::Application<'_>, logical: &mut newt_core::frame::Frame, events: &mut app_image::Events<'_,'_>, indexed: newt_phased_reader::index_build::Indexed) {
         let opening = drive::Opening { accepted_save: false, session_checkpoint: false, at: 0, indexed,
             opening_presence: None };
-        assert!(matches!(runtime.operate_image(home,ui,logical,events,Some(opening),None,false,None,None), Err(BookFailure::Open(newt_core::zip_container::Status::Unsupported))));
+        assert!(matches!(runtime.operate_image(home,ui,logical,events,Some(&opening),None,false,None,None), Err(BookFailure::Open(newt_core::zip_container::Status::Unsupported))));
     }
     pub fn execute(runtime: &mut Runtime, home: &mut app_image::Home<'_>, ui: &mut app_image::Application<'_>, logical: &mut newt_core::frame::Frame, events: &mut app_image::Events<'_,'_>, step: reader_book::BookStep) {
         assert!(matches!(runtime.operate_image(home,ui,logical,events,None,Some(step),false,None,None), Err(BookFailure::Open(newt_core::zip_container::Status::Unsupported))));

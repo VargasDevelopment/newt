@@ -14,7 +14,6 @@ to fail to compile.
 import importlib.util
 import json
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import time
@@ -22,6 +21,7 @@ import time
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
+import optional_dependencies
 from gate_tier import negative_controls
 
 STORE = 'core/src/app_store.rs'
@@ -165,7 +165,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='run-', dir=scratch) as directory:
         output = Path(directory)
         workspace = output / 'rust'
-        shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+        optional_dependencies.copy_rust(ROOT / 'rust', workspace)
         (output / 'logs').mkdir()
         # Wall-clock safety cap under parallel CI contention; CPU budget stays in gate-cpu-budgets.json.
         run = support.Run(output / 'logs', support.verify_tools(), time.monotonic() + 600)

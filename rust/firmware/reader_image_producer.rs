@@ -4,12 +4,15 @@ use core::cell::Cell;
 use newt_core::producer_policy::Stop;
 use newt_c3_board::MonotonicClock;
 use newt_input_policy::native::UiQueue;
-use crate::{reader_duty::ReaderDuty, serial_console::SerialConsole};
+use crate::reader_duty::ReaderDuty;
+#[cfg(feature = "dev-usb")]
+use crate::serial_console::SerialConsole;
 
 pub(super) struct Poll<'a, 'task> {
     pub(super) duty: &'a ReaderDuty<'a, 'task>,
     pub(super) clock: MonotonicClock,
     pub(super) queue: &'a UiQueue<'task>,
+    #[cfg(feature = "dev-usb")]
     pub(super) console: &'a SerialConsole,
     pub(super) view_valid: bool,
     pub(super) card_missing: bool,
@@ -19,7 +22,12 @@ pub(super) struct Poll<'a, 'task> {
     pub(super) began: Cell<u32>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Reason { None, Card, View, Power, Limit, Input, DevByte, Progress, Battery }
+enum Reason {
+    None, Card, View, Power, Limit, Input,
+    #[cfg(feature = "dev-usb")]
+    DevByte,
+    Progress, Battery,
+}
 // These monotonic deadlines are always less than half a clock wrap away.
 pub(super) fn checkpoint_due(now: u32, deadline: u32) -> bool {
     now.wrapping_sub(deadline) < (1 << 31)
@@ -44,7 +52,9 @@ impl Poll<'_, '_> {
     fn observed(reason: Reason) -> Stop {
         match reason {
             Reason::None => Stop::None,
-            Reason::View | Reason::Input | Reason::DevByte => Stop::Interrupted,
+            Reason::View | Reason::Input => Stop::Interrupted,
+            #[cfg(feature = "dev-usb")]
+            Reason::DevByte => Stop::Interrupted,
             _ => Stop::Terminal,
         }
     }
@@ -114,6 +124,7 @@ impl Poll<'_, '_> {
         if failed { return Stop::Terminal; }
         if self.clock.millis().wrapping_sub(self.battery.get()) >= 60000 { return Stop::Terminal; }
         let reason = self.reason(self.began.get());
+        #[cfg(feature = "dev-usb")]
         if matches!(reason, Reason::Input | Reason::DevByte | Reason::View) {
             return Self::observed(reason);
         }

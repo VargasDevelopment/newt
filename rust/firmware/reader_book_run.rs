@@ -149,6 +149,13 @@ where
                     });
                     continue;
                 }
+                #[cfg(feature = "hub")]
+                BookStep::HubHolding(place) => {
+                    ui.landed = owner.holding_physical(
+                        &mut reader, &mut *revision, place, at, &mut resources.owner(),
+                    );
+                    continue;
+                }
                 BookStep::Idle { .. } | BookStep::Save | BookStep::ReflowCheckpoint { .. } => {
                     let idle = matches!(step, BookStep::Idle { .. });
                     let requested = matches!(step, BookStep::Idle { checkpoint: true, .. });
@@ -347,6 +354,8 @@ where
                 ReaderUiWork::Intent(intent) => break Some(intent),
                 // complete_ui settles every turn and jump into an intent.
                 ReaderUiWork::Turn(_) | ReaderUiWork::Jump(_) => {}
+                #[cfg(feature = "hub")]
+                ReaderUiWork::Go(_) => {}
             }
         };
         *accepted_open = accepted_open_owed;

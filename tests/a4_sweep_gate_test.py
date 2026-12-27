@@ -14,6 +14,7 @@ import host_common  # noqa: E402
 from host_objects import compiler_environment  # noqa: E402
 
 HEADER = ROOT / "rust/salamander/board/native/a4_sweep_gate.h"
+HUB_ATTACH = HEADER.with_name("a4_hub_attach.h")
 BRIDGE = ROOT / "rust/firmware/native/update_https.cpp"
 FAKES = ROOT / "tests/a4_sweep_gate/fakes"
 TEST_SOURCE = ROOT / "tests/a4_sweep_gate_test.cpp"
@@ -46,6 +47,15 @@ BRIDGE_CONTROLS = (
      "nh_timer_delete returned while sweep was in flight"),
 )
 
+ATTACH_CONTROLS = (
+    ("foreign-attach-read", "owner_ == task ? session_ : nullptr",
+     "owner_ == task ? session_ : session_", "foreign task saw Hub attach context"),
+    ("foreign-attach-replace", "if (!slot_.session_) {",
+     "if (session) {", "foreign task replaced the live Hub attach context"),
+    ("attach-release", "slot_.session_ = nullptr;\n      slot_.owner_ = nullptr;", "",
+     "released Hub attach context remained visible"),
+)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -65,7 +75,7 @@ def main():
             program = scratch / name
             subprocess.run([*compiler, "-DFREEINK_DEVICE_EEGO_A4=1",
                             f'-DNEWT_CRT_BUNDLE_PATH="{crt_stub}"',
-                            "-I", header_dir, "-I", FAKES,
+                            "-I", header_dir, "-I", HEADER.parent, "-I", FAKES,
                             bridge_source, TEST_SOURCE, "-o", program],
                            cwd=ROOT, env=environment, check=True)
             return subprocess.run([program], cwd=scratch, env=environment,
@@ -76,15 +86,16 @@ def main():
         print(positive.stdout.strip(), flush=True)
 
         if args.negative_controls:
-            header_source = HEADER.read_text()
-            for name, before, after, witness in HEADER_CONTROLS:
-                assert header_source.count(before) == 1, name
-                override = scratch / name
-                override.mkdir()
-                (override / HEADER.name).write_text(header_source.replace(before, after, 1))
-                result = run(f"control-{name}", override, BRIDGE)
-                assert result.returncode != 0 and witness in result.stderr, result.stderr
-                print(f"PASS {name} negative control", flush=True)
+            for header, controls in ((HEADER, HEADER_CONTROLS), (HUB_ATTACH, ATTACH_CONTROLS)):
+                header_source = header.read_text()
+                for name, before, after, witness in controls:
+                    assert header_source.count(before) == 1, name
+                    override = scratch / name
+                    override.mkdir()
+                    (override / header.name).write_text(header_source.replace(before, after, 1))
+                    result = run(f"control-{name}", override, BRIDGE)
+                    assert result.returncode != 0 and witness in result.stderr, result.stderr
+                    print(f"PASS {name} negative control", flush=True)
 
             bridge_source = BRIDGE.read_text()
             for name, before, after, witness in BRIDGE_CONTROLS:

@@ -79,6 +79,12 @@ impl VisitState {
     }
 
     pub fn reset_history(&mut self) { *self = Self::History(HistoryVisit::default()); }
+
+    #[cfg(feature = "hub")]
+    pub fn reading_all_time(&self) -> bool {
+        matches!(self, Self::History(history)
+            if history.view == newt_core::reading_history::HistoryView::AllTime && !history.counting())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

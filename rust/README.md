@@ -90,3 +90,28 @@ Receipts and logs remain local under `.build`; do not commit observation
 archives or proof bundles. Keep source provenance and licences in
 [docs/provenance.md](../docs/provenance.md), [docs/NOTICES.txt](../docs/NOTICES.txt)
 and [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## Private Hub builds
+
+The public workspace and lockfile resolve offline without Hub inputs. For a
+private build, set `NEWT_HUB_CHECKOUT` to the absolute path of a detached Git
+worktree outside this repository. Provision the exact vendor directories under
+`.toolchain/rust/vendor`. [The Hub pins](../tools/hub-health-pins.json) specify
+the commit, crate, manifests, lockfile and vendored package checksums. No build
+fetches these inputs.
+
+On X3, build the normal image with `--clean --health-report` first, then run
+`tools/firmware-build.py --clean --health-report --hub-founder`. The private
+DEV USB variant uses `--hub`. On A4 use `tools/firmware-build-a4.py --hub-founder`.
+These commands verify the inputs and generate a separate workspace in the
+build directory with [Hub.lock](Hub.lock). Direct Cargo feature selection in
+the public workspace cannot supply the private dependencies.
+
+Private bench commands require a separate root-owned rule at
+`/etc/newt/reader-a.rules` in the same format as the bench unit rule. The
+selected unit must match it. Missing or ambiguous rules stop the command.
+
+For private changes to Hub storage, also run
+`python3 tests/fat_sector_harness_test.py --hub-only --negative-controls`
+with these inputs. This runs the Hub power-cut matrix and its source mutations.
+The public FAT suite runs without the private overlay.

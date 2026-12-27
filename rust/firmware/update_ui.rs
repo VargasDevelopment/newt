@@ -5,6 +5,12 @@
 use crate::{app_image::Events, app_runtime::{display::{self, DisplayReceipt}, run_loop::ImageError},
     board_clock::{BoardBus, read_board_clock}, serial_console::SerialConsole,
     update_runtime::UpdateView};
+#[cfg(feature = "hub")]
+#[path = "update_ui_hub.rs"]
+mod hub;
+#[cfg(feature = "hub")]
+pub(crate) use hub::{EditorPaint, KEYPAD_CLEAR, KEYPAD_DELETE, KEYPAD_DONE};
+
 use newt_c3_board::{Board, Error, Probe, Refresh, hardware::{HardwareError, HardwareReader}};
 use newt_core::{app::Action, frame::{self, Frame}, preferences::Orientation, refresh::UiRefresh};
 use newt_device_ui::{DeviceInfo, home_clock::{ClockReason, HomeClockSource}, update::{self, UpdatePage}};
@@ -23,6 +29,14 @@ pub enum TouchContinuity {
     Retire,
 }
 
+/// Only Hub pages can defer publication to their caller.
+#[derive(Clone, Copy)]
+enum PaintTouch<'a> {
+    Managed(&'a input::UiControl<'a>, TouchContinuity),
+    #[cfg(feature = "hub")]
+    Detached,
+}
+
 /// A page drawn into whichever target sink the device has: touch devices
 /// collect its targets, others pass `()` and carry none.
 pub trait TargetPage {
@@ -31,17 +45,23 @@ pub trait TargetPage {
 
 pub struct ModeUi<'sdk> {
     pub bus: BoardBus<'sdk, SerialConsole>,
+    #[cfg(feature = "a4")]
+    pub light: newt_core::frontlight::Runtime,
     pub clock: HomeClockSource<BoardBus<'sdk, SerialConsole>>,
     info: DeviceInfo<'static>,
     displayed: DisplayReceipt,
     budget: UiRefresh,
     hardware: HardwareReader<'sdk>,
-    #[cfg(feature = "dev-usb")]
+    #[cfg(all(feature = "dev-usb", not(feature = "hub")))]
     bridge: Bridge,
+    #[cfg(all(feature = "hub", feature = "dev-usb"))]
+    bridge: &'static mut Bridge,
     #[cfg(feature = "dev-usb")]
     link: newt_core::dev_link::LinkWatch,
-    #[cfg(feature = "dev-usb")]
+    #[cfg(all(feature = "dev-usb", not(feature = "hub")))]
     panels: PanelRing,
+    #[cfg(all(feature = "hub", feature = "dev-usb"))]
+    panels: &'static mut PanelRing,
     #[cfg(feature = "dev-usb")]
     fingerprint: u64,
 }
@@ -52,8 +72,15 @@ impl<'sdk> ModeUi<'sdk> {
     /// run_update's slot: unwrapping a Result kept a second ~1 KB copy in that
     /// frame for the whole update boot (#170).
     #[inline(never)]
-    pub fn new(board: Board<'sdk>, log: SerialConsole, probe: &Probe) -> Self {
-        let mut hardware = board.hardware_reader();
+    pub fn new(board: Board<'sdk>, log: SerialConsole, probe: &Probe,
+        #[cfg(all(feature = "hub", feature = "dev-usb"))]
+        bridge: &'static mut core::mem::MaybeUninit<Bridge>,
+        #[cfg(all(feature = "hub", feature = "dev-usb"))]
+        panels: &'static mut core::mem::MaybeUninit<PanelRing>,
+    ) -> Self {
+        let hardware = board.hardware_reader();
+        #[cfg(feature = "dev-usb")]
+        let mut hardware = hardware;
         #[cfg(feature = "dev-usb")]
         let Ok(boot) = hardware.random_word() else { crate::stop() };
         #[cfg(feature = "dev-usb")]
@@ -62,9 +89,14 @@ impl<'sdk> ModeUi<'sdk> {
         info.panel = Some(crate::app_runtime::info::panel_label(probe));
         Self { bus: BoardBus { board, log }, clock: HomeClockSource::new(), info,
             displayed: DisplayReceipt::default(), budget: UiRefresh::default(), hardware,
-            #[cfg(feature = "dev-usb")] bridge: Bridge::new(boot),
+            #[cfg(feature = "a4")] light: newt_core::frontlight::Runtime::new(),
+            #[cfg(all(feature = "dev-usb", not(feature = "hub")))] bridge: Bridge::new(boot),
+            #[cfg(all(feature = "hub", feature = "dev-usb"))]
+            bridge: crate::reading_storage::initialize(bridge, || Bridge::new(boot)),
             #[cfg(feature = "dev-usb")] link: newt_core::dev_link::LinkWatch::default(),
-            #[cfg(feature = "dev-usb")] panels: PanelRing::default(),
+            #[cfg(all(feature = "dev-usb", not(feature = "hub")))] panels: PanelRing::default(),
+            #[cfg(all(feature = "hub", feature = "dev-usb"))]
+            panels: crate::reading_storage::initialize(panels, PanelRing::default),
             #[cfg(feature = "dev-usb")] fingerprint }
     }
 
@@ -95,6 +127,7 @@ impl<'sdk> ModeUi<'sdk> {
 
     pub fn with_parts<R>(&mut self, work: impl FnOnce(&mut Board<'sdk>, &mut Parts<'_, 'sdk>) -> R) -> R {
         let Self { bus, clock, info, displayed, budget, hardware,
+            #[cfg(feature = "a4")] light: _,
             #[cfg(feature = "dev-usb")] bridge,
             #[cfg(feature = "dev-usb")] link,
             #[cfg(feature = "dev-usb")] panels,
@@ -114,6 +147,12 @@ impl<'sdk> ModeUi<'sdk> {
     pub fn generation(&self) -> u32 { self.displayed.generation }
     pub fn trace_heap(&mut self, when: &str) -> Result<(), HardwareError> {
         self.with_parts(|_, parts| parts.trace_heap(when))
+    }
+    #[cfg(feature = "sim-trace")]
+    pub fn trace_stack(&mut self) {
+        use core::fmt::Write;
+        let low = self.hardware.current_task_stack_low_bytes();
+        let _ = writeln!(self.bus.log, "Newt update mode stack: lowest free {:?}", low.ok());
     }
     pub fn render_returned(&mut self, synthetic: bool, before: u32) {
         #[cfg(feature = "dev-usb")]
@@ -140,8 +179,9 @@ impl<'sdk> ModeUi<'sdk> {
     pub fn paint_page(&mut self, frame: &mut Frame, radio_on: bool, control: &input::UiControl<'_>,
         continuity: TouchContinuity, defer_cleanup: bool, page: &impl TargetPage,
     ) -> Result<(), Error> {
+        let defer_cleanup = defer_cleanup && frame::INPUT_CAPS.touch_first();
         self.with_parts(|board, parts| if frame::INPUT_CAPS.touch.is_some() {
-            parts.paint_body_with(board, Some(frame), 0, radio_on, control, continuity, defer_cleanup,
+            parts.paint_body_with(board, Some(frame), 0, radio_on, PaintTouch::Managed(control, continuity), defer_cleanup,
                 |bar, frame, displayed| {
                     match displayed.touch.get() {
                         Some(touch) => page.draw(bar, frame, touch.stage(frame::SCREEN)),
@@ -188,6 +228,10 @@ impl<'sdk> ModeUi<'sdk> {
         self.displayed.resume_touch(control);
     }
     pub fn poll(&mut self, view: &UpdateView<'_>, logical: Option<&Frame>, events: &mut Events<'_, '_>) -> Result<(), HardwareError> {
+        #[cfg(feature = "a4")]
+        if self.light.pending() {
+            self.light.poll(self.bus.board.millis(), &mut self.bus.board);
+        }
         self.with_parts(|board, parts| parts.poll(board, view, logical, events))
     }
 
@@ -196,6 +240,8 @@ impl<'sdk> ModeUi<'sdk> {
     pub fn next_action(&mut self, view: &UpdateView<'_>, logical: Option<&Frame>, events: &mut Events<'_, '_>,
         synthetic: &mut bool,
     ) -> Result<Option<(Action, bool, bool)>, ImageError> {
+        #[cfg(not(feature = "dev-usb"))]
+        let _ = (view, logical);
         while let Some(item) = events.queue.try_receive() {
             let physical = frame::INPUT_CAPS.touch_first() && matches!(&item, QueueItem::Physical(_));
             let button = match item {
@@ -290,6 +336,16 @@ fn read_clock(bus: &mut Bus<'_, '_>, reason: ClockReason, zone: newt_core::time_
     crate::board_clock::finish_clock_read(bus.log, snapshot, reason, zone, format, text);
 }
 impl Parts<'_, '_> {
+    #[cfg(feature = "hub-adoption-bench")]
+    #[inline(never)]
+    pub(crate) fn trace_hub_bench(&mut self, phase: &str) {
+        use core::fmt::Write;
+        let (Ok(heap), Ok(largest), Ok(stack)) = (self.hardware.min_free_heap_bytes(),
+            self.hardware.largest_heap_block_bytes(), self.hardware.current_task_stack_low_bytes()) else { return };
+        let _ = writeln!(self.log, "Newt Hub bench memory: {} heap-min {} largest {} stack-min {}",
+            phase, heap, largest, stack);
+    }
+
     pub fn paint_online(&mut self, board: &mut Board<'_>, status: &update::OnlineStatus<'_>,
         password_on_panel: &mut bool, logical: Option<&mut Frame>, radio_on: bool, control: &input::UiControl<'_>,
     ) -> Result<(), Error> {
@@ -324,8 +380,9 @@ impl Parts<'_, '_> {
         radio_on: bool, control: &input::UiControl<'_>, continuity: TouchContinuity, defer_cleanup: bool,
     ) -> Result<(), Error> {
         let percent = view.percent;
+        let defer_cleanup = defer_cleanup && frame::INPUT_CAPS.touch_first();
         if frame::INPUT_CAPS.touch.is_some() {
-            self.paint_body_with(board, logical, percent, radio_on, control, continuity, defer_cleanup,
+            self.paint_body_with(board, logical, percent, radio_on, PaintTouch::Managed(control, continuity), defer_cleanup,
                 |bar, frame, displayed| {
                     let scanning = view.page == UpdatePage::Networks && view.scan == update::WifiScan::Scanning;
                     match displayed.touch.get() {
@@ -356,18 +413,41 @@ impl Parts<'_, '_> {
         control: &input::UiControl<'_>, continuity: TouchContinuity, defer_cleanup: bool,
         draw: &mut dyn FnMut(&newt_system_ui::SystemBar, &mut Frame) -> bool,
     ) -> Result<(), Error> {
-        self.paint_body_with(board, logical, percent, radio_on, control, continuity, defer_cleanup,
-            |bar, frame, _| draw(bar, frame))
+        #[cfg(feature = "hub")]
+        {
+            self.paint_body_core(board, logical, percent, radio_on, PaintTouch::Managed(control, continuity),
+                defer_cleanup, &mut |bar, frame, _| draw(bar, frame))
+        }
+        #[cfg(not(feature = "hub"))]
+        {
+            self.paint_body_with(board, logical, percent, radio_on, PaintTouch::Managed(control, continuity), defer_cleanup,
+                |bar, frame, _| draw(bar, frame))
+        }
+    }
+
+    #[cfg(feature = "hub")]
+    #[inline(never)]
+    fn paint_body_core(&mut self, board: &mut Board<'_>, logical: Option<&mut Frame>, percent: u8, radio_on: bool,
+        touch: PaintTouch<'_>, defer_cleanup: bool,
+        draw: &mut dyn FnMut(&newt_system_ui::SystemBar, &mut Frame, &mut DisplayReceipt) -> bool,
+    ) -> Result<(), Error> {
+        self.paint_body_with(board, logical, percent, radio_on, touch, defer_cleanup, draw)
     }
 
     #[inline(always)]
     fn paint_body_with(&mut self, board: &mut Board<'_>, logical: Option<&mut Frame>, percent: u8, radio_on: bool,
-        control: &input::UiControl<'_>, continuity: TouchContinuity, defer_cleanup: bool,
+        touch: PaintTouch<'_>, defer_cleanup: bool,
         draw: impl FnOnce(&newt_system_ui::SystemBar, &mut Frame, &mut DisplayReceipt) -> bool,
     ) -> Result<(), Error> {
-        match continuity {
-            TouchContinuity::Preserve => self.displayed.hold_touch(control),
-            TouchContinuity::Retire => self.displayed.invalidate_touch(control),
+        match touch {
+            PaintTouch::Managed(control, TouchContinuity::Preserve) => self.displayed.hold_touch(control),
+            PaintTouch::Managed(control, TouchContinuity::Retire) => self.displayed.invalidate_touch(control),
+            #[cfg(feature = "hub")]
+            PaintTouch::Detached => {
+                if let Some(touch) = self.displayed.touch.get() && !touch.held() {
+                    touch.invalidate();
+                }
+            }
         }
         let started = display::refresh_start(board);
         let full = if let Some(logical) = logical {
@@ -375,7 +455,7 @@ impl Parts<'_, '_> {
                 &mut Bus { board, log: self.log }, self.info, radio_on));
             bar.modality = self.displayed.modality.current();
             let erase = draw(&bar, logical, self.displayed);
-            let defer = defer_cleanup && frame::INPUT_CAPS.touch_first();
+            let defer = defer_cleanup;
             let full = !self.displayed.valid || (!defer && self.budget.needs_full()) || erase;
             frame::to_native_frame(logical, board.frame()?.try_into().map_err(|_| Error::Length)?, Orientation::Portrait);
             full
@@ -390,11 +470,22 @@ impl Parts<'_, '_> {
         #[cfg(not(feature = "dev-usb"))]
         let panels = None;
         let refresh = if full { Refresh::Full } else { Refresh::Fast };
-        let kickoff = self.displayed.run_refresh(board, control, Orientation::Portrait, refresh, |b| b.millis(), |board| {
-            display::blocking_binary(board, panels, refresh, "ui")
-        })?;
-        self.budget.painted(full);
-        self.displayed.completed_portrait(board, false, false, started, control, kickoff);
+        match touch {
+            PaintTouch::Managed(control, _) => {
+                let kickoff = self.displayed.run_refresh(board, control, Orientation::Portrait, refresh, |b| b.millis(), |board| {
+                    display::blocking_binary(board, panels, refresh, "ui")
+                })?;
+                self.budget.painted(full);
+                self.displayed.completed_portrait(board, false, false, started, control, kickoff);
+            }
+            // The caller publishes these targets, so the kickoff must not arm them.
+            #[cfg(feature = "hub")]
+            PaintTouch::Detached => {
+                display::blocking_binary(board, panels, refresh, "ui")?;
+                self.budget.painted(full);
+                self.displayed.completed_portrait_unpublished(board, false, false, started);
+            }
+        }
         Ok(())
     }
 
@@ -427,7 +518,8 @@ impl Parts<'_, '_> {
                 touch_generation: if _interactive && logical.is_some() {
                     self.displayed.touch.interactive_generation()
                 } else { None },
-                panels: self.panels, diagnostics, put: crate::app_dev::Put::Unavailable };
+                panels: self.panels, diagnostics, put: crate::app_dev::Put::Unavailable,
+                #[cfg(feature = "hub-adoption-bench")] roster: None };
             let mut channel = self.log.dev_channel(board.monotonic_clock(), self.link);
             crate::app_dev::poll(self.bridge, &mut channel, &mut publication, crate::app_dev::build_id(), true);
         }
@@ -436,4 +528,3 @@ impl Parts<'_, '_> {
         Ok(())
     }
 }
-

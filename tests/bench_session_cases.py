@@ -10,21 +10,20 @@ from unittest.mock import patch
 import bench_device as transport
 import bench_flash as tool
 import bench_lease as safety
-from bench_flash_fixtures import Fake, IDENTITY, MAC, RULE
+from bench_flash_fixtures import Fake, IDENTITY, MAC, OTHER_MAC, RULE
 import x3_slots
 
 
 class SessionCases:
     def test_explicit_unit_rule_keeps_the_identity_checks(self):
-        main_mac = '02:00:00:00:4d:01'  # synthetic second unit
         self.rule.chmod(0o644)
-        self.rule.write_text(RULE.replace(MAC.upper(), main_mac.upper()))
+        self.rule.write_text(RULE.replace(MAC.upper(), OTHER_MAC.upper()))
         # A missing default proves this is the explicit CLI path, not fallback.
         with patch.object(safety, 'UDEV_RULE', self.root / 'missing-default'):
             self.invoke(rule=self.rule)
-        self.assertEqual(self.seen_identities[0]['mac'], main_mac)
-        self.assertIn(main_mac.upper(), self.seen_identities[0]['port'])
-        self.assertTrue((self.shared / main_mac.replace(':', '') / 'write.json').exists())
+        self.assertEqual(self.seen_identities[0]['mac'], OTHER_MAC)
+        self.assertIn(OTHER_MAC.upper(), self.seen_identities[0]['port'])
+        self.assertTrue((self.shared / OTHER_MAC.replace(':', '') / 'write.json').exists())
         receipt = json.loads(next(self.session.glob('run-*/receipt.json')).read_text())
         self.assertEqual(receipt['identity'], self.seen_identities[0])
         self.assertEqual(receipt['identity_rule'], str(self.rule))
@@ -42,10 +41,8 @@ class SessionCases:
         alias.symlink_to(self.rule)
         with self.assertRaises(OSError):
             self.invoke(rule=alias)
-        other = self.root / 'unowned.rules'
-        other.write_text(RULE)
         with self.assertRaisesRegex(ValueError, 'root-owned'):
-            self.invoke(rule=other)
+            self.invoke(rule=self.unowned_rule)
         self.assertEqual(self.device.connects, 0)
         self.assertEqual(self.seen_identities, [])
 
@@ -80,8 +77,8 @@ class SessionCases:
         self.assertEqual([offset for offset, _ in self.device.writes], [0xf000])
 
     def test_transport_close_holds_after_success_and_reset_error(self):
-        for fails in (False, True):
-            with self.subTest(fails=fails):
+        for fails, hold, args in ((False, 30, ()), (True, 30, ()), (False, 60, (60,)), (True, 60, (60,))):
+            with self.subTest(fails=fails, hold=hold):
                 now, events = [0.0], []
                 def reset():
                     events.append('reset')
@@ -92,7 +89,7 @@ class SessionCases:
                     events.append(('wait', seconds))
                     now[0] += seconds
                 def close():
-                    self.assertGreaterEqual(now[0], 30)
+                    self.assertGreaterEqual(now[0], hold)
                     events.append('close')
                 device = transport.Device(IDENTITY)
                 device.esp = SimpleNamespace(hard_reset=reset, _port=SimpleNamespace(close=close))
@@ -102,12 +99,12 @@ class SessionCases:
                         patch.object(transport.time, 'sleep', side_effect=sleep):
                     if fails:
                         with self.assertRaises(OSError):
-                            device.reset()
+                            device.reset(*args)
                     else:
-                        device.reset()
+                        device.reset(*args)
                     device.close()
                     device.close()  # Idempotent; never another reset/close.
-                self.assertEqual(events, ['reset', ('wait', 30), 'close'])
+                self.assertEqual(events, ['reset', ('wait', hold), 'close'])
 
     def test_reset_error_never_retries_or_reopens(self):
         now, events = [0.0], []

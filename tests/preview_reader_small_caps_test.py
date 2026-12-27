@@ -18,11 +18,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +28,7 @@ sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'rust/host/preview')]
 import firmware_host_build as host_build  # noqa: E402
 import preview_driver  # noqa: E402
 import rust_preview  # noqa: E402
+import optional_dependencies  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
 
 BACK, CONFIRM, LEFT, RIGHT = 0, 1, 2, 3
@@ -288,7 +287,7 @@ def build_mutated_preview(
             CARGO_PROFILE_DEV_DEBUG='0',
             RUSTFLAGS='-C panic=abort',
         )
-        packages = tomllib.loads((rust_copy / 'firmware/Cargo.toml').read_text())['dependencies']
+        packages = optional_dependencies.required(rust_copy / 'firmware/Cargo.toml')
         result = subprocess.run(
             [
                 str(cargo), 'build', '--lib',
@@ -362,11 +361,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='newt-small-caps-ctrl-') as scratch_name:
         scratch = Path(scratch_name)
         rust_copy = scratch / 'rust'
-        shutil.copytree(
-            ROOT / 'rust',
-            rust_copy,
-            ignore=shutil.ignore_patterns('target', 'tests', '__pycache__'),
-        )
+        optional_dependencies.copy_rust(ROOT / 'rust', rust_copy, 'tests')
         target = scratch / 'target'
 
         # Control 1: drop CSS parsing of font-variant / font-variant-caps / text-transform.

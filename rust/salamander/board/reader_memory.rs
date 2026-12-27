@@ -257,9 +257,13 @@ const _: () = {
 const _: () = assert!(LARGEST_ALLOCATION_BYTES >= region::<OUTER_BYTES, 8>()
     && LARGEST_ALLOCATION_BYTES >= region::<9_616, 16>()
     && LARGEST_ALLOCATION_BYTES >= region::<SELECTION_BYTES, 16>());
-#[cfg(target_pointer_width = "32")]
+#[cfg(all(target_pointer_width = "32", not(feature = "hub")))]
 const _: () = { assert!(OUTER_BYTES == 400); assert!(SELECTION_BYTES == 3_552);
     assert!(ALLOCATION_BYTES == 62_788); assert!(LARGEST_ALLOCATION_BYTES == 49_171); };
+
+#[cfg(all(target_pointer_width = "32", feature = "hub"))]
+const _: () = { assert!(OUTER_BYTES == 416); assert!(SELECTION_BYTES == 3_552);
+    assert!(ALLOCATION_BYTES == 62_804); assert!(LARGEST_ALLOCATION_BYTES == 49_171); };
 
 #[cfg(test)]
 mod tests {

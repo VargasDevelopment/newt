@@ -63,8 +63,6 @@ pub enum StatsCondition {
 pub const CACHE_ROOT: &str = "/newt-sd/Newt/Cache";
 
 pub struct BookRequest<'a> {
-    /// The catalog filename; its SHA-256 names the cache route (cacheRouteKey).
-    pub filename: &'a str,
     /// The selected digest, which the source and receipt must match.
     pub digest: Digest,
     pub identity: u64,
@@ -85,10 +83,12 @@ pub struct BookRequest<'a> {
 /// Checkpoints share cancellation and action tracing across both requests.
 pub(crate) trait StatsRequest {
     fn cancelled(&self) -> bool;
+    #[cfg(feature = "dev-usb")]
     fn action_boundary(&self, stage: u8);
 }
 impl StatsRequest for BookRequest<'_> {
     fn cancelled(&self) -> bool { self.cancel.cancelled() }
+    #[cfg(feature = "dev-usb")]
     fn action_boundary(&self, stage: u8) { self.cancel.action_boundary(stage); }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,6 +103,7 @@ pub(crate) struct ExitRequest<'a> {
 }
 impl StatsRequest for ExitRequest<'_> {
     fn cancelled(&self) -> bool { self.cancel.cancelled() }
+    #[cfg(feature = "dev-usb")]
     fn action_boundary(&self, stage: u8) { self.cancel.action_boundary(stage); }
 }
 
@@ -166,6 +167,9 @@ pub enum BookStep {
     /// selection/progress commit have settled.
     MarkFinished(newt_core::reading_stats::StatsMark),
     Sleep(newt_device_ui::HomePlane),
+    /// Check whether the currently shown page holds an offered Hub place.
+    #[cfg(feature = "hub")]
+    HubHolding(newt_core::progress::Locator),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

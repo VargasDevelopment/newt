@@ -10,11 +10,12 @@
  * freeze points: wifi.scan (the Scanning page), wifi.join (Joining). */
 #include "fixture.h"
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static uint8_t fenced, logs_silenced;
-static unsigned scans;
+static uint8_t fenced, logs_silenced, wifi_started;
+static unsigned scans, ps_off_calls;
 static struct { char name[33]; int32_t rssi; uint8_t open; } heard[16];
 static unsigned heard_count, heard_next;
 
@@ -29,10 +30,15 @@ int32_t newt_wifi_init_no_nvs(void) { return 0; }
 void newt_wifi_usb_bbpll(void) {}
 int32_t newt_wifi_storage_ram(void) { return 0; }
 int32_t newt_wifi_mode_station(void) { return 0; }
-int32_t newt_wifi_start(void) { return 0; }
-int32_t newt_wifi_stop(void) { return 0; }
+int32_t newt_wifi_start(void) { wifi_started = 1; return 0; }
+int32_t newt_wifi_stop(void) { wifi_started = 0; return 0; }
 int32_t newt_wifi_deinit(void) { return 0; }
 int32_t newt_wifi_clear_config(void) { return 0; }
+int32_t nb_wifi_power_save_off(void) {
+    if (!wifi_started) return -1;
+    ps_off_calls++;
+    return 0;
+}
 
 /* ESP_FAIL: the SDK's blocking scan could not run. */
 int32_t newt_wifi_scan(void) {
@@ -75,7 +81,8 @@ int32_t newt_wifi_clear_ap_list(void) { heard_count = heard_next = 0; return 0; 
 /* Fixed invented entropy: previews repeat, and nothing here is a key claim. */
 static uint32_t drawn;
 void newt_wifi_radio_draw(uint8_t *fresh) {
-    for (int i = 0; i < 32; i++) fresh[i] = (uint8_t)(0x5a + 7 * i + drawn);
+    long seed = preview_conf_long("hub.radio_seed", 0x5a);
+    for (int i = 0; i < 32; i++) fresh[i] = (uint8_t)(seed + 7 * i + drawn);
     drawn++;
 }
 uint32_t newt_wifi_random_word(void) { return getenv("NEWT_PREVIEW_ADD_BOOKS") ? 0 : 0x9e3779b9u * ++drawn; }
@@ -127,6 +134,10 @@ void newt_wifi_join_wipe_config(void *scope) { (void)scope; }
  * (wrong password), 201 NO_AP_FOUND, 2 AUTH_EXPIRE (other failure). A timeout
  * never addresses, so the firmware waits out its own 20 s on the host clock. */
 int32_t newt_wifi_connect(void) {
+    if (preview_conf_is("wifi.trace_ps", "1")) {
+        FILE *f = fopen(preview_path("wifi-ps.txt"), "w");
+        if (f) { fprintf(f, "ps_off_before_connect=%u\n", ps_off_calls); fclose(f); }
+    }
     preview_freeze_at("wifi.join");
     const char *outcome = preview_conf("wifi.join");
     if (!outcome || strcmp(outcome, "connected") == 0) { join.connected = join.addressed = 1; }

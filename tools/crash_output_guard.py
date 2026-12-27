@@ -7,7 +7,7 @@ import re
 import struct
 
 from linked_code import native_instructions, ordered_calls, references
-from crash_console_guard import CONSOLE_REGISTERS, decimal_power_ranges
+from crash_console_guard import CONSOLE_REGISTERS, decimal_power_ranges, update_stack_outline
 from crash_console_guard import validate_console_registers as _validate_console_registers
 
 
@@ -377,7 +377,10 @@ def validate_update_entry(linked, loaded, update_mode=UPDATE_MODE, withhold_entr
     closed = [path for call, path in calls if call == "esp_vfs_unregister"]
     registered = sorted(text_at(path, loaded) or "unknown" for registrar in CONSOLE_TABLES.values()
                         for call, (path,) in call_arguments(linked.get(registrar, [])) if call == "esp_vfs_register_fs")
-    if (ordered_calls(linked.get(update_mode, []))[:1] != [withhold_entry]
+    entry_calls = ordered_calls(linked.get(update_mode, []), preserve_offsets=True)
+    if len(entry_calls) >= 2 and update_stack_outline(linked, update_mode, entry_calls[0]):
+        entry_calls = entry_calls[1:]
+    if (entry_calls[:1] != [withhold_entry]
             or withhold_entry != WITHHOLD and ordered_calls(linked.get(withhold_entry, [])) != [WITHHOLD]
             or [call for call, _ in calls] != ["esp_log_level_set", "freopen", "freopen"] + ["esp_vfs_unregister"] * 3
             or len(registered) != len(CONSOLE_TABLES) or sorted(closed) != registered):

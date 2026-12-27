@@ -8,6 +8,8 @@ mod fixed;
 pub use fixed::{Bytes, Fixed};
 mod aligned;
 pub use aligned::AlignedRegion;
+mod lent;
+pub use lent::{lent_size, with_lent};
 
 use core::alloc::{GlobalAlloc, Layout};
 

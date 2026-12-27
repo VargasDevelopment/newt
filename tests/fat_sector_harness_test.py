@@ -18,6 +18,7 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
 
 from gate_tier import negative_controls
 import host_common as host
+import hub_workspace
 from host_objects import compiler_environment
 from native_output import owned_directory, owned_file
 from rust_app_archive import build_environment, verify_toolchain
@@ -409,6 +410,135 @@ def production_core_control(objects: list[Path], env: dict[str, str], transfer: 
     print(f"PASS production core mutation {name}: {expected}", flush=True)
 
 
+HUB_BUILD = BUILD / "hub"
+HUB_MUTANTS = BUILD / "hub-mutants"
+HUB_CRATES = ("newt_core", "newt_native_storage", "newt_native_io", "newt_hub_protocol")
+HUB_HARNESS_OBJECTS = ("ff.o", "ffunicode.o", "ff_host_sys.o", "sector_disk.o", "cold_check.o", "seeds.o")
+HUB_OWNERS = (".nhj", ".nhr", ".nhb", ".nhc", ".nhe")
+
+# Each breaks one real owner in a scratch copy; the Hub matrix must fail for this reason.
+HUB_MUTATIONS = (
+    ("slot-in-place", "core/src/hub_slots.rs", "            slot: 1 - i,\n", "            slot: i,\n",
+     "FAIL Hub FAT .nhr update: tear of write 0: wrong record"),
+    ("journal-in-place", "core/src/durable.rs", "usize::from(selected == Some(0))", "selected.unwrap_or(0)",
+     "FAIL Hub FAT .nhj update: tear of write 0: wrong record"),
+    # A read that starts a short file again, as a write does.
+    ("read-repairs-short-file", "native-storage/src/hub_file.rs",
+     "        let mode = if readonly { Open::ReadNonblock } else { Open::ReadWrite };\n",
+     "        if readonly && let Ok(fd) = self.open_file(Open::ReadWrite) {\n"
+     "            let short = matches!(self.native.fstat(fd), Ok(info) if info.size < self.bytes() as i64);\n"
+     "            let _ = short && self.zero(fd, &[0; SECTOR]);\n"
+     "            let _ = self.native.close(fd);\n"
+     "        }\n"
+     "        let mode = if readonly { Open::ReadNonblock } else { Open::ReadWrite };\n",
+     "FAIL Hub FAT .nhj create: cut before write 1: wrote during recovery"),
+    # A slot read that fails looks damaged, so the other slot is chosen.
+    ("failed-read-is-damage", "core/src/hub_slots.rs",
+     "        if !file.read(slot * layout.sectors + i, sector) {\n            return None;\n",
+     "        if !file.read(slot * layout.sectors + i, sector) {\n            return Some(None);\n",
+     "FAIL Hub FAT .nhr create: failed read 3: a failed read decoded another record"),
+)
+
+
+def build_hub_port(rust_root: Path, target: Path, name: str) -> Path:
+    """The Hub owners as one staticlib, from the crates under `rust_root`."""
+    rust = verify_toolchain(ROOT)
+    rust_env = build_environment(ROOT, rust, {})
+    rust_env["RUSTFLAGS"] = "-Dwarnings"
+    if rust_root == ROOT / "rust":
+        manifest = hub_workspace.prepare(ROOT, target.parent, rust_env)
+    else:
+        manifest = hub_workspace.configure(ROOT, rust_root, rust_env)
+    built = subprocess.run(
+        [str(rust / "cargo"), "build", "--offline", "--locked", "--release", "--message-format=json",
+         "--manifest-path", str(manifest), "--target-dir", str(target),
+         "-p", "newt-native-io", "--features", "hub"],
+        check=True, cwd=rust_root.parent, env=rust_env, stdout=subprocess.PIPE, text=True,
+    )
+    rlibs: dict[str, str] = {}
+    for line in built.stdout.splitlines():
+        message = json.loads(line)
+        if message.get("reason") == "compiler-artifact" and message["target"]["name"] in HUB_CRATES:
+            rlibs[message["target"]["name"]] = next(f for f in message["filenames"] if f.endswith(".rlib"))
+    assert sorted(rlibs) == sorted(HUB_CRATES), rlibs
+    port = owned_file(ROOT, target.parent / f"lib{name}.a")
+    externs = [arg for crate, rlib in sorted(rlibs.items()) for arg in ("--extern", f"{crate}={rlib}")]
+    subprocess.run(
+        [str(rust / "rustc"), "--edition=2024", "--crate-type=staticlib", "-Copt-level=2", "-Cpanic=abort",
+         "-Clto=fat", "-Dwarnings", "-L", f"dependency={target / 'release/deps'}", *externs,
+         str(HARNESS_DIR / "hub_sector_port.rs"), "-o", str(port)],
+        check=True, cwd=ROOT, env=rust_env,
+    )
+    return port
+
+
+def link_hub_harness(objects: list[Path], env: dict[str, str], driver: Path, port: Path, name: str) -> Path:
+    compiler = [host.C_COMPILER, "--no-default-config", *host.SANITIZERS]
+    common = [str(obj) for obj in objects if obj.name in HUB_HARNESS_OBJECTS]
+    assert len(common) == len(HUB_HARNESS_OBJECTS), common
+    binary = owned_file(ROOT, port.parent / name)
+    subprocess.run([*compiler, *common, str(driver), str(port), "-lm", "-o", str(binary)],
+                   check=True, cwd=ROOT, env=env)
+    return binary
+
+
+def build_hub_harness(objects: list[Path], env: dict[str, str]) -> tuple[Path, Path]:
+    """The Hub record owners' sector matrix, over the pinned Hub crate."""
+    stage = owned_directory(ROOT, HUB_BUILD, create=True)
+    driver = owned_file(ROOT, stage / "hub_sector.o")
+    subprocess.run(
+        [host.C_COMPILER, "--no-default-config", "-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic",
+         *host.SANITIZERS, "-I", str(COMPAT_DIR), "-I", str(VENDOR_FATFS), "-I", str(HARNESS_DIR),
+         "-c", str(HARNESS_DIR / "hub_sector.c"), "-o", str(driver)],
+        check=True, cwd=ROOT, env=env,
+    )
+    port = build_hub_port(ROOT / "rust", stage / "rust", "hub_sector_port")
+    return link_hub_harness(objects, env, driver, port, "hub-fat-sector"), driver
+
+
+def run_hub_harness(binary: Path, env: dict[str, str], run_controls: bool) -> None:
+    args = [str(binary), *(["--negative-controls"] if run_controls else [])]
+    result = subprocess.run(args, cwd=ROOT, env=env, capture_output=True, text=True)
+    print(result.stdout, end="", flush=True)
+    if result.returncode != 0:
+        print(result.stderr, file=sys.stderr, flush=True)
+        raise SystemExit(f"hub-fat-sector exited with {result.returncode}")
+    for owner in HUB_OWNERS:
+        for write in ("create", "update"):
+            assert f"PASS Hub FAT {owner} {write}: " in result.stdout, (owner, write)
+            assert (f"PASS Hub FAT control {owner} {write}:" in result.stdout) == run_controls, (owner, write)
+    assert ("PASS Hub FAT control: recovery unlink detected" in result.stdout) == run_controls
+
+
+def run_hub_production_controls(objects: list[Path], env: dict[str, str], driver: Path) -> None:
+    """Break a real owner in a scratch copy of rust/; the matrix must catch it."""
+    tree = owned_directory(ROOT, HUB_MUTANTS, create=True)
+    firmware = owned_directory(ROOT, tree / "worktrees/firmware", create=True)
+    if (firmware / "rust").exists():
+        shutil.rmtree(firmware / "rust")
+    shutil.copytree(ROOT / "rust", firmware / "rust", ignore=shutil.ignore_patterns("target"))
+    for name, path, anchor, replacement, expected in HUB_MUTATIONS:
+        source = firmware / "rust" / path
+        original = source.read_text()
+        assert (ROOT / "rust" / path).read_text().count(anchor) == 1, (name, anchor)
+        source.write_text(original.replace(anchor, replacement))
+        try:
+            port = build_hub_port(firmware / "rust", tree / "target", f"hub_{name.replace('-', '_')}")
+        finally:
+            source.write_text(original)
+        binary = link_hub_harness(objects, env, driver, port, f"hub-{name}")
+        result = subprocess.run([str(binary)], cwd=ROOT, env=env, capture_output=True, text=True)
+        assert result.returncode == 1 and expected in result.stdout, (name, result.stdout[-2000:], result.stderr[-2000:])
+        print(f"PASS Hub production mutation {name}: {expected}", flush=True)
+
+
+def run_hub(objects: list[Path], env: dict[str, str], run_controls: bool) -> None:
+    binary, driver = build_hub_harness(objects, env)
+    run_hub_harness(binary, env, run_controls)
+    if run_controls:
+        run_hub_production_controls(objects, env, driver)
+
+
 def run_source_negative_controls(objects: list[Path], env: dict[str, str]) -> None:
     """Prove every cold-checker bound (8 guards), H3 exact-shape guards (slot identity, EOC,
     both-FATs alias), Decision 33 classifier guards (window guard, non-dropped sector identity),
@@ -604,12 +734,17 @@ def main() -> None:
     bounds_only = "--bounds-only" in cli
     matrix_only = "--matrix-only" in cli
     mutations_only = "--mutations-only" in cli
+    hub_only = "--hub-only" in cli
 
     verify_vendored_fatfs_pins(run_controls)
     verify_firmware_isolation(run_controls)
 
     binary, objects = build_harness_binary()
     env = compiler_environment(ROOT)
+
+    if hub_only:
+        run_hub(objects, env, run_controls)
+        return
 
     if "--production" in cli:
         production, transfer = build_production_harness(objects, env)

@@ -16,6 +16,7 @@ pub fn render_reader_overlay(
     ready: bool,
     frame: Option<&mut Frame>,
     chapters: Option<ChapterMenuView<'_>>,
+    #[cfg(feature = "hub-demo")] page: &newt_phased_reader::PageInfo,
     failure_line: Option<&[u8]>,
     book: Option<&BookStatsView>,
 ) {
@@ -25,6 +26,11 @@ pub fn render_reader_overlay(
     }
     if ui.panel == ReaderPanel::Statistics {
         return render_statistics_panel(ui, settings, title, progress, ready, Some(frame), book);
+    }
+    #[cfg(feature = "hub-demo")]
+    if ui.panel == ReaderPanel::Syncing {
+        let g = newt_core::preferences::geometry(settings);
+        return render_hub_sync_card(i32::from(g.width), i32::from(g.height), None, Some(frame));
     }
     let g = newt_core::preferences::geometry(settings);
     let mut c = UiCanvas::new(Some(&mut *frame), g.width.into(), g.height.into()).with_modality(ui.modality);
@@ -36,6 +42,8 @@ pub fn render_reader_overlay(
     let heading: &[u8] = match ui.panel {
         ReaderPanel::Chapters => b"Chapters",
         ReaderPanel::Settings => b"Reading settings",
+        #[cfg(feature = "hub-demo")]
+        ReaderPanel::Offer | ReaderPanel::OfferMissing | ReaderPanel::StayUnconfirmed => b"Sync",
         _ => b"Reading menu",
     };
     text(&mut c, x + 22, y + 22, heading, 28, true, w - 44);
@@ -51,7 +59,7 @@ pub fn render_reader_overlay(
     match ui.panel {
         ReaderPanel::Menu => {
             if ready {
-                let labels: [&[u8]; 6] = [
+                let labels: [&[u8]; MENU_ROWS as usize] = [
                     b"Return to reading",
                     b"Chapters",
                     b"Reading settings",
@@ -62,21 +70,17 @@ pub fn render_reader_overlay(
                         b"Mark as finished"
                     },
                     b"Home",
+                    #[cfg(feature = "hub-demo")]
+                    b"Sync",
                 ];
-                let hidden = ui.finish == ReaderFinishRow::Hidden;
-                let focus = if ui.selected < 6 && !(hidden && ui.selected == 4) {
+                let focus = if ui.selected < MENU_ROWS && !(ui.finish == ReaderFinishRow::Hidden && ui.selected == 4) {
                     ui.selected
                 } else {
                     5
                 };
-                let mut shown = 0;
-                for (id, label) in labels.into_iter().enumerate() {
-                    if id == 4 && hidden {
-                        continue;
-                    }
-                    let row = card.row(shown);
-                    c.focus(row.x, row.y, row.width, Some(label), id as u32 == focus);
-                    shown += 1;
+                for (slot, id) in menu_rows(ui, ready) {
+                    let row = card.row(slot);
+                    c.focus(row.x, row.y, row.width, Some(labels[usize::from(id)]), u32::from(id) == focus);
                 }
             } else {
                 let (settings, home) = (card.row(0), card.row(1));
@@ -158,6 +162,36 @@ pub fn render_reader_overlay(
                 text(&mut c, x + 22, line_top, line, 21, false, w - 44);
             }
         }
+        #[cfg(feature = "hub-demo")]
+        ReaderPanel::Offer | ReaderPanel::OfferMissing => {
+            let exact = ui.panel == ReaderPanel::Offer;
+            let line: &[u8] = if exact {
+                offer_location(ui.offered, page, &mut scratch);
+                &scratch
+            } else {
+                b"This Newt can't find that place. Open the same book file on both Newts."
+            };
+            para(&mut c, x + 22, card.row(0).y + 4, line, 21, w - 44, card.row(0).y + 90);
+            let rows: &[&[u8]] = if exact { &[b"Go to that place", b"Stay here"] } else { &[b"Stay here"] };
+            for (i, label) in rows.iter().enumerate() {
+                let row = offer_row(card, i as u8);
+                let focused = i as u32 == ui.selected;
+                if newt_core::frame::INPUT_CAPS.touch_first() {
+                    draw_action(&mut c, row, label, focused);
+                } else {
+                    c.focus(row.x, row.y, row.width, Some(label), focused);
+                }
+            }
+        }
+        #[cfg(feature = "hub-demo")]
+        ReaderPanel::StayUnconfirmed => {
+            para(&mut c, x + 22, card.row(0).y + 4,
+                b"Stay may not be saved. Opening this book again checks the card.", 21, w - 44, card.row(0).y + 90);
+            if newt_core::frame::INPUT_CAPS.touch_first() {
+                let row = offer_row(card, 0);
+                draw_action(&mut c, row, b"Return to the page", true);
+            }
+        }
         ReaderPanel::Settings => {
             let draft = ui.draft;
             let focus = SettingsRow::at(ui.selected);
@@ -182,18 +216,7 @@ pub fn render_reader_overlay(
                 if newt_core::frame::INPUT_CAPS.touch_first()
                     && ((row == SettingsRow::Save && ui.preferences_writable) || row == SettingsRow::Cancel)
                 {
-                    let style = if row == focus && c.shows_navigation_focus() {
-                        newt_system_ui::ButtonStyle::Filled
-                    } else {
-                        newt_system_ui::ButtonStyle::Outline
-                    };
-                    let rect = newt_system_ui::Card {
-                        x: bounds.x,
-                        y: bounds.y,
-                        width: bounds.width,
-                        height: ROW_HEIGHT,
-                    };
-                    newt_system_ui::draw_touch_button(&mut c, rect, label, style);
+                    draw_action(&mut c, bounds, label, row == focus);
                 } else {
                     c.focus(bounds.x, bounds.y, bounds.width, Some(label), row == focus);
                 }
@@ -214,12 +237,48 @@ pub fn render_reader_overlay(
             b"Still opening this book. Try again soon."
         }
         (ReaderPanel::Settings, _) => settings_note(ui, &mut scratch),
+        #[cfg(feature = "hub-demo")]
+        (ReaderPanel::Offer | ReaderPanel::OfferMissing, ReaderUiNotice::SaveFailed) => b"Could not save. Try again.",
+        #[cfg(feature = "hub-demo")]
+        (ReaderPanel::StayUnconfirmed, _) if ui.modality.shows_navigation_focus() => b"Select or Back: return to the page",
         _ => choose_hint(ui.modality.shows_navigation_focus()),
     };
     text(&mut c, x + 22, y + h - 32, hint, 17, false, w - 44);
     drop(c);
     if let Some((right, baseline)) = sample {
         draw_font_sample(frame, settings.orientation.is_landscape(), right, baseline, ui.draft);
+    }
+}
+
+#[inline(always)]
+fn draw_action(c: &mut UiCanvas<'_>, bounds: OverlayRow, label: &[u8], focused: bool) {
+    let style = if focused && c.shows_navigation_focus() {
+        newt_system_ui::ButtonStyle::Filled
+    } else {
+        newt_system_ui::ButtonStyle::Outline
+    };
+    let rect = newt_system_ui::Card {
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: ROW_HEIGHT,
+    };
+    newt_system_ui::draw_touch_button(c, rect, label, style);
+}
+
+#[cfg(feature = "hub-demo")]
+fn offer_location(place: newt_core::progress::Locator, page: &newt_phased_reader::PageInfo, out: &mut [u8]) {
+    // A spine can contain several authored chapters. Only the open section has a known length.
+    let mut line = Buffer::new(out);
+    let direction = if (place.spine, place.character) < (page.spine, page.char_start) {
+        "behind"
+    } else {
+        "ahead"
+    };
+    let _ = write!(line, "Your other Newt is {direction} in Section {}", place.spine.saturating_add(1));
+    if place.spine == page.spine && page.total_chars != 0 && place.character <= page.total_chars {
+        let percent = u64::from(place.character) * 100 / u64::from(page.total_chars);
+        let _ = write!(line, ", {percent}% through it");
     }
 }
 
@@ -295,6 +354,16 @@ pub fn reader_hit_targets<const N: usize>(
             }
         }
         ReaderPanel::Page | ReaderPanel::Statistics => {}
+        #[cfg(feature = "hub-demo")]
+        ReaderPanel::Offer | ReaderPanel::OfferMissing => {
+            for index in 0..offer_rows(ui.panel) {
+                push(offer_row(card, index).rect_in(screen), Action::Activate, Some(index));
+            }
+        }
+        #[cfg(feature = "hub-demo")]
+        ReaderPanel::StayUnconfirmed => push(offer_row(card, 0).rect_in(screen), Action::Activate, None),
+        #[cfg(feature = "hub-demo")]
+        ReaderPanel::Syncing => {}
     }
     let card = card.rect_in(screen);
     for rect in [
@@ -319,6 +388,8 @@ pub fn select_overlay_row(
         }
         ReaderPanel::Menu if menu_rows(ui, ready).any(|(_, id)| index == id) => u32::from(index),
         ReaderPanel::Settings if usize::from(index) < SettingsRow::ALL.len() => u32::from(index),
+        #[cfg(feature = "hub-demo")]
+        ReaderPanel::Offer | ReaderPanel::OfferMissing if index < offer_rows(ui.panel) => u32::from(index),
         ReaderPanel::Chapters => {
             let Some(chapters) = chapters.filter(|view| chapters_listed(ready, view.info())) else { return false; };
             if !chapter_slots(chapters).any(|slot| slot == i32::from(index)) { return false; }
@@ -348,9 +419,20 @@ pub fn page_tap_targets<const N: usize>(targets: &mut HitTargets<N>) {
 /// Menu rows, top to bottom, as `(slot, id)`; `id` is the `selected` value
 /// that focuses the row. Until the book is ready only settings and Home show.
 fn menu_rows(ui: &ReaderUiState, ready: bool) -> impl Iterator<Item = (i32, u8)> {
-    let ids: &[u8] = if ready { &[0, 1, 2, 3, 4, 5] } else { &[2, 5] };
     let hidden = ui.finish == ReaderFinishRow::Hidden;
-    (0..).zip(ids.iter().copied().filter(move |&id| !(hidden && id == 4)))
+    (0..).zip((0..MENU_ROWS as u8).filter(move |&id| {
+        if ready { !(hidden && id == 4) } else { id == 2 || id == 5 }
+    }))
+}
+
+#[cfg(feature = "hub-demo")]
+fn offer_rows(panel: ReaderPanel) -> u8 { if panel == ReaderPanel::Offer { 2 } else { 1 } }
+
+#[cfg(feature = "hub-demo")]
+fn offer_row(card: OverlayGeometry, index: u8) -> OverlayRow {
+    let mut row = card.row(i32::from(index));
+    row.y += 100;
+    row
 }
 
 /// Whether Chapters lists rows rather than saying none are available. The
@@ -381,6 +463,39 @@ fn chapter_slots<'a>(chapters: &'a ChapterMenuView<'_>) -> impl Iterator<Item = 
 fn choose_hint(show_focus: bool) -> &'static [u8] {
     if show_focus { b"Prev/Next: choose / Select / Back" } else { b"" }
 }
+/// Small centered Sync status card over a frosted backdrop, shared by the
+/// reader's immediate acknowledgment and the Hub-sync boot screen.
+#[cfg(feature = "hub-demo")]
+pub fn render_hub_sync_card(width: i32, height: i32, title: Option<&[u8]>, frame: Option<&mut Frame>) {
+    let Some(frame) = frame else { return };
+    let mut c = UiCanvas::new(Some(frame), width, height);
+    let has_title = title.is_some_and(|s| !cstr(s).is_empty());
+    let w = 448;
+    let h = if has_title { 164 } else { 132 };
+    let x = (width - w) / 2;
+    let y = (height - h) / 2;
+    c.clip(x, y, w, h);
+    c.panel(x, y, w, h);
+    text(&mut c, x + 22, y + 22, b"Sync", 28, true, w - 44);
+    let body_y = if has_title {
+        let mut shown = [0; 128];
+        newt_ui_canvas::book_title(title, &mut shown);
+        para(&mut c, x + 22, y + 59, &shown, 21, w - 44, y + 89);
+        y + 100
+    } else {
+        y + 66
+    };
+    para(
+        &mut c,
+        x + 22,
+        body_y,
+        "Syncing with your other Newt…".as_bytes(),
+        21,
+        w - 44,
+        y + h - 18,
+    );
+}
+
 
 /// Full refresh's labels. Its value is a page count, not a typed choice.
 const REFRESH: Lookup<3> = FULL_REFRESH.labels();
@@ -493,7 +608,7 @@ mod tests {
             assert_eq!(reader.chapter_menu().info().authored, authored);
             let mut actual = Box::new([0; newt_core::frame::FRAME_BYTES]);
             render_reader_overlay(&ui, settings, None, &Progress::default(), true,
-                Some(&mut actual), Some(reader.chapter_menu()), None, None);
+                Some(&mut actual), Some(reader.chapter_menu()), #[cfg(feature = "hub-demo")] &Default::default(), None, None);
             // Replace only the notice with its independently specified text;
             // the rest of the real overlay must remain identical.
             let mut wanted = actual.clone();

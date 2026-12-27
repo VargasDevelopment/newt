@@ -22,6 +22,8 @@ pub(super) struct Card {
     pub(super) allocations: u32,
     pub(super) armed: bool,
     pub(super) off: bool,
+    /// Every descriptor names something other than a regular file.
+    pub(super) irregular: bool,
 }
 impl Card {
     fn live<T>(&mut self, op: impl FnOnce(&mut Model) -> Result<T>) -> Result<T> {
@@ -88,6 +90,7 @@ impl Native for Card {
         let mut stat = self.live(|m| m.fstat(fd))?;
         // FAT fstat has no directory entry, so it supplies no modification time.
         (stat.seconds, stat.nanos) = (0, 0);
+        if self.irregular { stat.kind = Kind::Other; }
         Ok(stat)
     }
     fn stat(&mut self, path: &str, no_follow: bool) -> Result<Stat> {

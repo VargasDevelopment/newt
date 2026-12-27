@@ -33,6 +33,9 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import firmware_host_build as host_build
+import hub_inputs
+import hub_workspace
+import optional_dependencies
 from daily_firmware import FEATURES
 from device_profiles import A4, X3
 
@@ -81,6 +84,7 @@ def native_io(text: str) -> str:
     text = replace_once(text, '    *out = fd;', '    preview_io_open(fd, path);\n    *out = fd;')
     # The card's three open files, and a refused close that still frees its slot.
     text = replace_once(text, '    const int fd = open(path, flags, 0600);',
+                        ('    if (flags & (O_CREAT | O_TRUNC)) preview_io_call("card-open-write", -1, path);\n' if 'hub' in FEATURES else '') +
                         '    if (!preview_io_admit()) return failure(ENFILE);\n'
                         '    const int fd = open(path, flags, 0600);')
     text = replace_once(text, 'int32_t newt_io_close(int32_t fd) { return status(close(fd)); }',
@@ -115,6 +119,7 @@ def native_io(text: str) -> str:
                         'if (preview_io_fault("card-sync", fd) == 2) return failure(EIO); return status(fsync(fd));')
     # FAT refuses a rename onto an existing name; the host's would replace it.
     text = replace_once(text, '    return status(rename(from, to));',
+                        ('    preview_io_call("card-rename-to", -1, to);\n' if 'hub' in FEATURES else '') +
                         '    if (preview_io_rename_exists(to)) return failure(EEXIST);\n'
                         '    return status(rename(from, to));')
     # Each card call as it starts (card.trace.calls), where card.slow can stall it.
@@ -144,9 +149,11 @@ def download(text: str) -> str:
                         'extern void preview_io_open(int32_t, const char *);\n'
                         'extern int preview_io_admit(void);\n'
                         'extern int preview_io_close(int32_t);\n'
-                        'extern int preview_io_fault(const char *, int32_t);')
+                        'extern int preview_io_fault(const char *, int32_t);\n'
+                        'extern void preview_io_call(const char *, int32_t, const char *);')
     text = replace_once(text, '    *fd = result;', '    preview_io_open(result, path);\n    *fd = result;')
     text = replace_once(text, '    const int result = open(path, O_WRONLY | O_CREAT | O_TRUNC, (mode_t)mode);',
+                        ('    preview_io_call("card-open-write", -1, path);\n' if 'hub' in FEATURES else '') +
                         '    if (!preview_io_admit()) return ENFILE;\n'
                         '    const int result = open(path, O_WRONLY | O_CREAT | O_TRUNC, (mode_t)mode);')
     text = replace_once(text, '    const int result = close(fd);',
@@ -159,6 +166,10 @@ def download(text: str) -> str:
     text = replace_once(text, '    const int result = fsync(fd);',
                         '    if (preview_io_fault("card-sync", fd) == 2) return EIO;\n'
                         '    const int result = fsync(fd);')
+    for operation in ('mkdir', 'unlink') if 'hub' in FEATURES else ():
+        signature = f'int32_t newt_download_{operation}(const char* path'
+        signature += ', uint32_t mode) {' if operation == 'mkdir' else ') {'
+        text = replace_once(text, signature, f'{signature}\n    preview_io_call("card-{operation}", -1, path);')
     start = text.index('uint32_t newt_download_millis(void) {')
     text = text[:start] + 'uint32_t newt_download_millis(void) { return nb_millis(); }\n'
     return relocate(text)
@@ -180,23 +191,50 @@ def posix_directory(text: str) -> str:
                         '    *name=entry ? entry->d_name : NULL;')
 
 
-def build(edits=None, *, dev_usb=True, a4=False) -> Path:
+def require_hub():
+    """A Hub build is of the pinned Hub crate's files: its own pin check
+    (hub_pin.rs) reads only the checkout's commit."""
+    if 'hub' in FEATURES:
+        hub_inputs.bound_files(ROOT)
+
+
+def hub_manifest(workspace, env):
+    # Only the loopback preview copy uses a fixture CA origin. The device
+    # and the exact-origin tests always compile the shipping constants.
+    clock = workspace / 'core/src/hub_time.rs'
+    text = clock.read_text()
+    for name, value in [('OFFICIAL_HOST', 'hub.example.com'), ('OFFICIAL_ORIGIN', 'https://hub.example.com')]:
+        text, count = re.subn(rf'pub const {name}: &str = "[^"]+";', f'pub const {name}: &str = "{value}";', text)
+        if count != 1:
+            raise ValueError(f'Missing preview constant {name}')
+    clock.write_text(text)
+    return hub_workspace.configure(ROOT, workspace, env)
+
+
+def build(edits=None, *, build_date="host", dev_usb=True, a4=False) -> Path:
     """The firmware host binary. With `edits` ([(firmware file under
     rust/firmware, exact old text, new text)]), a control relinked from the
     last build's generated copy; each old text must occur exactly once."""
     if edits:
         return control(edits, a4=a4)
+    require_hub()
     work = WORK / 'a4' if a4 else WORK if dev_usb else WORK / 'without-dev-usb'
     work.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     run = host_build.logged_runner(work, env, timeout=900)
     build = host_build.Build(work, ROOT, run)
     env.update(build.environment(env, 'host-preview'))
+    env['NEWT_DEV_BUILD_DATE'] = build_date
     dependency_features = (*DEPENDENCY_FEATURES, *A4_DEPENDENCY_FEATURES) if a4 else DEPENDENCY_FEATURES
     defines = ('-DNEWT_PREVIEW_A4=1',) if a4 else ()
     if dev_usb:
         defines = (*defines, '-DNEWT_DEV_USB=1')
-    build.dependencies(dependency_features, dev_usb=dev_usb)
+    if 'hub' in FEATURES:
+        with tempfile.TemporaryDirectory(dir=work) as scratch:
+            manifest = hub_manifest(_copy_control_workspace(Path(scratch)), env)
+            build.dependencies(dependency_features, FEATURES, manifest=manifest, dev_usb=dev_usb)
+    else:
+        build.dependencies(dependency_features, FEATURES, dev_usb=dev_usb)
     (work / 'expat_bridge.c').write_text(
         expat_bridge((ROOT / 'rust/target-expat/native/expat_bridge.c').read_text()))
     build.parser_objects(PREVIEW / 'fakes/board.c', bridge=work / 'expat_bridge.c', defines=defines)
@@ -205,7 +243,7 @@ def build(edits=None, *, dev_usb=True, a4=False) -> Path:
     (work / 'download.c').write_text(download((host_build.SALAMANDER / 'native_io/native/download.c').read_text()))
     # The entry, fixture, radio, HTTPS and partition fakes sit beside board.c and ports.c.
     others = [(path.stem, path) for path in sorted((PREVIEW / 'fakes').glob('*.c'))
-              if path.name not in ('board.c', 'ports.c')]
+              if path.name not in ('board.c', 'ports.c') and (path.stem != 'hub' or 'hub' in FEATURES)]
     directory = work / 'posix_directory.c'
     directory.write_text(posix_directory(
         (host_build.SALAMANDER / 'native_io/native/posix_directory.c').read_text()))
@@ -349,7 +387,7 @@ def dependency_control_batch(*, a4=False):
 
 def _copy_control_workspace(directory: Path) -> Path:
     workspace = directory / 'rust'
-    shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+    optional_dependencies.copy_rust(ROOT / 'rust', workspace)
     return workspace
 
 
@@ -382,6 +420,7 @@ def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: 
     links into a folder of its own that no other call touches; this process
     removes it on exit. Each variant is relinked. A serial batch lets Cargo
     reuse unchanged dependency crates across variants."""
+    require_hub()
     work = WORK / 'a4' if a4 else WORK
     link = json.loads((work / LINK.name).read_text())
     command = _control_command(link['command'], optimize)
@@ -421,12 +460,16 @@ def control(edits, *, optimize: bool = True, dependencies=(), dependency_batch: 
         workspace = _copy_control_workspace(out) if dependency_batch is None else dependency_batch / 'rust'
         build = host_build.Build(dependency_batch or out, ROOT, host_build.logged_runner(out, env, timeout=900))
         env.update(build.environment(env, 'host-preview'))
+        env.update(link['environment'])
+        if 'hub' in FEATURES:
+            hub_manifest(workspace, env)
         with _dependency_edits(workspace, dependencies):
             features = (*DEPENDENCY_FEATURES, *A4_DEPENDENCY_FEATURES) if a4 else DEPENDENCY_FEATURES
-            build.dependencies(features, manifest=workspace / 'Cargo.toml')
+            build.dependencies(features, FEATURES, manifest=workspace / 'Cargo.toml')
+        deps = iter(build.deps)
         for i, arg in enumerate(command):
             if arg.startswith('-Ldependency='):
-                command[i] = f'-Ldependency={build.deps}'
+                command[i] = f'-Ldependency={next(deps)}'
             elif i and command[i - 1] == '--extern':
                 name = arg.split('=', 1)[0]
                 command[i] = f'{name}={build.libraries[name]}'

@@ -9,6 +9,20 @@ pub enum ReaderPanel {
     Chapters,
     Settings,
     Statistics,
+    /// Another Newt's place waits, and a page here holds it: Go or Stay.
+    #[cfg(feature = "hub-demo")]
+    Offer,
+    /// Another Newt's place waits, in a form or text this reader cannot
+    /// find yet: Stay only.
+    #[cfg(feature = "hub-demo")]
+    OfferMissing,
+    /// Stay's save may or may not be on the card. Nothing is answered here:
+    /// only reading the card again, at the next open, asks again.
+    #[cfg(feature = "hub-demo")]
+    StayUnconfirmed,
+    /// Immediate Sync acknowledgment shown while saving before restart.
+    #[cfg(feature = "hub-demo")]
+    Syncing,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -21,6 +35,15 @@ pub enum ReaderUiIntent {
     Sleep,
     SaveSettings,
     MarkFinished,
+    /// Save the place and start a Sync.
+    #[cfg(feature = "hub-demo")]
+    HubSync,
+    /// Move to the offered place.
+    #[cfg(feature = "hub-demo")]
+    HubGo,
+    /// Keep this place; the next Sync sends it.
+    #[cfg(feature = "hub-demo")]
+    HubStay,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
@@ -40,6 +63,84 @@ pub enum ReaderUiNotice {
     SavedPlaceBook,
     SavedPlaceApproximate,
     PartialSave,
+    #[cfg(feature = "hub-demo")]
+    HubSyncSent,
+    #[cfg(feature = "hub-demo")]
+    HubSyncUpToDate,
+    #[cfg(feature = "hub-demo")]
+    HubSyncEpochUpdated,
+    #[cfg(feature = "hub-demo")]
+    HubSyncUnreachable,
+    #[cfg(feature = "hub-demo")]
+    HubSyncAbsent,
+    #[cfg(feature = "hub-demo")]
+    HubSyncStopped,
+    #[cfg(feature = "hub-demo")]
+    HubSyncUnknownNewt,
+    #[cfg(feature = "hub-demo")]
+    HubSyncCouldNotStart,
+    #[cfg(feature = "hub-demo")]
+    HubSyncWifiNeeded,
+    #[cfg(feature = "hub-demo")]
+    HubSyncSetupNeeded,
+    #[cfg(feature = "hub-demo")]
+    HubSyncBookNotReady,
+    #[cfg(feature = "hub-demo")]
+    HubSyncLocalSaveUnconfirmed,
+    #[cfg(feature = "hub-demo")]
+    HubSyncOfficialTrust,
+    #[cfg(feature = "hub-demo")]
+    HubSyncResultUnconfirmed,
+}
+
+#[cfg(feature = "hub-demo")]
+pub fn notice_for_hub_result(result: newt_core::update_mode_request::HubSyncResult) -> ReaderUiNotice {
+    use newt_core::update_mode_request::HubSyncResult as R;
+    match result {
+        R::None => ReaderUiNotice::None,
+        R::Sent => ReaderUiNotice::HubSyncSent,
+        R::UpToDate => ReaderUiNotice::HubSyncUpToDate,
+        R::EpochUpdated => ReaderUiNotice::HubSyncEpochUpdated,
+        R::Unreachable => ReaderUiNotice::HubSyncUnreachable,
+        R::Absent => ReaderUiNotice::HubSyncAbsent,
+        R::Stopped => ReaderUiNotice::HubSyncStopped,
+        R::UnknownNewt => ReaderUiNotice::HubSyncUnknownNewt,
+        R::SaveUnconfirmed | R::SyncUnconfirmed => ReaderUiNotice::HubSyncResultUnconfirmed,
+        R::OfficialTrust => ReaderUiNotice::HubSyncOfficialTrust,
+        R::CouldNotStart => ReaderUiNotice::HubSyncCouldNotStart,
+        R::WifiNeeded => ReaderUiNotice::HubSyncWifiNeeded,
+        R::SetupNeeded => ReaderUiNotice::HubSyncSetupNeeded,
+        R::BookNotReady => ReaderUiNotice::HubSyncBookNotReady,
+        R::LocalSaveUnconfirmed => ReaderUiNotice::HubSyncLocalSaveUnconfirmed,
+    }
+}
+
+pub fn is_hub_sync_notice(notice: ReaderUiNotice) -> bool {
+    #[cfg(feature = "hub-demo")]
+    {
+        matches!(
+            notice,
+            ReaderUiNotice::HubSyncSent
+                | ReaderUiNotice::HubSyncUpToDate
+                | ReaderUiNotice::HubSyncEpochUpdated
+                | ReaderUiNotice::HubSyncUnreachable
+                | ReaderUiNotice::HubSyncAbsent
+                | ReaderUiNotice::HubSyncStopped
+                | ReaderUiNotice::HubSyncUnknownNewt
+                | ReaderUiNotice::HubSyncCouldNotStart
+                | ReaderUiNotice::HubSyncWifiNeeded
+                | ReaderUiNotice::HubSyncSetupNeeded
+                | ReaderUiNotice::HubSyncBookNotReady
+                | ReaderUiNotice::HubSyncLocalSaveUnconfirmed
+                | ReaderUiNotice::HubSyncOfficialTrust
+                | ReaderUiNotice::HubSyncResultUnconfirmed
+        )
+    }
+    #[cfg(not(feature = "hub-demo"))]
+    {
+        let _ = notice;
+        false
+    }
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
@@ -81,6 +182,12 @@ pub struct ReaderUiState {
     pub notice_paint: PageNoticePaint,
     pub restoration_ack: Option<[u8; 32]>,
     pub finish: ReaderFinishRow,
+    /// The place Go moves to while an offer is shown.
+    #[cfg(feature = "hub-demo")]
+    pub offered: newt_core::progress::Locator,
+    /// The page a finished Go shows, end and all, for the firmware's answer.
+    #[cfg(feature = "hub-demo")]
+    pub landed: Option<newt_core::hub_rules::Page>,
 }
 impl Default for ReaderUiState {
     fn default() -> Self {
@@ -96,9 +203,98 @@ impl Default for ReaderUiState {
             notice_paint: PageNoticePaint::default(),
             restoration_ack: None,
             finish: ReaderFinishRow::Hidden,
+            #[cfg(feature = "hub-demo")]
+            offered: newt_core::progress::Locator::default(),
+            #[cfg(feature = "hub-demo")]
+            landed: None,
         }
     }
 }
+/// Rows of the reading menu; the Hub demo adds Sync after Home.
+pub const MENU_ROWS: u32 = if cfg!(feature = "hub-demo") { 7 } else { 6 };
+
+/// The offer: Go (exact place only) and Stay. Back and Sleep leave it
+/// unanswered, so the next open asks again. Stay leaves it shown: only a
+/// save on the card closes it. After an unconfirmed Stay, Back, Select and
+/// Sleep only close it.
+#[cfg(feature = "hub-demo")]
+fn dispatch_offer(ui: &mut ReaderUiState, action: Action) -> ReaderUiIntent {
+    use ReaderUiIntent as I;
+    let rows = if ui.panel == ReaderPanel::Offer { 2 } else { 1 };
+    let close = |ui: &mut ReaderUiState| {
+        ui.panel = ReaderPanel::Page;
+        ui.selected = 0;
+        ui.notice = ReaderUiNotice::None;
+    };
+    match action {
+        Action::Sleep => {
+            close(ui);
+            I::Sleep
+        }
+        Action::Back => {
+            close(ui);
+            I::Repaint
+        }
+        // Nothing is answered after an unconfirmed Stay: Select only closes it.
+        Action::Activate if ui.panel == ReaderPanel::StayUnconfirmed => {
+            close(ui);
+            I::Repaint
+        }
+        Action::Previous | Action::Next => {
+            let old = ui.selected;
+            ui.selected = if action == Action::Next { (old + 1).min(rows - 1) } else { old.saturating_sub(1) };
+            if old == ui.selected { I::None } else { I::Repaint }
+        }
+        Action::Activate if ui.panel == ReaderPanel::Offer && ui.selected == OFFER_GO => {
+            close(ui);
+            I::HubGo
+        }
+        Action::Activate => I::HubStay,
+        _ => I::None,
+    }
+}
+
+/// Shows the offer for `place`, or Stay alone when the place is not on this
+/// reader. Focus starts on Stay so a stray Select keeps the reader's place:
+/// Go needs a deliberate move first.
+#[cfg(feature = "hub-demo")]
+pub fn open_offer(ui: &mut ReaderUiState, place: Option<newt_core::progress::Locator>) {
+    (ui.panel, ui.selected) = match place {
+        Some(_) => (ReaderPanel::Offer, OFFER_STAY),
+        None => (ReaderPanel::OfferMissing, 0),
+    };
+    ui.offered = place.unwrap_or_default();
+    ui.notice = ReaderUiNotice::None;
+}
+
+/// Row of Go and Stay on the exact offer, in the order overlay draws them.
+#[cfg(feature = "hub-demo")]
+const OFFER_GO: u32 = 0;
+#[cfg(feature = "hub-demo")]
+const OFFER_STAY: u32 = 1;
+
+/// Stay's end: the offer closes only once the answer is on the card (None:
+/// the reader could not ask). An unconfirmed save says so and answers
+/// nothing more; any other end asks to try again. True when the offer closed.
+#[cfg(feature = "hub-demo")]
+pub fn settle_stay(ui: &mut ReaderUiState, answered: Option<&newt_core::hub_desk::Answered>) -> bool {
+    use newt_core::{hub_desk::Answered, hub_slots::Saved};
+    ui.notice = match answered {
+        Some(Answered::Saved(Saved::Saved(())) | Answered::Ready) => {
+            ui.panel = ReaderPanel::Page;
+            ui.selected = 0;
+            ReaderUiNotice::None
+        }
+        Some(Answered::Saved(Saved::Unconfirmed)) => {
+            ui.panel = ReaderPanel::StayUnconfirmed;
+            ui.selected = 0;
+            ReaderUiNotice::None
+        }
+        _ => ReaderUiNotice::SaveFailed,
+    };
+    ui.panel == ReaderPanel::Page
+}
+
 /// Failed-open routing without reader storage, chapter recovery or tracker work.
 pub fn dispatch_unavailable_reader_ui(
     ui: &mut ReaderUiState,
@@ -170,8 +366,19 @@ pub fn dispatch_reader_ui(
     use ReaderPanel as P;
     use ReaderUiIntent as I;
     use ReaderUiNotice as N;
-    if ui.notice.page_text().is_some() {
+    let show_notice = ui.notice.page_text().is_some();
+    #[cfg(feature = "hub-demo")]
+    let show_notice = show_notice || is_hub_sync_notice(ui.notice);
+    if show_notice {
         ui.notice = N::None;
+    }
+    #[cfg(feature = "hub-demo")]
+    if ui.panel == P::Syncing {
+        return I::None;
+    }
+    #[cfg(feature = "hub-demo")]
+    if matches!(ui.panel, P::Offer | P::OfferMissing | P::StayUnconfirmed) {
+        return dispatch_offer(ui, action);
     }
     if action == Action::Sleep {
         return I::Sleep;
@@ -211,7 +418,7 @@ pub fn dispatch_reader_ui(
         return I::Repaint;
     }
     let count = match ui.panel {
-        P::Menu => 6,
+        P::Menu => MENU_ROWS,
         P::Chapters => chapter_count,
         P::Settings => SettingsRow::ALL.len() as u32,
         _ => 0,
@@ -275,6 +482,8 @@ pub fn dispatch_reader_ui(
                 return I::MarkFinished;
             }
             5 => return I::Home,
+            #[cfg(feature = "hub-demo")]
+            6 => return I::HubSync,
             _ => {}
         }
         if ui.panel != P::Chapters {

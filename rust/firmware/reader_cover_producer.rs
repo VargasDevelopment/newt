@@ -15,6 +15,8 @@ use newt_input_policy::native::UiQueue;
 #[path="cover_probe.rs"] mod probe;
 #[path="cover_job.rs"] mod job;
 #[path="cover_idle_step.rs"] mod idle_step;
+// The I/O adapters share the observer type even when no observer is created.
+#[cfg_attr(not(feature="dev-usb"), allow(dead_code))]
 #[path="cover_observation.rs"] pub(super) mod observation;
 #[path="cover_heap.rs"] mod heap;
 use io::Control;
@@ -80,6 +82,8 @@ fn targets<'a>(names:&'a [[u8;96]],selected:usize,home:bool)->Targets<'a>{
     out
 }
 impl Runtime{
+    // Keep Home and Library cover work off the open book's idle stack.
+    #[cfg_attr(feature = "hub", inline(never))]
     pub(super) fn service_covers_image(&mut self,home:&mut Home<'_>,ui:&mut Application<'_>,
         _logical:&mut Frame,events:&mut Events<'_,'_>)->bool{
         let screen=ui.app.screen;

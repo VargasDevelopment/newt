@@ -14,7 +14,6 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import time
@@ -24,6 +23,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
+import optional_dependencies
 from gate_tier import negative_controls
 from installer_test import OUTPUT as VECTORS
 from device_profiles import PROFILES
@@ -265,7 +265,7 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(prefix='run-', dir=scratch) as directory:
         output = Path(directory)
         workspace = output / 'rust'
-        shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+        optional_dependencies.copy_rust(ROOT / 'rust', workspace)
         vectors = output / 'vectors.tsv'
         vectors.write_text(flatten(json.loads(VECTORS.read_text())))
         (output / 'logs').mkdir()

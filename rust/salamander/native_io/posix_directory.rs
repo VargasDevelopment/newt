@@ -81,7 +81,7 @@ impl<'ui> Listing<'ui> {
         };
         // SAFETY: unique original live DIR, consumed before native close so
         // an uncertain failure never causes a duplicate attempt from Drop.
-        status(unsafe { crate::newt_io_closedir(pointer.as_ptr()) }).is_ok()
+        status(crate::closed(unsafe { crate::newt_io_closedir(pointer.as_ptr()) })).is_ok()
     }
 }
 impl Drop for Listing<'_> {

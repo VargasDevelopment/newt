@@ -13,6 +13,8 @@ use newt_core::{frame::{Frame, INPUT_CAPS, InteractionModality}, update_card::{s
 use newt_device_ui::update::{self, UpdateIntent};
 use newt_native_io::{UpdateDirectory, UpdateFiles};
 
+pub(crate) const INACTIVITY_MS: u32 = 10 * 60 * 1000;
+
 /// Required actual HTTPS/frame/download composition, still an explicit join
 /// until its concrete implementation exists. There is no unavailable or
 /// no-op implementation with which entry could silently enable Check.
@@ -28,9 +30,8 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
     sdk: &mut Sdk, events: &mut Events<'_, '_>, request: UpdateModeRequest, card_ready: bool,
     online: &mut impl Online,
 ) -> ! {
-    #[cfg(feature = "a4")]
-    let mut light = state.restore_light(&mut ui.bus.board);
-    ui.begin_modality();
+    #[cfg(feature = "sim-trace")]
+    ui.trace_stack();
     let mut installer = Installer::new();
     view.quick_start = request == UpdateModeRequest::QuickStartWifi;
     if update_runtime::needs_card_offers(request) { scan_offers(ui, view, card_ready); }
@@ -43,10 +44,6 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
     if initialized.is_err() { leave(ui, view, Some(logical), sdk, events, "Newt"); }
     let mut last_press = ui.bus.board.millis();
     loop {
-        #[cfg(feature = "a4")]
-        if light.pending() {
-            light.poll(ui.bus.board.millis(), &mut ui.bus.board);
-        }
         if ui.poll(view, Some(logical), events).is_err() { leave(ui, view, Some(logical), sdk, events, "Newt"); }
         let before = ui.generation();
         let mut synthetic = false;
@@ -132,7 +129,7 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
             last_press = ui.bus.board.millis();
         }
         ui.render_returned(synthetic, before);
-        if ui.bus.board.millis().wrapping_sub(last_press) >= 10 * 60 * 1000 {
+        if ui.bus.board.millis().wrapping_sub(last_press) >= INACTIVITY_MS {
             leave(ui, view, Some(logical), sdk, events, "Newt");
         }
         crate::app_power::delay_ms(10);
@@ -250,6 +247,8 @@ pub fn leave(ui: &mut ModeUi<'_>, view: &mut UpdateView<'_>, logical: Option<&Fr
         ui.bus.board.apply(Frontlight::DEFAULT);
     }
     let _ = ui.bus.board.panel_sleep();
+    #[cfg(feature = "sim-trace")]
+    ui.trace_stack();
     let _ = writeln!(ui.bus.log, "Newt restarting into {}", into);
     ui.bus.log.flush();
     ui.bus.board.restart();

@@ -1,6 +1,8 @@
 //! Newt's shared, allocation-free core: books, durable records, updates and slot installer. MIT.
 #![no_std]
 #![forbid(unsafe_code)]
+#[cfg(feature = "hub")]
+extern crate newt_hub_mark;
 
 #[cfg(feature = "activity-reporting")]
 pub mod activity_reporting;
@@ -85,6 +87,34 @@ pub mod css;
 
 pub mod xml_input;
 
+#[cfg(feature = "hub")]
+pub mod hub_chain;
+#[cfg(feature = "hub")]
+pub mod hub_time;
+#[cfg(feature = "hub")]
+pub mod hub_book_state;
+#[cfg(feature = "hub")]
+pub mod hub_cutover;
+#[cfg(feature = "hub")]
+pub mod hub_completeness;
+#[cfg(feature = "hub")]
+pub mod hub_observations;
+#[cfg(feature = "hub")]
+pub mod hub_desk;
+#[cfg(feature = "hub")]
+pub mod hub_http;
+#[cfg(feature = "hub")]
+pub mod hub_pass;
+#[cfg(feature = "hub")]
+pub mod hub_roster_state;
+#[cfg(feature = "hub")]
+pub mod hub_rules;
+#[cfg(feature = "hub")]
+pub mod hub_scope;
+#[cfg(feature = "hub")]
+pub mod hub_slots;
+#[cfg(feature = "hub")]
+pub mod hub_wire;
 pub mod hyphenator;
 
 pub mod font_layout;

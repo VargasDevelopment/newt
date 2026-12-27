@@ -1,11 +1,8 @@
 //! Devices, cards and a Hub around the real sync rules, ported from the
 //! Slot 501 merge model. Synthetic books only (subjects 1, 2, 3...).
 //!
-//! The functions marked "adapter" stand in for the firmware's Stats seed and
-//! Sync step and the transfer tool, which are not wired yet; they call only
-//! newt_core's rules. tests/stats_sync_test.py breaks both kinds. When the
-//! firmware adapter lands, the writeback, drop_lineage and late_seed controls
-//! move onto it.
+//! Adapter tests exercise the core rules. The Hub rules harness separately
+//! exercises firmware storage and the authenticated network pass.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use newt_core::reading_stats_sync::fence::{ENTRY_BYTES, HEADER_BYTES, PackError, PackReader, PackRef, PackWriter};
@@ -94,15 +91,14 @@ pub struct Hub {
 
 impl Hub {
     /// A removed device fails the active grant check and writes nothing.
-    fn write(&mut self, tag: &Creator, class: Class, origin: Origin, cells: &Cells) -> bool {
+    fn write(&mut self, tag: &Creator, class: Class, origin: Origin, cells: &Cells) {
         if !self.members.contains(tag) {
-            return false;
+            return;
         }
         let shard = self.shards.entry((class, origin)).or_default();
         for (key, value) in cells {
             shard.absorb(*key, *value).expect("shard capacity");
         }
-        true
     }
 
     pub fn merged(&self) -> Cells {
@@ -257,13 +253,9 @@ impl World {
         let Some(lineage) = card.lineage else {
             return; // Mount::Blocked
         };
-        let mut handed_off = true;
         for handoff in lineage.handoffs() {
             let reading = diff(card.pack(&handoff.to), card.pack(&handoff.from));
-            handed_off &= self.hub.write(&tag, Class::Native, handoff.from.origin(), &reading);
-        }
-        if handed_off {
-            card.lineage = Some(lineage.without_handoffs());
+            self.hub.write(&tag, Class::Native, handoff.from.origin(), &reading);
         }
         let origin = lineage.origin();
         self.hub.write(&tag, Class::Legacy, origin, &card.pack(lineage.legacy()));

@@ -19,6 +19,7 @@ from gate_tier import negative_controls
 import host_common as host
 from host_objects import compiler_environment
 from native_output import owned_directory, owned_file
+import optional_dependencies
 from rust_app_archive import build_environment, verify_toolchain
 
 HARNESS = ROOT / "rust/tests/fat_harness"
@@ -139,7 +140,7 @@ def run_controls(rust: Path, rust_env: dict[str, str], env: dict[str, str], stag
     workspace = stage / "workspace"
     if workspace.exists():
         shutil.rmtree(workspace)
-    shutil.copytree(ROOT / "rust", workspace, ignore=shutil.ignore_patterns("target", "__pycache__"))
+    optional_dependencies.copy_rust(ROOT / "rust", workspace)
     for name, relative, anchor, replacement, scenario, expected in CONTROLS:
         source = workspace / relative
         original = source.read_text()

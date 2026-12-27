@@ -10,6 +10,11 @@
 #include <esp_random.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#ifdef NEWT_HUB_ENABLED
+#include "p256.h"
+#include "hub_crypto.h"
+#include "radio.h"
+#endif
 
 #if FREEINK_DEVICE_EEGO_A4
 #include <esp_attr.h>

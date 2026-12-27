@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <a4_sweep_gate.h>
 #include <Arduino.h>
+#include <a4_hub_attach.h>
 #include <arch/sys_arch.h>
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
@@ -570,13 +571,38 @@ BaseType_t xTaskNotifyWait(std::uint32_t, std::uint32_t, std::uint32_t* value, T
     return pdTRUE;
 }
 
+TaskHandle_t xTaskGetCurrentTaskHandle() {
+    static thread_local FakeTask self;
+    return &self;
+}
+
+void test_hub_attach_owner() {
+    newt::a4::HubAttach slot;
+    int first, second;
+    {
+        newt::a4::HubAttach::Lease active(slot, &first);
+        assert(active.bound() && slot.current() == &first);
+        std::thread rival([&] {
+            assert(slot.current() == nullptr && "foreign task saw Hub attach context");
+            newt::a4::HubAttach::Lease collision(slot, &second);
+            assert(!collision.bound() && "foreign task replaced the live Hub attach context");
+        });
+        rival.join();
+        assert(slot.current() == &first);
+    }
+    assert(slot.current() == nullptr && "released Hub attach context remained visible");
+    newt::a4::HubAttach::Lease next(slot, &second);
+    assert(next.bound() && slot.current() == &second);
+}
+
 int main() {
     test_https_client();
+    test_hub_attach_owner();
     test_in_flight_drain();
     test_stale_generation_after_rearm();
     test_concurrent_rearm_stress();
     test_production_timer_wiring();
     shutdown_worker();
-    std::puts("PASS A4 HTTPS sweep gate and production timer wiring invariants");
+    std::puts("PASS A4 Hub attach ownership and HTTPS sweep timer wiring");
     return 0;
 }

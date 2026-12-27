@@ -12,7 +12,7 @@ import time
 SDK_PIN = '7f4a08f4dea9585d3ed441cc739c76d51e28a1c7'
 HOST = 'x86_64-unknown-linux-gnu'
 # Exact count of the workspace's host tests, so a test that stops running fails landing.
-PORTABLE_TESTS = 1120
+PORTABLE_TESTS = 1127
 A4_SHELF_TESTS = 17
 RV32 = 'riscv32imc-unknown-none-elf'
 FEATURES = 'dev-usb,wifi-update,embedded-sample'
@@ -170,6 +170,9 @@ def check(checker, before, snapshot, identity):
                                 '--exclude', 'newt-app-image', '--exclude', 'newt-native-input-owner',
                                 '--target', HOST)
         require_tests(support, portable, PORTABLE_TESTS)
+        record_save = runner.cargo(ws, host_target, 'test', '-p', 'newt-core',
+                                   '--test', 'record_save', '--target', HOST)
+        require_tests(support, record_save, 1)
         # The default workspace compiles the X3 frame and erases touch modality.
         a4_shelf = runner.cargo(ws, host_target, 'test', '-p', 'newt-library-current-ui',
                                 '--features', 'newt-core/a4', '--target', HOST)

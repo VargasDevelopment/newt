@@ -22,6 +22,13 @@ pub fn dispatch<'sdk,L:Write,N:nvs::Native,P:CardPort>(
     platform:&mut dyn Platform<'sdk,L,N,P>,
 )->bool {
     if matches!(app.screen,Screen::Library|Screen::EpubReading|Screen::QuickStart) {return false;}
+    #[cfg(feature = "hub")]
+    if action == Action::Activate && app.screen == Screen::Device
+        && app::device_page(app) == DevicePage::Settings && !app.zone_list_open
+        && app.settings_row == SettingsRow::Sync
+    {
+        (app.sync_setup, app.sync_tag) = sync_setup(home);
+    }
     if zone(home,app,action,modality) {return true;}
     if format(home,app,action) {return true;}
     if sleep(home,app,action) {return true;}
@@ -29,6 +36,72 @@ pub fn dispatch<'sdk,L:Write,N:nvs::Native,P:CardPort>(
     if test_builds(home,app,action) {return true;}
     if platform.firmware_switch(home,app,action) {return true;}
     platform.update_entry(home,app,action)
+}
+#[cfg(feature = "hub")]
+#[inline(never)]
+fn sync_setup<L: Write, N: nvs::Native, P: CardPort>(
+    home: &mut HomeRuntime<'_, L, N, P>,
+) -> (app::SyncSetup, Option<u16>) {
+    use app::SyncSetup;
+    use newt_hub_protocol::device::activation::{self, Status};
+    use newt_native_storage::{hub_journal::HubJournalFile, hub_store::SuiteCardJournal,
+        reading_state::FIRMWARE_STATE};
+    let _ = home.bus.board.ensure_sd_mounted();
+    home.bus.board.with_reader_io(|_, io| {
+        let mut native = home.card.port(io);
+        let Some(file) = HubJournalFile::new(&mut native, &mut home.facts, FIRMWARE_STATE) else {
+            return (SyncSetup::Unavailable, None);
+        };
+        let mut journal = SuiteCardJournal::preserve(file);
+        match activation::boot_status(&mut journal) {
+            Status::Active { enabled: true } => {
+                let Some(nhj_suite) = journal.loaded_suite else {
+                    return (SyncSetup::Unavailable, None);
+                };
+                drop(journal);
+                crate::hub_keys::public_identity(&mut home.nvs)
+                    .and_then(|identity| local_newt(&mut native, &mut home.facts, &identity, nhj_suite.min_suite))
+                    .unwrap_or((SyncSetup::Details, None))
+            }
+            Status::Active { enabled: false } => (SyncSetup::Off, None),
+            Status::Off | Status::Bootstrap | Status::Joining | Status::Pending { .. } =>
+                (SyncSetup::Available, None),
+            _ => (SyncSetup::Unavailable, None),
+        }
+    }).unwrap_or((SyncSetup::Unavailable, None))
+}
+
+#[cfg(feature = "hub")]
+#[inline(never)]
+fn local_newt(
+    native: &mut impl newt_native_storage::Native, facts: &mut newt_native_storage::reading_state::StateFacts,
+    identity: &crate::hub_keys::PublicIdentity, min_suite: u8,
+) -> Option<(app::SyncSetup, Option<u16>)> {
+    use newt_core::hub_roster_state::{Role, Work, PART};
+    use newt_native_storage::hub_wire::HubWire;
+    use zeroize::Zeroize;
+    struct ZeroedBytes(newt_sdk_heap::Bytes);
+    impl Drop for ZeroedBytes {
+        fn drop(&mut self) { self.0.as_mut().zeroize(); }
+    }
+    let mut part_buf = ZeroedBytes(newt_sdk_heap::Bytes::try_new(PART)?);
+    let part = part_buf.0.as_mut().first_chunk_mut::<PART>()?;
+    let mut sector = [0; newt_core::hub_slots::SECTOR];
+    let mut work = Work { part, sector: &mut sector };
+    let (chain, newest) = crate::update_state::local_roster(native, facts, &identity.collection, &mut work)?;
+    let (suite, roster_min) = HubWire.suites(newest)?;
+    if (suite as u8) < min_suite || (roster_min as u8) < min_suite {
+        return Some((app::SyncSetup::Unavailable, None));
+    }
+    let (tag, authority) = HubWire.device_tag(newest, &identity.device)?;
+    let status = match (authority, chain.role()) {
+        (_, Role::Frozen) => app::SyncSetup::Unavailable,
+        (_, Role::Joining) => app::SyncSetup::Details,
+        (true, _) if (suite as u8) < 2 || (roster_min as u8) < 2 || min_suite < 2 => app::SyncSetup::MainUpgrade,
+        (true, _) => app::SyncSetup::Main,
+        (false, _) => app::SyncSetup::On,
+    };
+    Some((status, Some(tag)))
 }
 fn zone<L:Write,N:nvs::Native,P:CardPort>(home:&mut HomeRuntime<'_,L,N,P>,app:&mut AppState,action:Action,modality:RuntimeModality)->bool {
     if app.screen!=Screen::Device || app::device_page(app)!=DevicePage::Settings {return false;}

@@ -13,6 +13,13 @@ from bench_candidate import json_bytes, require
 ROOT = Path(__file__).resolve().parents[1]
 UDEV_RULE = Path('/etc/udev/rules.d/99-newt-x3.rules')
 MAC = r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}'
+READER_A_RULE = Path('/etc/newt/reader-a.rules')
+
+
+def require_reader_a(identity):
+    # An explicitly selected unit rule must never override the private bench allowlist.
+    require(identity == load_identity(READER_A_RULE),
+            'This private bench accepts the leased Reader A only')
 
 
 def load_identity(rule_path=None):

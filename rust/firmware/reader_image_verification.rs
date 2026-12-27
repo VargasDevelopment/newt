@@ -49,8 +49,10 @@ impl Runtime {
         let Events { queue, control, task, action: trace } = events;
         control.with_open(millis(), |control, _owned| {
             let mut events = Events { queue, control, action: *trace, task: task.reborrow() };
-            self.verify_source_pass(home, logical, &events, VerifyPass::Foreground, queue_turns,
-                ui.app.screen == newt_core::app::Screen::Sleeping);
+            let sleeping = ui.app.screen == newt_core::app::Screen::Sleeping;
+            #[cfg(feature = "hub")]
+            let sleeping = sleeping || self.reader_ui.panel == newt_reader_ui::ReaderPanel::Syncing;
+            self.verify_source_pass(home, logical, &events, VerifyPass::Foreground, queue_turns, sleeping);
             let mut state = self.session.as_ref().map_or(Verification::Verified, |s| s.verification.state());
             if state == Verification::Changed {
                 self.reopen_changed_image(home, ui, logical, &mut events);

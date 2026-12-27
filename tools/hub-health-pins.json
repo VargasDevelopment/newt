@@ -1,0 +1,286 @@
+{
+  "bases": {
+    "hub_off": {
+      "commit": "9c43ab8f285fb8f169b01fb42255351f30a2930d",
+      "measured": {
+        "flash_bytes": 4194880,
+        "ram_bytes": 124064,
+        "rtc_bytes": 300,
+        "wifi_lent_bytes": 22528,
+        "stack_bytes": {
+          "rust/firmware/native/entry.cpp::void loop()": 0,
+          "rust/firmware/native/entry.cpp::void setup()": 16,
+          "rust/firmware/reader_image_open.rs::newt_app_image::reader_image::open::<impl newt_app_image::reader_image::Runtime>::open_selected_profile": 528,
+          "rust/target-expat/native/xml_budget.cpp::XML_ParserStruct* __wrap_XML_ParserCreate(const XML_Char*)": 32,
+          "rust/target-expat/native/xml_budget.cpp::void* {anonymous}::resize(void*, std::size_t)": 48
+        }
+      },
+      "name": "main 9c43ab8f"
+    },
+    "release": {
+      "commit": "93b4426769b3e5d04048e50cb4c2b777c981cd4e",
+      "measured": {
+        "flash_bytes": 4069568,
+        "ram_bytes": 124096,
+        "rtc_bytes": 300,
+        "stack_bytes": {
+          "rust/firmware/native/entry.cpp::void loop()": 0,
+          "rust/firmware/native/entry.cpp::void setup()": 16,
+          "rust/firmware/reader_image_open.rs::newt_app_image::reader_image::open::<impl newt_app_image::reader_image::Runtime>::open_selected_profile": 480,
+          "rust/target-expat/native/xml_budget.cpp::XML_ParserStruct* __wrap_XML_ParserCreate(const XML_Char*)": 32,
+          "rust/target-expat/native/xml_budget.cpp::void* {anonymous}::resize(void*, std::size_t)": 48
+        },
+        "wifi_lent_bytes": 22528
+      },
+      "name": "v0.8.0 (93b4426769b3)"
+    }
+  },
+  "hub": {
+    "commit": "6c56dbdeefda2f37f69e3f1d9b4e1988c3a1888f",
+    "crate_sha256": "c66bfc660a2d180e0e3fcc26f40696e32dacb34659d8a15ea1c13f7f56764bff",
+    "manifests_sha256": "dd6cf99e5ab3461fcb8b06ef37b758fd960dd4ee80022308ac4c5d6d284bb110",
+    "provenance": "Private Hub source at the pinned commit. First-party code, unpublished."
+  },
+  "vendor": {
+    "aead-0.6.1": {
+      "crates_io_sha256": "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99",
+      "provenance": "crates.io aead 0.6.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "4ab295b621a8a27bf2aeab4571ca56bb8f6661481938730eead0bd57284fd5c4"
+    },
+    "aes-0.9.4": {
+      "crates_io_sha256": "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1",
+      "provenance": "crates.io aes 0.9.4; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "e2eea6f2d350f3a6750ffeefff52a197cf5cfa9ab05eaa7a710f9cd949e722d1"
+    },
+    "aes-gcm-0.11.1": {
+      "crates_io_sha256": "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f",
+      "provenance": "crates.io aes-gcm 0.11.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "4d818b5c053beb5ab4624ceec5a7876358d4d872232f445986650c1746af5d24"
+    },
+    "aes-gcm-siv-0.12.1": {
+      "crates_io_sha256": "4c32325128cb24de2a2d14d92da7569dae7073f9e47334521d494747fa94d902",
+      "provenance": "crates.io aes-gcm-siv 0.12.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "7efc32d9340602b8f93a75421f8b3f5a12826653f71a07c2b76981605b4a22e5"
+    },
+    "autocfg-1.5.1": {
+      "crates_io_sha256": "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53",
+      "provenance": "crates.io autocfg 1.5.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "a4fac972458b72efcd4eb13b14ab0f376b1c91dad044489eab1d0db448f5cac4"
+    },
+    "block-buffer-0.12.1": {
+      "crates_io_sha256": "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa",
+      "provenance": "crates.io block-buffer 0.12.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "134d3fec623cbd8fc71110c4b56bfc781199ec5d4843e1a1470a348b8b4d68c5"
+    },
+    "cfg-if-1.0.5": {
+      "crates_io_sha256": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600",
+      "provenance": "crates.io cfg-if 1.0.5; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "00eafb5375826b0d69452d68e985b702c28e58383407855b0ae214ca1451367d"
+    },
+    "cipher-0.5.2": {
+      "crates_io_sha256": "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c",
+      "provenance": "crates.io cipher 0.5.2; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "3401c757f29495f39de3e51478e1c079f3c3b07d7948dc358e1b9931be969de0"
+    },
+    "cmov-0.5.4": {
+      "crates_io_sha256": "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a",
+      "provenance": "crates.io cmov 0.5.4; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "6a3498f54d447ea80282e4609aab463a2fcc8def79ee764b8713f0d91c2f25ae"
+    },
+    "cpubits-0.1.1": {
+      "crates_io_sha256": "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae",
+      "provenance": "crates.io cpubits 0.1.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "8aab6f8d4f3d92922a7a01449ce650f69b54aa1e8263bf8ab9f2bf338341a96b"
+    },
+    "cpufeatures-0.3.1": {
+      "crates_io_sha256": "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566",
+      "provenance": "crates.io cpufeatures 0.3.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "437688cf58540a859e462a615bb35a7358ab2f607008cbd60699447cf75cadbe"
+    },
+    "crypto-common-0.2.2": {
+      "crates_io_sha256": "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453",
+      "provenance": "crates.io crypto-common 0.2.2; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "8c41465ff60513470fb6e03a88ed36e23f2a20d7da140a01c4d0d05697ae9742"
+    },
+    "ctr-0.10.1": {
+      "crates_io_sha256": "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21",
+      "provenance": "crates.io ctr 0.10.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "98c957a40947ac2e4fcc8db44600a75e1d1ce67885846f5b3ab427855f423087"
+    },
+    "ctutils-0.4.8": {
+      "crates_io_sha256": "261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f",
+      "provenance": "crates.io ctutils 0.4.8; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "e297dcee4dc6c62489a429f6f0e6b5b517419b0ab29b21024f99f86af9d4eb4e"
+    },
+    "curve25519-dalek-5.0.0": {
+      "crates_io_sha256": "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23",
+      "provenance": "crates.io curve25519-dalek 5.0.0; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "90828bada4a29b03cec774f1beabbbc8cb9de406c46b269a5a7bfa8d3f724f30"
+    },
+    "curve25519-dalek-derive-0.1.1": {
+      "crates_io_sha256": "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3",
+      "provenance": "crates.io curve25519-dalek-derive 0.1.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "40a18c8b880458d4391d21963ec7998391eaed32187df0ecec59e0a372733151"
+    },
+    "digest-0.11.3": {
+      "crates_io_sha256": "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2",
+      "provenance": "crates.io digest 0.11.3; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "001d5d66351042c3addedd4c53f1818b358bb182c010580b3029550e2e877b0c"
+    },
+    "fiat-crypto-0.3.0": {
+      "crates_io_sha256": "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24",
+      "provenance": "crates.io fiat-crypto 0.3.0; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "f843102126426db5c4728c7f6bce4554d31479e964692af9cfb61d86a2e06870"
+    },
+    "ghash-0.6.0": {
+      "crates_io_sha256": "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5",
+      "provenance": "crates.io ghash 0.6.0; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "75bf17a11b79b1cbfa2e97831ca901be47494099b6dfbb4dda7dc8b652b824d4"
+    },
+    "hkdf-0.13.0": {
+      "crates_io_sha256": "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018",
+      "provenance": "crates.io hkdf 0.13.0; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "39ab8dd41d5a9f06a81b94a9402336e7516358aa0dec7ca5235efb4794f5ef17"
+    },
+    "hmac-0.13.0": {
+      "crates_io_sha256": "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f",
+      "provenance": "crates.io hmac 0.13.0; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "196da58f8d0979a9e0921394fe1736ace4ca4386b0d56e186749798a58242111"
+    },
+    "hpke-0.15.1": {
+      "crates_io_sha256": "8f512e325a1a71bf3273fb9b7fc9e5d96dac136fb4a95d0e6637001b12ea3e09",
+      "provenance": "crates.io hpke 0.15.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "9d1a6fd559ac84b02979b0a253d6ccca4af73d073a670dde1db84d5cc32dd50d"
+    },
+    "hybrid-array-0.4.15": {
+      "crates_io_sha256": "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17",
+      "provenance": "crates.io hybrid-array 0.4.15; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "d03315ce5984d25054e670eabd7af7de3485306bdc4157653c44f63aeeec5668"
+    },
+    "inout-0.2.6": {
+      "crates_io_sha256": "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9",
+      "provenance": "crates.io inout 0.2.6; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "c88f99099b1f7974d80f9302484a90536e46326df18d5b672ac8d0bc2b7c6263"
+    },
+    "keccak-0.2.2": {
+      "crates_io_sha256": "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598",
+      "provenance": "crates.io keccak 0.2.2; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "96e9426cc507c2d8bfaae40d8058b9ca8ccabfe16ad827ccbd902f8e1f0743a0"
+    },
+    "kem-0.3.0": {
+      "crates_io_sha256": "01737161ba802849cfd486b5bd209d38ba4943494c249a8126005170c7621edd",
+      "provenance": "crates.io kem 0.3.0; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "12bd55198bc4c2a7634c5a09c4c9ad4bef912e69bd1889bdaee3c360d38c7df4"
+    },
+    "libc-0.2.191": {
+      "crates_io_sha256": "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a",
+      "provenance": "crates.io libc 0.2.191; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "aad621e44807930d840e8bd4b6417ca1f7fcfb9f9c7e3363357a6f7c4a0f96cc"
+    },
+    "ml-kem-0.3.7": {
+      "crates_io_sha256": "db23cb70644d33429056b818d723b97a1c4f830086d8240a6650c6e87331f7f1",
+      "provenance": "crates.io ml-kem 0.3.7; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "3d30c0c443b21eea5101706e8717d4214098b253124a251c6a10915eb65db12d"
+    },
+    "module-lattice-0.2.6": {
+      "crates_io_sha256": "fd2d44726fa99101900dbaee1ee3821fecffe3eac435ac75ffa18be3a538e8aa",
+      "provenance": "crates.io module-lattice 0.2.6; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "a9195c75c95c0baaf6f2862f51a1dd497b0d98b12eaeaa151f9dc735a090f132"
+    },
+    "num-traits-0.2.19": {
+      "crates_io_sha256": "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841",
+      "provenance": "crates.io num-traits 0.2.19; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "998490ff99affbaa88a4e73017199669c66fec0856eaa368921537f947aa17d3"
+    },
+    "polyval-0.7.3": {
+      "crates_io_sha256": "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd",
+      "provenance": "crates.io polyval 0.7.3; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "f744d6844cfb5d65e9c57c12ae0142d8fe03714c71fb44e71c5d69c5b366d08e"
+    },
+    "proc-macro2-1.0.107": {
+      "crates_io_sha256": "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9",
+      "provenance": "crates.io proc-macro2 1.0.107; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "4ab77404d959310d96e5381c64854fb73aa643553e52b42228e3cd7f455daa1a"
+    },
+    "quote-1.0.47": {
+      "crates_io_sha256": "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001",
+      "provenance": "crates.io quote 1.0.47; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "8b668bd17954adc82a2f20d202868df685e546859ff1481dcb9e86b6957891b0"
+    },
+    "rand_core-0.10.1": {
+      "crates_io_sha256": "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69",
+      "provenance": "crates.io rand_core 0.10.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "f27128b8af7b8e0dd8463a6d5048a2da09d70bce08510edcb7f1c6a54363f4c8"
+    },
+    "rustc_version-0.4.1": {
+      "crates_io_sha256": "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92",
+      "provenance": "crates.io rustc_version 0.4.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "7b3399f16e3eca9094bef1909a3ed6ea359f78a1b52e4abc8406356fbee2e014"
+    },
+    "semver-1.0.28": {
+      "crates_io_sha256": "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd",
+      "provenance": "crates.io semver 1.0.28; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "d8ec2a449876265b598c0c3c19255264914c17afca437c7439db8818b090d501"
+    },
+    "sha2-0.11.1": {
+      "crates_io_sha256": "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19",
+      "provenance": "crates.io sha2 0.11.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "61d9769bb8adbd557fec639c286799b297b998b3327bffcc407927058c43624a"
+    },
+    "sha3-0.12.0": {
+      "crates_io_sha256": "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759",
+      "provenance": "crates.io sha3 0.12.0; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "9500849f83b02d7c09a4917adb5f7a6a1059553aa5153ef94e1093598b93d7b6"
+    },
+    "shake-0.1.0": {
+      "crates_io_sha256": "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a",
+      "provenance": "crates.io shake 0.1.0; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "a0888ebf2829a3c26f8664fd4778dcd856e13035bd13a1c8d5b84acdf0e80c4a"
+    },
+    "sponge-cursor-0.1.0": {
+      "crates_io_sha256": "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620",
+      "provenance": "crates.io sponge-cursor 0.1.0; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "7b0b513d4786958b36b4c46a826c9110feda38f0c8d20663148fdca668304f21"
+    },
+    "subtle-2.6.1": {
+      "crates_io_sha256": "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292",
+      "provenance": "crates.io subtle 2.6.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "d8225abb2800320c2cf73bcef4c932cbead1bab70e9e00b3a7451941a089aea3"
+    },
+    "syn-2.0.119": {
+      "crates_io_sha256": "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297",
+      "provenance": "crates.io syn 2.0.119; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "2968f3dda978c30da0933c748e67cbc7ed90b58ae121da1962425522d3c54d3d"
+    },
+    "typenum-1.20.1": {
+      "crates_io_sha256": "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20",
+      "provenance": "crates.io typenum 1.20.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "2d05dc83acf235ed28193275e18d236420effc9dda5fcf3c9a790d34ebc6dbf5"
+    },
+    "unicode-ident-1.0.27": {
+      "crates_io_sha256": "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563",
+      "provenance": "crates.io unicode-ident 1.0.27; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "adc24734d6c635a8f53b9cfd0de65bd3fb76f5840cec75e9cf826bd52c0b41f7"
+    },
+    "universal-hash-0.6.1": {
+      "crates_io_sha256": "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96",
+      "provenance": "crates.io universal-hash 0.6.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "da57108d52c6886358514366707b0ae56d6ec0b79f142aec9441f48d86031a25"
+    },
+    "x25519-dalek-3.0.0": {
+      "crates_io_sha256": "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6",
+      "provenance": "crates.io x25519-dalek 3.0.0; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "907310b9288408e7f913ff9f0a512d94ce4d359974a76eece4a066b83f01c662"
+    },
+    "zeroize-1.9.1": {
+      "crates_io_sha256": "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879",
+      "provenance": "crates.io zeroize 1.9.1; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "6b82c2c2752872e70f3cb8b3b66e137231ac3ad96dbda5273005c31a4d3997d2"
+    },
+    "zeroize_derive-1.5.0": {
+      "crates_io_sha256": "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328",
+      "provenance": "crates.io zeroize_derive 1.5.0; the Hub lock's checksum at the pinned commit, every file against .cargo-checksum.json",
+      "tree_sha256": "b91191cba5cb4becec34ee3f11cece64f21a8677d8426a1016f61cd7ae202f28"
+    }
+  }
+}

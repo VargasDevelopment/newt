@@ -439,6 +439,10 @@ INVENTORY = {
     **dict.fromkeys(("DevicePage.FirmwareSwitch", "SettingsRow.FirmwareSwitch"),
                     Exempt("firmware switching is not qualified on A4: the row is hidden "
                            "(firmware_switch::locate)")),
+    **dict.fromkeys(("DevicePage.Sync", "SettingsRow.Sync", "ReaderMenu.Sync"),
+                    Exempt("Hub is off in this image. tests/a4_hub_touch_test.py covers Sync from Settings and a book.")),
+    **dict.fromkeys(("ReaderPanel.Offer", "ReaderPanel.OfferMissing", "ReaderPanel.StayUnconfirmed", "ReaderPanel.Syncing"),
+                    Exempt("Hub-only reader panels are absent from this image. dispatch_hub.rs tests their actions.")),
     "DevicePage.Developer": Exempt("a hidden developer page, unlocked by the side keys on the first Newt "
                                    "(tests/a4_developer_unlock_test.py)"),
     **{f"SettingsRow.{row}": settings for row in ("TimeZone", "TimeFormat", "SleepScreen", "Diagnostics", "Apps",
@@ -509,7 +513,7 @@ def variants(text, name):
 
 def menu_rows(text):
     """The reading menu's row labels, as `render_reader_overlay` lists them."""
-    labels = re.search(r"let labels: \[&\[u8\]; \d+\] = \[(.*?)\];", text, re.DOTALL).group(1)
+    labels = re.search(r"let labels: \[&\[u8\]; [^\]\n]+\] = \[(.*?)\];", text, re.DOTALL).group(1)
     return re.findall(r'b"([^"]+)"', labels)
 
 
@@ -550,12 +554,14 @@ def expect_failure(name, check, expected):
 
 
 def negative_controls():
-    # The inventory refuses a new Settings row, a new page carrying fields, and
-    # a row that left the source.
+    # The inventory refuses a new Settings row, a new page carrying fields,
+    # a reading action, and a row that left the source.
     source = lambda path: (ROOT / path).read_text()
     added = lambda path: source(path).replace("pub enum SettingsRow { #[default] TimeZone,",
                                               "pub enum SettingsRow { #[default] TimeZone, Brightness,")
     expect_failure("new Settings row", lambda: inventory(interactive(added)), "no touch coverage for")
+    extra = lambda path: source(path).replace('b"Return to reading",', 'b"Return to reading", b"New action",')
+    expect_failure("new reading menu row", lambda: inventory(interactive(extra)), "ReaderMenu.New action")
     fielded = lambda path: source(path).replace("    NoNetwork,\n", "    Waiting { join: &'a Join, tries: u8 },\n    NoNetwork,\n")
     expect_failure("new transfer page", lambda: inventory(interactive(fielded)), "TransferScreen.Waiting")
     expect_failure("removed Settings row", lambda: inventory(interactive(source) - {"SettingsRow.Apps"}),

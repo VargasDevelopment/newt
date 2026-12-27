@@ -39,6 +39,7 @@ Contents
  15. Mozilla Public License 2.0
  16. Rust core, alloc and compiler support (MIT, Apache-2.0 with LLVM
      exception): Rust 1.93.1 (Xteink X3) and esp-rs Rust 1.93.0.0 (EEGO A4)
+ 17. mlkem-native 2.1.0 (Apache-2.0 OR ISC OR MIT; Hub builds only)
 
 ==============================================================================
 1. FreeInk SDK
@@ -3853,3 +3854,41 @@ Nayuki QR Code generator (C, version 1.8.0, MIT)
 Copyright (c) Project Nayuki.
 Unmodified source and full MIT notice: rust/salamander/add-books/vendor/qrcodegen/.
 https://github.com/nayuki/QR-Code-generator/tree/720f62bddb7226106071d4728c292cb1df519ceb/c
+
+==============================================================================
+17. mlkem-native
+==============================================================================
+
+mlkem-native (C, version 2.1.0, Apache-2.0 OR ISC OR MIT; compiled into
+feature-gated Hub builds only and not linked into Hub-off newt.bin).
+Selected under the MIT License option (Apache-2.0 text also appears in
+section 13; the full combined upstream license text is preserved verbatim in
+rust/salamander/board/native/pq/mlkem/LICENSE).
+
+Upstream commit: 4d69d6b0358e678e3a694ea1bb8404a41770f68e (tag v2.1.0)
+Tarball SHA-256: ae8d178cc14c15721644898cbe36234a434568306e8d5e3000e36b538f41d598
+LICENSE SHA-256: 1c730e3c2cd4f70e058519ef3e910d8bdd4ed822ae2ce689f3c63d32fc52314b
+Unmodified source and license: rust/salamander/board/native/pq/mlkem/
+https://github.com/pq-code-package/mlkem-native/tree/4d69d6b0358e678e3a694ea1bb8404a41770f68e
+
+MIT License
+
+Copyright (c) The mlkem-native project authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

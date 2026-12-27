@@ -46,6 +46,7 @@ import fnmatch
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -57,6 +58,13 @@ from freeink_sdk_routes import FIRMWARE_BUILD
 from native_output import owned_file, write_text
 from object_relocations import chance_words
 from wifi_lent_heap import firmware_sources, lent_heap
+from rust_open_stack import (
+    validate_hub_add_frames,
+    validate_hub_batch_frames,
+    validate_hub_reader_idle_frames,
+    validate_hub_reader_turn_frames,
+    validate_hub_stats_frames,
+)
 from wifi_link_image import IRAM, STOPPED, Image, indirect_calls, references, relocations
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,7 +139,36 @@ def wifi_input(name: str, section: str) -> bool:
                                   for pattern, sections in WIFI_SECTIONS.items())
 
 
-def rust_entries(reading_only=False, dev_add_books_sta=False):
+# Private Hub images only. The crypto routes share SDK library code with Wi-Fi.
+HUB_LEAVES = ("nhub_open", "nhub_connect", "nhub_write", "nhub_read", "nhub_quiet", "nhub_wait", "nhub_close",
+              "nhub_leaf_dates",
+              "nb_p256_point", "nb_p256_verify", "nb_p256_sign", "nb_p256_public", "nb_wifi_power_save_off",
+              "nb_hub_aes128_block", "nb_hub_aes256_block", "nb_hub_hmac")
+
+HUB_FORBIDDEN_SOFT_CRYPTO = (
+    "aes::soft::",
+    "aes::backends::soft::",
+    "ml_kem::",
+    "module_lattice::",
+    "sha3::",
+    "shake::",
+    "keccak::",
+    "sponge_cursor::",
+)
+HUB_REQUIRED_SDK_CRYPTO = (
+    "nb_hub_aes128_block",
+    "nb_hub_aes256_block",
+    "nb_mlkem768_ek_from_seed",
+    "nb_mlkem768_check_pk",
+    "nb_mlkem768_encaps_from_seed",
+    "nb_mlkem768_decaps_from_seed",
+    "nb_fips202_sha3_256",
+    "nb_fips202_shake256",
+    "nb_pq_zeroize",
+)
+
+
+def rust_entries(reading_only=False, dev_add_books_sta=False, hub=False):
     """Concrete native SDK leaves used only by the separate Rust update boot.
 
     Keep these names explicit: a new caller or SDK route still needs review.
@@ -168,6 +205,13 @@ def rust_entries(reading_only=False, dev_add_books_sta=False):
         add_books += ("newt_add_net_open_sta",)
     for name in add_books:
         entries[name] = {"callers": UPDATE, "range": None, "library": True}
+    if hub:
+        entries.update({name: {"callers": UPDATE, "range": None} for name in HUB_LEAVES})
+        # open registers the verify and name lookup callbacks; connect runs the handshake with them.
+        # The P-256 natives run mbedTLS's ECP in the lent range, inside the pass only.
+        for name in ("nhub_open", "nhub_connect", "nb_p256_point", "nb_p256_verify", "nb_p256_sign", "nb_p256_public",
+                     "nb_hub_aes128_block", "nb_hub_aes256_block", "nb_hub_hmac"):
+            entries[name]["library"] = True
     entries["newt_app_image::wifi_memory::lend"] = {"callers": {selector}, "range": "start"}
     entries["newt_app_image::wifi_memory::run_constructors"] = {"callers": {run}, "range": None}
     if reading_only:
@@ -253,6 +297,10 @@ def analyse(image: Image, chance=frozenset(), entries=ENTRIES, update_only=UPDAT
     for name in list(entries) + list(update_only):
         if name not in names:
             failures.append(f"missing {name}")
+    # A Hub leaf outside a check that reviewed it is an image that should not exist. What else
+    # only a Hub build has, tools/rust_app_link.py keeps out of a Hub-off image.
+    failures += [f"unreviewed Hub symbol: {name}" for name in sorted({*names, *image.symbols})
+                 if (name.startswith("nhub_") or name in HUB_LEAVES) and name not in entries]
     startup = {}
     for index, node in enumerate(nodes):
         if index in wifi:
@@ -349,6 +397,29 @@ def tool(name, *arguments):
                           capture_output=True, text=True).stdout
 
 
+def check_hub_sdk_crypto(nm_text: str) -> dict:
+    """Verify embedded Hub firmware links hardware/mlkem-native SDK crypto and
+    excludes pure-Rust software crypto crates (`aes::soft`, `ml_kem`, `sha3`, `shake`)."""
+    defined = set()
+    forbidden_hits = []
+    for line in nm_text.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3 or parts[1] == "U":
+            continue
+        sym = parts[2]
+        defined.add(sym)
+        for prefix in HUB_FORBIDDEN_SOFT_CRYPTO:
+            if prefix in sym:
+                forbidden_hits.append(sym)
+                break
+    missing = [sym for sym in HUB_REQUIRED_SDK_CRYPTO if sym not in defined]
+    if forbidden_hits:
+        raise RuntimeError(f"Hub firmware linked forbidden software crypto: {sorted(forbidden_hits)[:6]}")
+    if missing:
+        raise RuntimeError(f"Hub firmware missing required SDK crypto symbols: {missing}")
+    return {"software_crypto_absent": True, "sdk_symbols": list(HUB_REQUIRED_SDK_CRYPTO)}
+
+
 def main() -> None:
     global TOOLS
     parser = argparse.ArgumentParser(description=__doc__)
@@ -362,17 +433,22 @@ def main() -> None:
                         help="already installed pinned C3 tools (no acquisition)")
     parser.add_argument("--rust-app", action="store_true", help="bind the separate Rust update boot and native SDK leaves")
     parser.add_argument("--reading-only", action="store_true", help="owner-approved Rust bench without Wi-Fi/OTA; require update entries absent")
+    parser.add_argument("--hub", action="store_true", help="private Hub image; require and review its HTTPS leaves")
     parser.add_argument("--dev-add-books-sta", action="store_true", help="allow dev-only Add books STA entry (never in release builds)")
     args = parser.parse_args()
     if (args.reading_only or args.dev_add_books_sta) and not args.rust_app:
         parser.error("--reading-only and --dev-add-books-sta require --rust-app")
+    if args.hub and (not args.rust_app or args.reading_only):
+        parser.error("--hub requires --rust-app, and no --reading-only")
     TOOLS = args.toolchain_bin
     elf, link_map = ROOT / args.elf, ROOT / args.map
     output = owned_file(ROOT, ROOT / args.output, create_parents=True)
     data = elf.read_bytes()
-    image = Image(data, tool("nm", str(elf)), tool("objdump", "-d", "-C", str(elf)), link_map.read_text(),
+    disassembly = tool("objdump", "-d", "-C", str(elf))
+    nm_text = tool("nm", "-C", str(elf))
+    image = Image(data, nm_text, disassembly, link_map.read_text(),
                   relocation_image(ROOT / args.relocations, data))
-    profile = rust_entries(args.reading_only, args.dev_add_books_sta) if args.rust_app else (ENTRIES, UPDATE_ONLY, RUN)
+    profile = rust_entries(args.reading_only, args.dev_add_books_sta, args.hub) if args.rust_app else (ENTRIES, UPDATE_ONLY, RUN)
     lent = range(image.symbol("_newt_wifi_start"), image.symbol("_newt_wifi_end"))
     chance = chance_words(image, lambda path: tool("readelf", "-rWS", str(ROOT / path)), ROOT, lent=lent)
     result = analyse(image, chance, *profile)
@@ -392,6 +468,20 @@ def main() -> None:
         result["lent_range"]["bytes"], tool("readelf", "--debug-dump=info", "--dwarf-depth=2", str(elf)),
         sources)
     result["failures"] += failures
+    if args.hub:
+        for key, fn in (
+            ("p256_stack", lambda: importlib.import_module("hub-p256-stack").check(disassembly)),
+            ("hub_batch_frames", lambda: validate_hub_batch_frames(disassembly)),
+            ("hub_stats_frames", lambda: validate_hub_stats_frames(disassembly)),
+            ("hub_add_frames", lambda: validate_hub_add_frames(disassembly)),
+            ("hub_reader_idle_frames", lambda: validate_hub_reader_idle_frames(disassembly)),
+            ("hub_reader_turn_frames", lambda: validate_hub_reader_turn_frames(disassembly)),
+            ("hub_sdk_crypto", lambda: check_hub_sdk_crypto(nm_text)),
+        ):
+            try:
+                result[key] = fn()
+            except RuntimeError as error:
+                result["failures"].append(str(error))
     if result["failures"]:
         raise RuntimeError(f"{STOPPED}:\n" + "\n".join(result["failures"]))
     receipt = {"elf_sha256": hashlib.sha256(image.elf).hexdigest(), **result, "result": "PASS",

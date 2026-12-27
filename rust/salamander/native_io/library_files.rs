@@ -56,7 +56,7 @@ impl Files for LibraryFiles<'_> {
     }
     fn close(&mut self, fd: i32) -> bool {
         // SAFETY: caller explicitly closes its native descriptor once.
-        unsafe { newt_io_close(fd) == 0 }
+        crate::closed(unsafe { newt_io_close(fd) }) == 0
     }
     fn make_folder(&mut self, path: &[u8]) -> bool {
         let Ok(path) = CStr::from_bytes_until_nul(path) else { return false; };

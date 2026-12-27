@@ -306,7 +306,11 @@ impl ExternalOwner {
             return self.locate(reader, source, 0, 0, Scan::OpenForward, pages).0;
         }
 
+        #[cfg(feature = "hub-demo")]
+        let exact = newt_core::progress::is_exact_model(model, character);
+        #[cfg(not(feature = "hub-demo"))]
         use newt_core::progress::COUNTING_MODEL;
+        #[cfg(not(feature = "hub-demo"))]
         let exact = model == COUNTING_MODEL || model == 0 && character == 0;
         let mut target = character;
         if !exact {
@@ -479,6 +483,8 @@ impl ExternalOwner {
             if !next || failed.is_some() || self.state.readable_spines() <= old.spine + 1 {
                 return false;
             }
+            #[cfg(feature = "hub-demo")]
+            self.tracker.note_reader_move();
             self.state.navigation_completed(Status::Ok, old.spine + 1);
             self.status(Status::Ok);
             self.tracker.navigate(
@@ -501,6 +507,8 @@ impl ExternalOwner {
         }
         let shown = reader.info();
         if (shown.spine, shown.page) != (old.spine, old.page) {
+            #[cfg(feature = "hub-demo")]
+            self.tracker.note_reader_move();
             self.tracker.bind_navigation();
             self.saved_place_fallback = None;
         }
@@ -577,7 +585,12 @@ impl ExternalOwner {
         }
         self.failure_shown = false;
         self.tracker.pause(now);
-        self.tracker.relocate(self.state.position(reader).shown);
+        let shown = self.state.position(reader).shown;
+        #[cfg(feature = "hub-demo")]
+        if self.tracker.snapshot(now).locator != shown.locator {
+            self.tracker.note_reader_move();
+        }
+        self.tracker.relocate(shown);
         self.tracker.bind_navigation();
         self.saved_place_fallback = None;
         ChapterJumpOutcome::Moved
@@ -794,6 +807,10 @@ impl ExternalOwner {
                 }
                 result.work = ReaderUiWork::Intent(settle_chapter_jump(ui, outcome));
             }
+            #[cfg(feature = "hub-demo")]
+            ReaderUiWork::Go(place) => {
+                result.work = ReaderUiWork::Intent(self.go_ui(reader, source, ui, place, now, pages));
+            }
             ReaderUiWork::Intent(_) => {}
         }
         result
@@ -940,3 +957,7 @@ pub enum VerifiedOpen {
 #[path = "physical_owner.rs"]
 mod physical;
 pub use physical::*;
+
+#[cfg(feature = "hub-demo")]
+#[path = "external_owner_hub.rs"]
+mod hub;

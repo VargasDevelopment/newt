@@ -220,6 +220,20 @@ pub(crate) fn load<const N: usize>(
     }
     result
 }
+pub(crate) fn load_in<const N: usize>(
+    store: &mut dyn StatsBackend,
+    name: &str,
+    magic: u32,
+    valid: impl Fn(&[u8]) -> bool,
+    buffers: &mut [[u8; N]; 2],
+    out: impl FnOnce(&[u8]),
+) -> StatsLoad {
+    let (result, newest) = load_slots(store, name, magic, &valid, Slots::new(buffers));
+    if result == StatsLoad::Loaded {
+        out(&buffers[newest]);
+    }
+    result
+}
 pub(crate) fn stamp(bytes: &mut [u8], generation: u32) {
     let n = bytes.len();
     put32(bytes, 8, generation);
@@ -278,6 +292,17 @@ pub(crate) fn save<const N: usize>(
     let mut buffers = [[0; N]; 2];
     save_slots(store, name, magic, &valid, &mut encoded, Slots::new(&mut buffers))
 }
+pub(crate) fn save_in<const N: usize>(
+    _effects: &StatsEffects,
+    store: &mut dyn StatsBackend,
+    name: &str,
+    magic: u32,
+    valid: impl Fn(&[u8]) -> bool,
+    encoded: &mut [u8; N],
+    buffers: &mut [[u8; N]; 2],
+) -> StatsSave {
+    save_slots(store, name, magic, &valid, encoded, Slots::new(buffers))
+}
 pub fn valid_ledger(bytes: &[u8]) -> bool {
     decode_ledger(bytes, &mut StatsState::default())
 }
@@ -334,6 +359,22 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
             LEDGER_NAMESPACE,
             LEDGER_MAGIC,
             valid_ledger,
+            |b| {
+                let _ = decode_ledger(b, out);
+            },
+        )
+    }
+    pub fn load_ledger_in(
+        &mut self,
+        buffers: &mut [[u8; LEDGER_BYTES]; 2],
+        out: &mut StatsState,
+    ) -> StatsLoad {
+        load_in::<LEDGER_BYTES>(
+            self.store,
+            LEDGER_NAMESPACE,
+            LEDGER_MAGIC,
+            valid_ledger,
+            buffers,
             |b| {
                 let _ = decode_ledger(b, out);
             },

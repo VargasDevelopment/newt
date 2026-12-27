@@ -303,6 +303,16 @@ pub fn draw_system_footer(frame: Option<&mut Frame>, buttons: SystemButtons<'_>,
     draw_footer(frame, buttons, plane, SHELL.rail);
 }
 
+const FOOTER_LABEL_WIDTH: i32 = 94;
+
+fn footer_face(label: &[u8]) -> Face {
+    if label == b"Choose" || (cfg!(feature = "hub") && label == b"Remove") {
+        Face::R24
+    } else {
+        Face::R28
+    }
+}
+
 fn draw_footer(frame: Option<&mut Frame>, buttons: SystemButtons<'_>, plane: HomePlane, rail: Option<Rail>) {
     let (Some(frame), Some(rail)) = (frame, rail) else {
         return;
@@ -317,11 +327,10 @@ fn draw_footer(frame: Option<&mut Frame>, buttons: SystemButtons<'_>, plane: Hom
         };
         let (left, right) = pill.bytes;
         base_rows(&SHELL, frame, plane, top, bottom, left, right);
-        // Keep the setup prompt's full action in the standard button cell.
-        let face = if label == b"Choose" { Face::R24 } else { Face::R28 };
+        let face = footer_face(label);
         // Frost and glyphs share the same cell, including at a safe inset.
         let clip_x = ((left * 8) as i32, (right * 8) as i32);
-        home_text(frame, plane, pill.centre, bottom - 13, Some(label), face, 94, 1, clip_x, Some(&SHELL));
+        home_text(frame, plane, pill.centre, bottom - 13, Some(label), face, FOOTER_LABEL_WIDTH, 1, clip_x, Some(&SHELL));
     }
 }
 pub fn system_footer_shows(frame: Option<&Frame>, slot: usize) -> bool {
@@ -343,6 +352,19 @@ mod tests {
     use super::*;
     use crate::test_device::{A4, A4_CAPS};
     use newt_core::frame::{ButtonSet, FooterPolicy, INPUT_CAPS, InputCaps, Insets, SCREEN, Screen};
+
+    #[test]
+    fn footer_actions_fit_without_ellipsis() {
+        for label in [
+            b"Choose",
+            b"Select",
+            b"Forget",
+            #[cfg(feature = "hub")]
+            b"Remove",
+        ] {
+            assert!(fixed_width(label, footer_face(label)) <= FOOTER_LABEL_WIDTH * 64, "{label:?}");
+        }
+    }
 
     #[test]
     fn footer_only_paints_supported_button_slots() {

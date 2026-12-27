@@ -299,6 +299,6 @@ unsafe extern "C" fn sweep(deadline: *mut c_void) {
     }
 }
 
-#[cfg(all(feature = "rust-app", not(feature = "a4")))]
+#[cfg(all(feature = "rust-app", not(any(feature = "a4", feature = "hub"))))]
 #[path = "tls_frame.rs"]
 pub mod tls_frame;

@@ -319,10 +319,27 @@ fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary, lookup: Lookup) {
         return;
     }
     let mut buf = [0u8; 40];
-    let pitch = if TOUCH { 28 } else { 38 };
+    #[cfg(feature = "hub")]
+    let synced = h.synced;
+    #[cfg(not(feature = "hub"))]
+    let synced = false;
+    let pitch = match (TOUCH, synced) {
+        (true, true) => 24, (true, false) => 28,
+        (false, true) => 34, (false, false) => 38,
+    };
     let mut top = CONTENT_TOP + if TOUCH { 42 } else { 48 };
     Line::new(&mut buf).dur(s.total_seconds, false);
-    metric_row(c, top, b"Time read", &buf);
+    if synced {
+        metric_row(c, top, b"Time across readers", &buf);
+        top += pitch;
+        let mut turns = [0; 16];
+        Line::new(&mut turns).u32(s.pages);
+        metric_row(c, top, b"Forward page turns", &turns);
+        top += pitch;
+        text(c, PAGE_LEFT, top, b"On this reader", 21, true, PAGE_WIDTH);
+    } else {
+        metric_row(c, top, b"Time read", &buf);
+    }
     top += pitch;
     if s.dated {
         if h.today_verified {
@@ -346,7 +363,7 @@ fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary, lookup: Lookup) {
     top += pitch;
     metric_count(c, top, b"Sessions (1 min+)", s.sessions, "session", "sessions");
     top += pitch;
-    metric_count(c, top, b"Page turns", s.pages, "page", "pages");
+    if !synced { metric_count(c, top, b"Page turns", s.pages, "page", "pages"); }
     if lookup == Lookup::Ready {
         let mut l = Line::new(&mut buf);
         l.u32(h.unfinished.into());
@@ -361,10 +378,10 @@ fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary, lookup: Lookup) {
     if let Some(msg) = import_error_msg(h.import_status) {
         note_line(c, &mut top, limit, msg);
     }
-    if h.imports_only && top + 22 <= limit {
+    if !synced && h.imports_only && top + 22 <= limit {
         para(c, PAGE_LEFT, top, b"Your imported totals are here. No dated Newt reading is available.", 17, PAGE_WIDTH, limit);
         top += 44;
-    } else if h.mixed_sources {
+    } else if !synced && h.mixed_sources {
         let mut line = [0u8; 64];
         {
             let mut l = Line::new(&mut line);
@@ -381,7 +398,7 @@ fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary, lookup: Lookup) {
         } else {
             b"Imported sessions and page turns may differ."
         });
-    } else if s.cross_ink {
+    } else if !synced && s.cross_ink {
         note_line(c, &mut top, limit, includes_line(h.import_origin));
     }
     if !s.dated {

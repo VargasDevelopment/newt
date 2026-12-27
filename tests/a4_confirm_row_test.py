@@ -293,8 +293,8 @@ def main():
             print("PASS A4 negative control: pauses-off Edit")
             # Without the shared row, each page's Confirm is out of reach again.
             no_rows = build([], dependencies=[
-                ("system-ui/src/lib.rs", "self.touch_button(rect, label, style, Action::Activate, None);",
-                 "let _ = (rect, label, style);")])
+                ("system-ui/src/lib.rs", "self.action_row(label, Action::Activate, top);",
+                 "let _ = (top, label);")])
             for name, check, expected in CONFIRM_ROWS:
                 try:
                     check(no_rows)

@@ -44,6 +44,8 @@ impl update_mode::Online for Online {
                 report = ui.with_parts(|board, parts| sdk.with_join(|ports| {
                     update_radio::join_wifi_network_with(&network, &mut view.password, ports,
                         &mut |ports, duty| match duty {
+                            #[cfg(feature = "hub")]
+                            JoinDuty::Started => {}
                             JoinDuty::Wait => {
                                 crate::app_power::delay_ms(10);
                                 if http.with_frame(|frame| parts.poll_ready(board, private, frame.as_deref(), events)).is_err() {

@@ -11,8 +11,11 @@ path = "lib.rs"
 
 [features]
 dev-add-books-sta = []
+# Private Hub images only: the boot remembers a card close that failed.
+hub = ["dep:newt-hub-mark", "newt-native-storage/hub"]
 
 [dependencies]
 newt-core = { path = "../../core" }
 newt-native-storage = { path = "../../native-storage" }
 newt-library-current = { path = "../../library-current" }
+newt-hub-mark = { path = "../../hub-mark", optional = true }

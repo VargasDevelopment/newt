@@ -24,6 +24,7 @@ from preview_control_anchor_source import (
 # (which build synthetic controls against temporary scratch directories).
 SKIPPED_TEST_FILES = frozenset({
     'preview_control_anchors.py', 'preview_control_anchor_source.py', 'rust_preview_control_test.py',
+    'code_health_hub_test.py',
 })
 # Explicit (filename, lineno) allowlist for genuinely dynamic non-static
 # control calls. Empty today because every preview test resolves statically.

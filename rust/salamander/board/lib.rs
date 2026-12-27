@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
+#[cfg(feature = "hub")]
+extern crate newt_hub_mark;
 
 use core::{ffi::c_void, marker::PhantomData, ptr::NonNull};
 use newt_input_policy::native::QuiescedInput;
@@ -16,6 +18,11 @@ pub mod wifi_station;
 pub mod update_https;
 #[cfg(feature = "rust-app")]
 pub mod app_frame;
+#[cfg(all(feature = "hub", not(feature = "a4")))]
+#[path = "hub_tls_frame.rs"]
+pub mod tls_frame;
+#[cfg(all(feature = "hub", not(feature = "a4")))]
+mod tls_frame_native;
 pub mod retained;
 pub mod retained_words;
 mod mounted_io;
@@ -39,6 +46,14 @@ pub use startup::{PendingInput, allow_reading_crash_output, withhold_console};
 mod selection_init;
 pub mod reader_memory;
 pub mod wake_trace;
+#[cfg(feature = "hub")]
+pub mod hub_aes;
+#[cfg(feature = "hub")]
+pub mod hub_https;
+#[cfg(feature = "hub")]
+pub mod hub_p256;
+#[cfg(feature = "hub")]
+pub mod hub_pq;
 #[cfg(feature = "embedded-sample")]
 pub mod sample_memory;
 
@@ -533,3 +548,5 @@ impl newt_reader_ui::ReaderPanelLoan for ReaderPanel<'_, '_> {
         newt_reader_ui::ReaderPanelLoan::with_frame(self.board, paint)
     }
 }
+#[cfg(feature = "hub")]
+pub mod hub_radio;

@@ -59,6 +59,8 @@ pub struct DisplayReceipt {
     pub(crate) frontlight: Option<super::frontlight::Drawer>,
     #[cfg(feature = "a4")]
     pub(crate) visible_at_ms: u32,
+    #[cfg(all(feature = "a4", feature = "hub"))]
+    pub(crate) hub_prompt: bool,
     pub touch: newt_input_policy::touch_dispatch::DeviceTouch,
     pub modality: newt_input_policy::touch_dispatch::ModalityTracker,
     orientation: Orientation,
@@ -246,12 +248,23 @@ impl DisplayReceipt {
         control: &UiControl<'_>, kickoff: Kickoff,
     ) {
         debug_assert_eq!(kickoff.orientation, Orientation::Portrait);
+        self.completed_portrait_inner(board, gray, overlay, started);
+        self.publish_touch(control);
+    }
+
+    #[cfg(feature = "hub")]
+    #[inline(always)]
+    pub fn completed_portrait_unpublished(&mut self, board: &mut Board<'_>, gray: bool, overlay: bool, started: u32) {
+        self.completed_portrait_inner(board, gray, overlay, started);
+    }
+
+    #[inline(always)]
+    fn completed_portrait_inner(&mut self, board: &mut Board<'_>, gray: bool, overlay: bool, started: u32) {
         #[cfg(feature = "dev-usb")]
         let refresh_ms = board.millis().wrapping_sub(started);
         #[cfg(not(feature = "dev-usb"))]
         let refresh_ms = { let _ = (board, started); 0 };
         self.finish(Orientation::Portrait, gray, overlay, refresh_ms);
-        self.publish_touch(control);
     }
 
     fn finish(&mut self, orientation: Orientation, gray: bool, overlay: bool, refresh_ms: u32) {

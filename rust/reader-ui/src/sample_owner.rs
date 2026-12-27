@@ -67,6 +67,12 @@ impl SampleOperation<'_, '_, '_> {
                 if changed || !self.owner.opened() { ReaderUiIntent::Repaint }
                 else { ReaderUiIntent::None }
             }
+            // The sample is never synced; reading goes on where it was.
+            #[cfg(feature = "hub-demo")]
+            ReaderUiWork::Go(_) => {
+                self.resume(now);
+                ReaderUiIntent::Repaint
+            }
             ReaderUiWork::Jump(row) => {
                 let outcome = self.jump_to_row(chapters, row, now, frame);
                 let intent = crate::settle_chapter_jump(ui, outcome);

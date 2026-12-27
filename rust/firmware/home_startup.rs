@@ -13,6 +13,8 @@ pub mod boot_resume;
 #[path = "home_startup/state.rs"]
 mod state;
 pub(crate) use state::with_state_parts;
+#[cfg(feature = "hub")]
+pub(crate) use state::with_card_port;
 use crate::board_clock::{BoardBus, PanelBus, read_board_clock, read_panel_clock};
 use crate::nvs::{self, NvsBlobBackend};
 use core::fmt::Write;
@@ -64,6 +66,12 @@ impl<P: CardPort> HomePort<'_, '_, P> {
 impl<P: CardPort> Native for HomePort<'_, '_, P> {
     fn open(&mut self, path: &str, mode: Open) -> Result<i32> {
         self.access(|port| port.open(path, mode))?
+    }
+    /// The Hub journal opens from the update boot's loop stack, which cannot
+    /// spare the copy a `&str` open makes.
+    #[cfg(feature = "hub")]
+    fn open_cstr(&mut self, path: &core::ffi::CStr, mode: Open) -> Result<i32> {
+        self.access(|port| port.open_cstr(path, mode))?
     }
     fn close(&mut self, fd: i32) -> Result<()> {
         self.access(|port| port.close(fd))?
@@ -280,10 +288,10 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
         app: &mut newt_core::app::AppState,
         shown: &mut newt_core::quick_start::State,
         facts: &mut newt_core::quick_start::Facts,
-        reader_reopened: bool,
+        opened_elsewhere: bool,
     ) -> bool {
         use newt_core::quick_start::{self as quick, CardHistory, State};
-        if reader_reopened { return false; }
+        if opened_elsewhere { return false; }
         let resume = self.with_state_store(|_, store| {
             quick::resume(store, |store| {
                 let folder = store.state_folder();

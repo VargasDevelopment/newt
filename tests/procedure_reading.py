@@ -23,18 +23,18 @@ ALLOWED = {
         ['tools/host_common.py'], "a control runs host_common.py's own source with one call moved"),
     ('tools/firmware-build.py', 101, "[str(interpreter), '-I', '-B', str(executable), 'run', '-e', 'newt_x3', '--jobs', '2']"): (
         [], f'build_command: {PIO}'),
-    ('tools/firmware-build.py', 184, "subprocess.run([*command, '-t', 'clean'], cwd=ROOT, env=env, check=True)"): (
+    ('tools/firmware-build.py', 213, "subprocess.run([*command, '-t', 'clean'], cwd=ROOT, env=env, check=True)"): (
         [], f'the clean runs build_command: {PIO}'),
-    ('tools/firmware-build.py', 206, 'subprocess.run(command, cwd=ROOT, env=env, check=True)'): (
+    ('tools/firmware-build.py', 252, 'subprocess.run(command, cwd=ROOT, env=env, check=True)'): (
         [], f'the build runs build_command and --project-conf options: {PIO}'),
     ('tools/rust_app_archive.py', 11, "[sys.executable, '-B', str(root / 'tools/rust-toolchain.py'), '--verify']"): (
         ['tools/rust-toolchain.py'], 'shared bench/daily helper runs only the checkout\'s pinned verifier'),
     ('tools/rust_app_archive.py', 11, "subprocess.run([sys.executable, '-B', str(root / 'tools/rust-toolchain.py'), '--verify'], cwd=root, check=True)"): (
         ['tools/rust-toolchain.py'], 'same exact cross-module verifier call; its root is the caller\'s checkout'),
-    ('tools/rust_app_archive.py', 38, "subprocess.run([str(toolchain / 'cargo'), 'clean', '--offline', '--manifest-path', str(root / 'rust/Cargo.toml'), '--target', TARGET, '--target-dir', str(root / '.build/rust-app/target')], cwd=root, env=environment, check=True)"): (
+    ('tools/rust_app_archive.py', 41, "subprocess.run([str(toolchain / 'cargo'), 'clean', '--offline', '--manifest-path', str(root / 'rust/Cargo.toml'), '--target', TARGET, '--target-dir', str(root / '.build/rust-app/target')], cwd=root, env=environment, check=True)"): (
         [], 'Cargo from the identity-verified local Rust toolchain cleans its fixed project-local target'),
-    ('tools/rust_app_archive.py', 50, "subprocess.run([str(toolchain / 'cargo'), 'build', '--offline', '--locked', '--release', '--manifest-path', str(manifest), '--target', TARGET, '--target-dir', str(target), '-p', package, '--lib', '--jobs', '2', *(['--features', features] if features else [])], cwd=root, env=environment, check=True)"): (
-        [], 'identity-verified local Cargo builds the fixed workspace offline/locked; daily features are fixed'),
+    ('tools/rust_app_archive.py', 54, "subprocess.run([str(toolchain / 'cargo'), 'build', '--offline', '--locked', '--release', '--manifest-path', str(manifest), '--target', TARGET, '--target-dir', str(target), '-p', package, '--lib', '--jobs', '2', *([] if default_features else ['--no-default-features']), *(['--features', features] if features else []), *(arg for value in cargo_config for arg in ('--config', value))], cwd=root, env=environment, check=True)"): (
+        [], 'identity-verified local Cargo builds the fixed workspace offline/locked; the daily and Hub features and the Hub opt-level configs are fixed'),
     ('tools/rust-toolchain.py', 65, "subprocess.run([str(base / 'toolchain/bin/rustc'), '--version', '--verbose'], capture_output=True, text=True, check=True)"): (
         [], 'the verifier probes rustc only after checking every installed byte against the approved lock'),
     ('tools/rust-toolchain.py', 67, "subprocess.run([str(base / 'toolchain/bin/cargo'), '--version'], capture_output=True, text=True, check=True)"): (

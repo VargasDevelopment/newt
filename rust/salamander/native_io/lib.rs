@@ -1,5 +1,7 @@
 // MIT. Unsafe is confined to the synchronous native bridge and nonce exclusion.
 #![no_std]
+#[cfg(feature = "hub")]
+extern crate newt_hub_mark;
 use core::{
     ffi::{c_char, c_void, CStr},
     marker::PhantomData,
@@ -24,6 +26,21 @@ pub mod add_books_network;
 pub use update_files::UpdateFiles;
 pub use update_directory::UpdateDirectory;
 pub mod cover;
+#[cfg(feature = "hub")]
+mod hub_close;
+#[cfg(feature = "hub")]
+pub use hub_close::close_lost;
+/// Every card file close goes through here, and every POSIX folder close.
+/// FatFs folders on purpose do not: the library walk's (library_folders.cpp)
+/// and page_entry_fatfs.h's stack FF_DIR hold no file slot and no written bytes.
+#[inline(always)]
+fn closed(status: i32) -> i32 {
+    #[cfg(feature = "hub")]
+    if status != 0 {
+        hub_close::mark_lost();
+    }
+    status
+}
 #[repr(C)]
 #[derive(Default)]
 struct WireStat {
@@ -166,6 +183,44 @@ fn open_mode(mode: Open) -> u32 {
         Open::CreateTruncateWriteOnly => 6,
     }
 }
+// Hold the source of the terminator through the native call.
+enum TerminatedPath<'a> {
+    Copied(&'a Path),
+    #[cfg(feature = "hub")]
+    Borrowed(&'a CStr),
+}
+
+impl TerminatedPath<'_> {
+    #[inline(always)]
+    fn as_ptr(self) -> *const c_char {
+        match self {
+            Self::Copied(path) => path.as_ptr(),
+            #[cfg(feature = "hub")]
+            Self::Borrowed(path) => path.as_ptr(),
+        }
+    }
+}
+
+#[inline(always)]
+fn stat_path(path: TerminatedPath<'_>, no_follow: bool) -> Result<Stat> {
+    let mut out = WireStat::default();
+    status(unsafe { newt_io_stat(path.as_ptr(), u32::from(no_follow), &mut out) })?;
+    Ok(out.into())
+}
+
+#[inline(always)]
+fn mkdir_path(path: TerminatedPath<'_>) -> Result<()> {
+    status(unsafe { newt_io_mkdir(path.as_ptr()) })
+}
+
+#[cfg(feature = "hub")]
+fn check_path(path: &CStr) -> Result<()> {
+    if path.to_bytes().len() > MAX_PATH_BYTES || path.to_str().is_err() {
+        return Err(Error::Other);
+    }
+    Ok(())
+}
+
 impl Native for OsNative<'_> {
     fn open_cstr(&mut self, path: &CStr, mode: Open) -> Result<i32> {
         OsNative::open_cstr(self, path, mode)
@@ -174,7 +229,7 @@ impl Native for OsNative<'_> {
         Path::with(path, |path| self.open_cstr(path.as_c_str()?, mode))
     }
     fn close(&mut self, fd: i32) -> Result<()> {
-        status(unsafe { newt_io_close(fd) })
+        status(closed(unsafe { newt_io_close(fd) }))
     }
     fn read(&mut self, fd: i32, out: &mut [u8]) -> Result<usize> {
         let mut got = 0;
@@ -203,14 +258,20 @@ impl Native for OsNative<'_> {
         Ok(out.into())
     }
     fn stat(&mut self, path: &str, no_follow: bool) -> Result<Stat> {
-        Path::with(path, |path| {
-            let mut out = WireStat::default();
-            status(unsafe { newt_io_stat(path.as_ptr(), u32::from(no_follow), &mut out) })?;
-            Ok(out.into())
-        })
+        Path::with(path, |path| stat_path(TerminatedPath::Copied(path), no_follow))
     }
     fn mkdir(&mut self, path: &str) -> Result<()> {
-        Path::with(path, |path| status(unsafe { newt_io_mkdir(path.as_ptr()) }))
+        Path::with(path, |path| mkdir_path(TerminatedPath::Copied(path)))
+    }
+    #[cfg(feature = "hub")]
+    fn stat_cstr(&mut self, path: &CStr, no_follow: bool) -> Result<Stat> {
+        check_path(path)?;
+        stat_path(TerminatedPath::Borrowed(path), no_follow)
+    }
+    #[cfg(feature = "hub")]
+    fn mkdir_cstr(&mut self, path: &CStr) -> Result<()> {
+        check_path(path)?;
+        mkdir_path(TerminatedPath::Borrowed(path))
     }
     fn unlink(&mut self, path: &str) -> Result<()> {
         Path::with(path, |path| status(unsafe { newt_io_unlink(path.as_ptr()) }))
@@ -271,7 +332,7 @@ impl<'ui> Directory for OsNative<'ui> {
     }
     fn close_dir(&mut self, listing: OsListing<'ui>) -> Result<()> {
         // SAFETY: consuming the listing makes this the DIR*'s only release.
-        status(unsafe { newt_io_closedir(listing.dir.as_ptr()) })
+        status(closed(unsafe { newt_io_closedir(listing.dir.as_ptr()) }))
     }
 }
 #[cfg(target_has_atomic = "32")]

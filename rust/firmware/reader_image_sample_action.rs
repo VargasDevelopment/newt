@@ -6,6 +6,9 @@ use newt_core::{app::Action, frame::Frame};
 use newt_reader_ui::{ReaderUiIntent, ReaderUiWork};
 
 impl Runtime {
+    // Keep sample-book locals out of decide_reader_action on Hub builds;
+    // tools/rust_open_stack.py caps both frames on X3 Hub images.
+    #[cfg_attr(feature = "hub", inline(never))]
     pub(super) fn sample_action_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, action: Action,
     ) -> (Option<ReaderUiIntent>, u32) {

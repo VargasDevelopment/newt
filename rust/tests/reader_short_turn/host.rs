@@ -103,7 +103,6 @@ fn scenario(bytes: Vec<u8>, finished: bool) {
         let book = u64::from_le_bytes(digest[..8].try_into().unwrap());
         let info = DeviceInfo::default(); let saved = Progress { book, ..Progress::default() };
         let request = BookRequest {
-            filename: "generated.epub",
             digest, identity: book, saved, policy: RestorePolicy::ExactPage,
             opening_presence: None,
             session_checkpoint: false, info: &info, cancel: &Never, input_pending: &|| false, now,

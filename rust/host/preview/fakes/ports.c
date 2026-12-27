@@ -628,13 +628,14 @@ void nb_delay_ms(uint32_t ms) {
         && (long)script_next >= preview_conf_long("script.next-press-after", 0);
     if (paced && (!step_painted || nb_millis() - step_paint_at < (uint32_t)paced_ms
                   || !task_started || task_suspended)) return;
-    uint32_t settle_ms = SETTLE_MS;
+    uint32_t settle_ms = (uint32_t)preview_conf_long(
+        script_next < script_count ? "press.settle_ms" : "idle.settle_ms", SETTLE_MS);
     if (script_next == script_count) {
-        settle_ms = (uint32_t)preview_conf_long("script.final-settle-ms", SETTLE_MS);
+        settle_ms = (uint32_t)preview_conf_long("script.final-settle-ms", (long)settle_ms);
     } else if ((!script_next || script[script_next - 1] != WAIT_MINUTE)
         && (long)script_next >= preview_conf_long("script.next-press-after", 0)
         && (long)script_next != preview_conf_long("script.next-press-default-at", -1)) {
-        settle_ms = (uint32_t)preview_conf_long("script.next-press-ms", SETTLE_MS);
+        settle_ms = (uint32_t)preview_conf_long("script.next-press-ms", (long)settle_ms);
     }
     if (!paced && settled < settle_ms) return;
     if (script_next < script_count) {

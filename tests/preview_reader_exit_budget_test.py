@@ -232,12 +232,12 @@ def stalled_admission(binary, *, cold_binary=None):
 
 SKIP_RETRY_VERIFICATION = (
     'reader_image_action.rs',
-    '                    self.acknowledge_exit_verification_image(home, ui, logical, events);\n'
-    '                    self.finish_verification_image(home, ui, logical, events, false);',
-    '                    if !retry_exit {\n'
-    '                        self.acknowledge_exit_verification_image(home, ui, logical, events);\n'
-    '                        self.finish_verification_image(home, ui, logical, events, false);\n'
-    '                    }',
+    '            self.acknowledge_exit_verification_image(home, ui, logical, events);\n'
+    '            self.finish_verification_image(home, ui, logical, events, false);',
+    '            if !retry_exit {\n'
+    '                self.acknowledge_exit_verification_image(home, ui, logical, events);\n'
+    '                self.finish_verification_image(home, ui, logical, events, false);\n'
+    '            }',
 )
 NO_ADMISSION_CHECK = (
     'reader_book.rs',

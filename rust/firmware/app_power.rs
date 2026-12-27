@@ -85,6 +85,9 @@ fn restart_to_saved_route(home: &mut Home<'_>, retained: &mut SleepRecord) -> ! 
 /// Frozen enterDeepSleep's named, straight-line try/stamp/restart boundary.
 /// Keep it out of line so the image gate can verify every required edge.
 #[inline(never)]
+// SAFETY: only a unique .text.* input section name, which the linker places
+// with all other code, so the Hub's size build keeps this boundary whole.
+#[cfg_attr(feature = "hub", unsafe(link_section = ".text.newt_enter_prepared_sleep"))]
 fn enter_prepared_sleep(home: &mut Home<'_>, input: &QuiescedInput<'_>, retained: &mut SleepRecord) -> ! {
     // SAFETY: task stays suspended; wake is armed, records/IO are closed,
     // the button was released and the SDK panel/rails have powered down.
@@ -98,6 +101,9 @@ fn enter_prepared_sleep(home: &mut Home<'_>, input: &QuiescedInput<'_>, retained
 /// The existing RTC write and diagnostics, after rejection was stamped and
 /// before restart. This holds no I/O/source or additional record owner.
 #[inline(never)]
+// SAFETY: only a unique .text.* input section name, which the linker places
+// with all other code, so the Hub's size build keeps this boundary whole.
+#[cfg_attr(feature = "hub", unsafe(link_section = ".text.newt_store_rejection"))]
 fn store_rejection(home: &mut Home<'_>, retained: &SleepRecord, error: i32) {
     let _ = home.write_retained_sleep(retained);
     let _ = writeln!(home.bus.log, "Newt sleep entry returned: error={}; restarting to saved route", error);

@@ -61,6 +61,7 @@ impl SleepRecord {
             checksum: w[16],
         }
     }
+    #[cfg_attr(feature = "hub", inline(always))]
     pub const fn words(&self) -> [u32; WORDS] {
         [
             self.magic,
@@ -447,6 +448,15 @@ pub struct BootSnapshot {
     pub deep_wake: bool,
     pub software_reset: bool,
     pub gpio_wake: bool,
+    /// Back from the Hub network boot: reopen as a power-on boot would.
+    #[cfg(feature = "hub")]
+    pub hub_return: bool,
+    /// One-shot Sync feedback carried across the return restart.
+    #[cfg(feature = "hub")]
+    pub hub_result: newt_core::update_mode_request::HubSyncResult,
+    /// Done on a Settings Sync screen: start in Settings, not Home.
+    #[cfg(feature = "hub")]
+    pub hub_settings: bool,
 }
 impl BootSnapshot {
     /// Why this boot happened, for Diagnostics: ESP-IDF's esp_reset_reason_t,

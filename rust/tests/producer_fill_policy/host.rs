@@ -598,7 +598,6 @@ where
                 ..Progress::default()
             };
             let request = BookRequest {
-                filename: "synthetic.epub",
                 digest,
                 identity: book,
                 saved,

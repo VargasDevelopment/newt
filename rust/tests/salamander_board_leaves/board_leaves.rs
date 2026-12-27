@@ -198,7 +198,7 @@ pub mod app_image {
         _: Probe,
         _: SerialConsole,
         _: &mut newt_core::frame::Frame,
-        _: BootSnapshot,
+        _: &BootSnapshot,
         _: Sdk552,
         _: WifiLend,
         _: ReadingStorage,
@@ -234,6 +234,7 @@ pub mod update_ui {
         }
         pub fn read_info(&mut self) -> Result<(), ()> { Ok(()) }
         pub fn begin_clock(&mut self) {}
+        pub fn begin_modality(&mut self) {}
     }
 }
 

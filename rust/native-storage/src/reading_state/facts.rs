@@ -8,7 +8,7 @@ use crate::Error;
 pub struct StateFacts {
     pub(super) unavailable: bool,
     // Until an effective modified-handle volume barrier.
-    pub(super) sync_failed: bool,
+    pub(crate) sync_failed: bool,
     pub(super) nonce: u32,
 }
 const _: () = assert!(core::mem::size_of::<StateFacts>() == 8);

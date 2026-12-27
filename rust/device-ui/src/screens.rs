@@ -105,6 +105,8 @@ fn settings(
                 SettingsRow::QuickStart => "Quick start",
                 #[cfg(feature = "a4")]
                 SettingsRow::Frontlight => newt_core::settings_contract::FRONTLIGHT.name,
+                #[cfg(feature = "hub")]
+                SettingsRow::Sync => "Sync",
                 _ => "",
             }.as_bytes(), RowEnd::Opens),
         };
@@ -471,6 +473,71 @@ pub fn render_device_ui_to(
     targets: &mut impl newt_system_ui::HitTargetSink,
 ) {
     match device_page(state) {
+        #[cfg(feature = "hub")]
+        DevicePage::Sync => {
+            use newt_core::app::SyncSetup;
+            let buttons = crate::buttons::sync_buttons(state);
+            let main = matches!(state.sync_setup, SyncSetup::Main | SyncSetup::MainUpgrade);
+            if state.sync_forget {
+                let mut page = SystemPage::primary(frame, bar, buttons, Some(b"Forget Sync"), targets);
+                let warning: &[u8] = if main {
+                    b"This is your main Newt. If you forget Sync, no Newt can add or remove Newts. Your places stay here."
+                } else if state.sync_setup == SyncSetup::On {
+                    b"This Newt stops syncing. Your places stay here. Only your main Newt can add or remove Newts."
+                } else {
+                    // Missing details or unfinished setup can hide the only main Newt.
+                    b"This clears Sync setup here. If this is your main Newt, no Newt will be able to add or remove Newts. Your places stay here."
+                };
+                page.canvas().paragraph(PAGE_LEFT, PAGE_BODY_TOP, Some(warning), 24, PAGE_WIDTH, PAGE_BOTTOM);
+                if state.settings_notice == SettingsNotice::SyncNotStarted {
+                    page.canvas().paragraph(PAGE_LEFT, PAGE_BODY_TOP + 180, Some(b"Save unconfirmed. Forget didn't start."), 22, PAGE_WIDTH, PAGE_BOTTOM);
+                }
+                page.confirm_row(b"Forget", || PAGE_BODY_TOP + 260);
+                return;
+            }
+            let rows = state.sync_setup.rows();
+            let count = rows.len() as u32;
+            let list = PageList::new(PAGE_BODY_TOP, count, Some(u32::from(state.list_focus)));
+            let mut page = SystemPage::primary(frame, bar, buttons, Some(b"Sync"), targets);
+            for (index, &row) in rows.iter().enumerate() {
+                let label: &[u8] = match row {
+                    SyncRow::SetUp => b"Set up",
+                    SyncRow::Add => b"Add another Newt",
+                    SyncRow::Join => b"Add this Newt",
+                    SyncRow::Forget => b"Forget Sync on this Newt",
+                    SyncRow::Remove => b"Remove a Newt",
+                    SyncRow::Upgrade => b"Upgrade Sync security",
+                    SyncRow::Restore => b"Restore Newt details",
+                    SyncRow::On => b"Sync is on",
+                    SyncRow::Off => b"Sync is off",
+                    SyncRow::Unavailable => b"Sync setup is unavailable",
+                };
+                if row.selectable() {
+                    page.list_row(list, index as u32, ListRow { label, end: RowEnd::Opens, target: index as u8, rule: false });
+                } else {
+                    text(page.canvas(), PAGE_LEFT, list.row_top(index as u32) + 14, label, 21, false, PAGE_WIDTH);
+                }
+            }
+            if let Some(tag) = state.sync_tag {
+                let mut label = *b"This Newt: 0000, main Newt";
+                label[11..15].copy_from_slice(&crate::sync_digits(tag));
+                let label = if main { &label[..] } else { &label[..15] };
+                let y = list.note_top(count);
+                page.canvas().paragraph(PAGE_LEFT, y, Some(label), 22, PAGE_WIDTH, PAGE_BOTTOM);
+            }
+            let note: &[u8] = match state.sync_setup {
+                _ if state.settings_notice == SettingsNotice::SyncNotStarted =>
+                    b"Save unconfirmed. Sync setup didn't start.",
+                SyncSetup::Available =>
+                    b"Sync needs Wi-Fi. First Newt? Choose Set up. Already using Newt Hub? Choose Add this Newt. Forget clears unfinished setup.",
+                SyncSetup::Off => b"Sync is disabled. To start over, forget Sync and set up again.",
+                SyncSetup::Unavailable => b"Can't verify Sync details. Check the card and try again.",
+                SyncSetup::Details => b"Newt details are missing. Choose Restore Newt details to check the card.",
+                _ => return,
+            };
+            let y = list.note_top(count) + if state.sync_tag.is_some() { 55 } else { 0 };
+            page.canvas().paragraph(PAGE_LEFT, y, Some(note), 22, PAGE_WIDTH, PAGE_BOTTOM);
+        }
         DevicePage::Settings => {
             if !state.zone_list_open {
                 settings(frame, bar, state, zone, info, targets);

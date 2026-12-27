@@ -155,7 +155,10 @@ fn pair(panel: &mut newt_c3_board::ReaderPanel<'_, '_>, io: &UiIo, bytes: &[u8],
     let newer_durable = Progress { sequence: 3, ..at(start) };
     let stale_record = make_record(&state, Some(&older_rtc), other, true, Recovery::Ordinary, true);
     let snapshot = BootSnapshot { record: stale_record, reset: 8, cause: 7,
-        deep_wake: true, software_reset: false, gpio_wake: true };
+        deep_wake: true, software_reset: false, gpio_wake: true,
+        #[cfg(feature = "hub")] hub_return: false,
+        #[cfg(feature = "hub")] hub_result: newt_core::update_mode_request::HubSyncResult::None,
+        #[cfg(feature = "hub")] hub_settings: false };
     let mut restored_progress = newer_durable;
     let mut consumed = stale_record;
     let mut restored_app = AppState::default();

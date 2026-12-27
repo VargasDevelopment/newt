@@ -15,3 +15,14 @@ pub(crate) fn with_state_parts<'sdk, N: nvs::Native, P: CardPort, R>(
     );
     operation(&mut store)
 }
+
+/// The raw card port for the Hub journal file, in the same descriptor domain
+/// as the state router. A failed mount leaves every file call failing.
+#[cfg(feature = "hub")]
+pub(crate) fn with_card_port<'sdk, P: CardPort, R>(
+    board: &mut Board<'sdk>, card: &mut P,
+    operation: impl FnOnce(&mut HomePort<'_, 'sdk, P>) -> R,
+) -> R {
+    let _ = board.ensure_sd_mounted();
+    operation(&mut HomePort { board, card })
+}

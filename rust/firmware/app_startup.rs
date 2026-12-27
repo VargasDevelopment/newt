@@ -13,14 +13,14 @@ use newt_native_input_owner::InputStart;
 use crate::{sdk::Sdk552, start_failure::{RETAINED, stop}, update_boot};
 
 // Frozen loadedApp.app, homeRefresh, usbBridgeStorage, panelRing, sdSelection.title_, home, resumePicture.
-// Only the one reading-startup boundary below may touch these slots or guard.
-static mut READING_TAKEN: bool = false;
+// Each boot runs either reading or update. The selected path borrows the DEV slots once.
+static mut STARTUP_TAKEN: bool = false;
 static mut READING_DEFINITION: MaybeUninit<newt_tiny_app::Definition> = MaybeUninit::uninit();
 static mut READING_HOME_REFRESH: MaybeUninit<crate::app_runtime::home_refresh::HomeRefresh> = MaybeUninit::uninit();
 #[cfg(feature = "dev-usb")]
-static mut READING_BRIDGE: MaybeUninit<crate::dev_usb::Bridge> = MaybeUninit::uninit();
+static mut STARTUP_BRIDGE: MaybeUninit<crate::dev_usb::Bridge> = MaybeUninit::uninit();
 #[cfg(feature = "dev-usb")]
-static mut READING_PANELS: MaybeUninit<crate::dev_usb::PanelRing> = MaybeUninit::uninit();
+static mut STARTUP_PANELS: MaybeUninit<crate::dev_usb::PanelRing> = MaybeUninit::uninit();
 static mut READING_TITLE: MaybeUninit<[u8; 256]> = MaybeUninit::uninit();
 static mut READING_HOME: MaybeUninit<newt_stage_home::HomeData<'static>> = MaybeUninit::uninit();
 static mut READING_PICTURE: MaybeUninit<newt_core::resume_picture::Mark> = MaybeUninit::uninit();
@@ -61,15 +61,38 @@ pub unsafe fn run(display: *mut c_void, input: *mut c_void) -> ! {
                 stop(&mut log, Some((&mut board, logical)), RETAINED)
             }
         };
+        // The Hub's returns are reading boots: they reach the reader or Settings, not
+        // update mode. A retained sleep record predates the pass, so neither uses it.
+        #[cfg(feature = "hub")]
+        let (_request, boot) = match _request {
+            crate::update_boot::UpdateModeRequest::HubReturn(result) => (crate::update_boot::UpdateModeRequest::None,
+                crate::retained_runtime::record::BootSnapshot { hub_result: result, hub_return: true, record: Default::default(), ..boot }),
+            crate::update_boot::UpdateModeRequest::SettingsAfterHub => (crate::update_boot::UpdateModeRequest::None,
+                crate::retained_runtime::record::BootSnapshot { hub_settings: true, record: Default::default(), ..boot }),
+            request => (request, boot),
+        };
         // SAFETY: panel acquisition above granted the same sole SDK lease;
         // this starts only the deferred owner, not the input queue or task.
         run_acquired_deferred(board, pending, probe, move |mut board, pending, start, probe| {
+            // SAFETY: this is the sole firmware startup thread and the native
+            // owner's FnOnce callback, before queue/task creation. The guard
+            // fails closed before any second reference can be formed. No other
+            // code names these slots; all later access uses the returned loans.
+            if STARTUP_TAKEN { stop(&mut log, Some((&mut board, logical)), reason(&StartFailure::Contract)); }
+            STARTUP_TAKEN = true;
+            #[cfg(feature = "dev-usb")]
+            let bridge = &mut *(&raw mut STARTUP_BRIDGE);
+            #[cfg(feature = "dev-usb")]
+            let panels = &mut *(&raw mut STARTUP_PANELS);
             #[cfg(feature = "wifi-update")]
             if !matches!(_request, UpdateModeRequest::None | UpdateModeRequest::BooksAfterAddBooks) {
                 #[cfg(feature = "a4")]
                 let nvs = finish_panel(&mut board, &mut log, nvs);
                 return run_update(board, pending, start, probe, log, nvs, logical, _request,
-                    &mut crate::update_online_runtime::Online, action);
+                    &mut crate::update_online_runtime::Online, action,
+                    #[cfg(all(feature = "hub", feature = "dev-usb"))] bridge,
+                    #[cfg(all(feature = "hub", feature = "dev-usb"))] panels,
+                );
             }
             // SAFETY: update mode is ruled out above on this sole startup thread.
             newt_c3_board::allow_reading_crash_output();
@@ -83,24 +106,18 @@ pub unsafe fn run(display: *mut c_void, input: *mut c_void) -> ! {
                 Ok(()) | Err(newt_c3_board::Error::Io) => {}
                 Err(_) => stop(&mut log, Some((&mut board, logical)), "storage unavailable"),
             }
-            // SAFETY: this is the sole firmware startup thread and the native
-            // owner's FnOnce callback, before queue/task creation. The guard
-            // fails closed before any second reference can be formed. No other
-            // code names these slots; all later access uses the returned loans.
-            if READING_TAKEN { stop(&mut log, Some((&mut board, logical)), reason(&StartFailure::Contract)); }
-            READING_TAKEN = true;
             let storage = crate::reading_storage::ReadingStorage {
                 definition: &mut *(&raw mut READING_DEFINITION),
                 home_refresh: &mut *(&raw mut READING_HOME_REFRESH),
                 #[cfg(feature = "dev-usb")]
-                bridge: &mut *(&raw mut READING_BRIDGE),
+                bridge,
                 #[cfg(feature = "dev-usb")]
-                panels: &mut *(&raw mut READING_PANELS),
+                panels,
                 title: &mut *(&raw mut READING_TITLE),
                 home: &mut *(&raw mut READING_HOME),
                 picture: &mut *(&raw mut READING_PICTURE),
             };
-            crate::app_image::run(board, pending, start, probe, log, logical, boot, nvs, lend, storage, action,
+            crate::app_image::run(board, pending, start, probe, log, logical, &boot, nvs, lend, storage, action,
                 _request == newt_core::update_mode_request::UpdateModeRequest::BooksAfterAddBooks)
         })
     }) };
@@ -136,17 +153,28 @@ pub(crate) fn reason(failure: &StartFailure) -> &'static str {
 // neither lent Wi-Fi memory nor started input and it never enters reading.
 #[cfg(feature = "wifi-update")]
 #[inline(never)]
+// Keep size-mode outlining from adding a call before console suppression.
+// SAFETY: only a unique .text.* input section name, which the linker places
+// with all other code, so the Hub's size build keeps this boundary whole.
+#[cfg_attr(feature = "hub", unsafe(link_section = ".text.newt_run_update"))]
 unsafe fn run_update<'sdk, O: Online>(board: Board<'sdk>, pending: PendingInput<'sdk>,
     start: InputStart<'_>, probe: Probe, log: crate::serial_console::SerialConsole,
     nvs: Sdk552, logical: &mut Frame, request: UpdateModeRequest, online: &mut O,
     action: crate::reader_action::Owner,
+    #[cfg(all(feature = "hub", feature = "dev-usb"))]
+    bridge: &'static mut MaybeUninit<crate::dev_usb::Bridge>,
+    #[cfg(all(feature = "hub", feature = "dev-usb"))]
+    panels: &'static mut MaybeUninit<crate::dev_usb::PanelRing>,
 ) -> StartFailure {
     // SAFETY: only the selected update boot reaches these SDK operations and
     // the filled view never moves; every success remains in this scope until reset.
     unsafe {
         // SAFETY: first step of the selected update boot on the sole startup thread.
         newt_c3_board::withhold_console();
-        let mut ui = ModeUi::new(board, log, &probe);
+        let mut ui = ModeUi::new(board, log, &probe,
+            #[cfg(all(feature = "hub", feature = "dev-usb"))] bridge,
+            #[cfg(all(feature = "hub", feature = "dev-usb"))] panels,
+        );
         if ui.trace_heap("start").is_err() { crate::stop(); }
         crate::wifi_memory::run_constructors();
         let mut sdk = crate::update_native::Sdk::for_update_boot(&ui.bus.board);
@@ -163,9 +191,53 @@ unsafe fn run_update<'sdk, O: Online>(board: Board<'sdk>, pending: PendingInput<
             }
             let card_ready = state.restore_clock(&mut ui.bus.board, &mut ui.clock);
             ui.begin_clock();
+            ui.begin_modality();
+            // Hub requests leave before run_started. Both paths need the saved light.
+            #[cfg(feature = "a4")]
+            state.restore_light(&mut ui.bus.board, &mut ui.light);
             // Only empty secret fields move into their final pinned slot.
             let mut view = core::pin::pin!(crate::update_runtime::empty_view(newt_c3_board::image::running_image_version()));
             let view = view.as_mut().get_unchecked_mut();
+            // The Hub boot never reaches the update pages or offers. It starts
+            // here, not in run_started, to keep that frame off its stack.
+            #[cfg(feature = "hub")]
+            if request == UpdateModeRequest::HubSync {
+                crate::hub_sync::run(&mut ui, &mut state, view, logical, &mut sdk, &mut events);
+            }
+            #[cfg(feature = "hub")]
+            if matches!(request, UpdateModeRequest::HubSetup | UpdateModeRequest::HubJoin) {
+                #[cfg(feature = "sim-hub-crypto")]
+                {
+                    use core::fmt::Write;
+                    let [failed, missed] = newt_hub_protocol::crypto::vectors::run();
+                    let [p256, control] =
+                        newt_hub_protocol::crypto::vectors::p256::<crate::hub_p256::SdkP256>();
+                    let (failed, missed) = (failed | (p256 << 6), missed | (control << 6));
+                    let _ = writeln!(ui.bus.log, "Newt Hub crypto vectors: failures {failed}, missed controls {missed}");
+                }
+                crate::hub_bootstrap::run(&mut ui, &mut state, view, logical, &mut sdk, &mut events,
+                    request == UpdateModeRequest::HubJoin);
+            }
+            #[cfg(feature = "hub")]
+            if request == UpdateModeRequest::HubForget {
+                crate::hub_bootstrap::forget(&mut ui, &mut state, view, logical, &mut sdk, &mut events);
+            }
+            #[cfg(feature = "hub")]
+            if request == UpdateModeRequest::HubDetails {
+                crate::hub_bootstrap::details(&mut ui, &mut state, view, logical, &mut sdk, &mut events);
+            }
+            #[cfg(feature = "hub")]
+            match request {
+                UpdateModeRequest::HubRemove =>
+                    crate::hub_bootstrap::remove::run(&mut ui, &mut state, view, logical, &mut sdk, &mut events, 0),
+                UpdateModeRequest::HubRemoveRetry(attempt) =>
+                    crate::hub_bootstrap::remove::run(&mut ui, &mut state, view, logical, &mut sdk, &mut events, attempt),
+                UpdateModeRequest::HubUpgrade =>
+                    crate::hub_bootstrap::upgrade::run(&mut ui, &mut state, view, logical, &mut sdk, &mut events, 0),
+                UpdateModeRequest::HubUpgradeRetry(attempt) =>
+                    crate::hub_bootstrap::upgrade::run(&mut ui, &mut state, view, logical, &mut sdk, &mut events, attempt),
+                _ => {}
+            }
             crate::update_mode::run_started(&mut ui, &mut state, view, logical,
                 &mut sdk, &mut events, request, card_ready, online)
         });

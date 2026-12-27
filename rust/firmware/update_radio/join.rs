@@ -55,12 +55,19 @@ pub fn join_wifi_network<P: JoinPorts>(network: &WifiChoice, password: &mut Secr
     ports: &mut P, wait: &mut dyn FnMut(&mut P), mut online: Option<&mut dyn FnMut(&mut P)>,
 ) -> WifiJoinReport {
     join_wifi_network_with(network, password, ports, &mut |ports, duty| match duty {
+        #[cfg(feature = "hub")]
+        JoinDuty::Started => {}
         JoinDuty::Wait => wait(ports),
         JoinDuty::Online => if let Some(online) = online.as_mut() { online(ports); },
     })
 }
 
-pub enum JoinDuty { Wait, Online }
+pub enum JoinDuty {
+    #[cfg(feature = "hub")]
+    Started,
+    Wait,
+    Online,
+}
 
 /// One required sequential callback may borrow the same UI/frame for waiting
 /// and addressed work. The legacy two-callback API above shares this body.
@@ -79,6 +86,8 @@ pub fn join_wifi_network_with<P: JoinPorts>(network: &WifiChoice, password: &mut
     password.clear(&Wipe);
     if heard { report.run.start(ports, Some(&mut |ports: &mut P| ports.set_prepared_config())); }
     ports.wipe_prepared_config();
+    #[cfg(feature = "hub")]
+    if report.run.started { work(ports, JoinDuty::Started); }
     let at = ports.millis();
     if report.run.started && report.run.ok(ports.connect_station()) {
         while !ports.addressed() && ports.disconnect_reason() == 0

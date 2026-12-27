@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: MIT
 //! Short DEV views over the application's completed publication and real queue.
 #![forbid(unsafe_code)]
-use crate::dev_usb::{self, Bridge, ButtonEvent, Channel, Device, Diagnostics, PanelRing, Status};
 use newt_c3_board::image::running_image_version;
+#[cfg(feature = "dev-usb")]
+use crate::dev_usb::{self, Bridge, ButtonEvent, Channel, Device, Diagnostics, PanelRing, Status};
+#[cfg(feature = "dev-usb")]
 use newt_core::dev_put::{self, Busy, Session};
+#[cfg(feature = "dev-usb")]
 use newt_input_policy::native::UiQueue;
 
 /// Whether this view may grant a card-write lease, and the one it granted.
 #[derive(Clone, Copy)]
+#[cfg(feature = "dev-usb")]
 pub enum Put { Unavailable, Admits(dev_put::Facts), Granted(Session) }
 
 /// All facts belong to the caller's current completed publication. The view
 /// ends before dispatch, paint, parser work or a physical-input takeover.
+#[cfg(feature = "dev-usb")]
 pub struct Publication<'a, 'queue> {
     pub status: Status,
     pub frame: Option<&'a [u8; dev_usb::FRAME_BYTES]>,
@@ -21,7 +26,10 @@ pub struct Publication<'a, 'queue> {
     pub panels: &'a PanelRing,
     pub diagnostics: Diagnostics,
     pub put: Put,
+    #[cfg(feature = "hub-adoption-bench")]
+    pub roster: Option<&'a mut dyn FnMut(u32, &mut [u8]) -> bool>,
 }
+#[cfg(feature = "dev-usb")]
 impl Device for Publication<'_, '_> {
     fn status(&mut self) -> Status { self.status }
     fn frame(&mut self) -> Option<&[u8; dev_usb::FRAME_BYTES]> { self.frame }
@@ -36,6 +44,10 @@ impl Device for Publication<'_, '_> {
     }
     fn panel_ring(&mut self) -> Option<&PanelRing> { Some(self.panels) }
     fn diagnostics(&mut self) -> Diagnostics { self.diagnostics }
+    #[cfg(feature = "hub-adoption-bench")]
+    fn roster(&mut self, offset: u32, output: &mut [u8]) -> bool {
+        self.roster.as_mut().is_some_and(|read| read(offset, output))
+    }
     fn put(&mut self, session: Session) -> Result<(), Busy> {
         let Put::Admits(facts) = self.put else { return Err(Busy::NotHome) };
         dev_put::admit(facts)?;
@@ -43,6 +55,7 @@ impl Device for Publication<'_, '_> {
         Ok(())
     }
 }
+#[cfg(feature = "dev-usb")]
 pub fn poll(bridge: &mut Bridge, channel: &mut dyn Channel,
             publication: &mut Publication<'_, '_>, build: &str, answer: bool) {
     #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
@@ -83,7 +96,9 @@ pub fn fingerprint(hardware: &mut newt_c3_board::hardware::HardwareReader<'_>) -
     if !crate::reader_hash::package_hash(&identity, &mut digest) { return 0; }
     digest[..8].iter().fold(0, |value, byte| (value << 8) | u64::from(*byte))
 }
-const BUILD_ID_BYTES: usize = 24;
+
+// Only the bench image appends "-adoption-cut" to a possibly dirty ID.
+const BUILD_ID_BYTES: usize = if cfg!(feature = "hub-adoption-bench") { 32 } else { 24 };
 const BUILD_DATE_BYTES: usize = 16;
 
 #[repr(C, align(4))]
@@ -105,6 +120,12 @@ const fn fixed_cstr<const N: usize>(text: &str) -> [u8; N] {
     out
 }
 
+const fn build_text(bytes: &[u8]) -> &str {
+    let text = core::str::from_utf8(bytes);
+    assert!(text.is_ok(), "invalid UTF-8 build metadata");
+    match text { Ok(text) => text, Err(_) => "" }
+}
+
 static BUILD_TEXT: BuildText = BuildText {
     id: fixed_cstr(env!("NEWT_DEV_BUILD_ID")),
     date: fixed_cstr(env!("NEWT_DEV_BUILD_DATE")),
@@ -117,7 +138,7 @@ static BUILD_TEXT: BuildText = BuildText {
 struct BuildMetadata {
     id: &'static str,
     id_cstr: &'static core::ffi::CStr,
-    date: &'static [u8],
+    date: &'static str,
     clock_floor: u32,
 }
 
@@ -127,13 +148,10 @@ static BUILD_METADATA: BuildMetadata = {
     let id_cstr = core::ffi::CStr::from_bytes_with_nul(BUILD_TEXT.id.split_at(id_len + 1).0);
     assert!(id_cstr.is_ok(), "invalid fixed build ID");
     let id_cstr = match id_cstr { Ok(text) => text, Err(_) => c"" };
-    let id = core::str::from_utf8(id_cstr.to_bytes());
-    assert!(id.is_ok(), "invalid UTF-8 build ID");
-    let id = match id { Ok(text) => text, Err(_) => "" };
     BuildMetadata {
-        id,
+        id: build_text(id_cstr.to_bytes()),
         id_cstr,
-        date: BUILD_TEXT.date.split_at(date_len).0,
+        date: build_text(BUILD_TEXT.date.split_at(date_len).0),
         clock_floor: newt_core::network_clock::network_clock_floor_bytes(
             env!("NEWT_DEV_BUILD_DATE").as_bytes(),
         ),
@@ -149,6 +167,11 @@ pub fn build_id() -> &'static str {
     metadata().id
 }
 
+#[cfg(feature = "hub")]
+pub(crate) fn build_date() -> &'static str {
+    metadata().date
+}
+
 pub fn network_clock_floor() -> u32 {
     metadata().clock_floor
 }
@@ -158,7 +181,7 @@ pub(crate) fn build_identity() -> newt_device_ui::BuildIdentity<'static> {
     newt_device_ui::BuildIdentity {
         version: running_image_version().to_bytes(),
         id: Some(meta.id.as_bytes()),
-        date: Some(meta.date),
+        date: Some(meta.date.as_bytes()),
     }
 }
 

@@ -17,9 +17,12 @@ page-turn-trace = []
 # Pinned-translation harnesses compare against oracles that never ran the
 # open-time member check, so they build unchecked members. Never on firmware.
 pinned-harness = []
+# The private Hub network boot; never in shippable images.
+hub = ["dep:newt-hub-mark"]
 
 [dependencies]
 salamander-device = { path = "../salamander/device" }
+newt-hub-mark = { path = "../hub-mark", optional = true }
 
 # Integration tests include pinned-translation harnesses (see pinned-harness).
 [dev-dependencies]
@@ -56,4 +59,10 @@ required-features = ["activity-reporting"]
 [[test]]
 name = "stats_sync"
 path = "../tests/stats_sync/sync.rs"
+test = false
+
+# Run explicitly to cover the shipping save contract and the Hub comparison.
+[[test]]
+name = "record_save"
+path = "tests/record_save.rs"
 test = false

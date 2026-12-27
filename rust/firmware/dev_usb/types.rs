@@ -83,6 +83,8 @@ pub trait Device {
     fn enqueue_touch(&mut self, ticket: u32, gesture: newt_input_policy::touch::Gesture) -> bool;
     fn panel_ring(&mut self) -> Option<&PanelRing>;
     fn diagnostics(&mut self) -> Diagnostics;
+    #[cfg(feature = "hub-adoption-bench")]
+    fn roster(&mut self, offset: u32, output: &mut [u8]) -> bool;
     /// Grants one card-write lease to this PUT, or says why not. The lease
     /// itself runs after the poll, outside every observation.
     fn put(&mut self, session: newt_core::dev_put::Session) -> Result<(), newt_core::dev_put::Busy>;

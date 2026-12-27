@@ -13,13 +13,15 @@ use crate::{
 };
 use newt_c3_board::{Error, wake_role};
 use newt_core::{
-    app::{Action, Screen},
+    app::Screen,
     frame::Frame,
     selection_authority::flag,
     preferences::ViewSettings,
     save_notice::SaveOutcome,
     zip_container::Status,
 };
+#[cfg(feature = "dev-usb")]
+use newt_core::app::Action;
 
 impl Reader for Runtime {
     fn boot(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, boot: &BootSnapshot,
@@ -143,6 +145,8 @@ impl Reader for Runtime {
         out.actual_character = facts.character;
     }
 
+    // The loop's foreground work does not hold the idle reader's workspace.
+    #[cfg_attr(feature = "hub", inline(never))]
     fn idle(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
         events: &mut Events<'_, '_>,
     ) -> (bool, u32) {

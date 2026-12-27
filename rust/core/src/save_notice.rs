@@ -214,6 +214,13 @@ impl ReadingSaveNotice {
     pub fn fold_owed(self) -> bool { self.bits() & FOLD_OWED != 0 }
     pub fn set_fold_owed(&mut self, value: bool) { self.set(FOLD_OWED, value); }
     pub fn exit_saved(self) -> SaveOutcome { if self.bits() & (PAGE | DESTINATION | FOLD_OWED) != 0 { SaveOutcome::Unconfirmed } else { SaveOutcome::Verified } }
+    /// No notice touches the page, its destination or its source. An unnamed
+    /// value counts as a notice. Fold and reader preferences are not a place's.
+    #[cfg(feature = "hub")]
+    pub fn place_clear(self) -> bool {
+        const PLACE: u32 = PAGE | DESTINATION | 3 << 4 | 3 << 9 | 3 << 11 | 15 << 13 | 1 << 17 | 1 << 18;
+        self.bits() & PLACE == 0
+    }
     pub fn message(self) -> Option<&'static CStr> {
         if self.page_unconfirmed() {
             if self.bits() & HOME != 0 { return Some(if self.destination_unconfirmed() { PAGE_HOME_SAVE_UNCONFIRMED } else { PAGE_SAVE_HOME_CONFIRMED }); }

@@ -119,6 +119,9 @@ pub trait Codec<const N: usize> {
     fn known(bytes: &[u8]) -> bool;
     fn decode(bytes: &[u8]) -> Option<Self::Value>;
     fn encode(value: Self::Value, sequence: u32, bytes: &mut [u8; N]) -> bool;
+    fn valid(bytes: &[u8]) -> bool {
+        Self::decode(bytes).is_some()
+    }
 }
 
 /// The save attempt cannot be cancelled once it entered durable work.
@@ -150,10 +153,27 @@ impl<B: Backend> Drop for Transaction<'_, B> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Choice {
+pub enum Choice {
     Empty,
     Slot(usize),
     Ambiguous,
+}
+
+/// Choose between valid records. Compare exact bytes only on a tied sequence.
+pub fn choose_slot(sequence: [Option<u32>; 2], equal: impl FnOnce() -> bool) -> Choice {
+    match sequence {
+        [None, None] => Choice::Empty,
+        [Some(_), None] => Choice::Slot(0),
+        [None, Some(_)] => Choice::Slot(1),
+        [Some(first), Some(second)] => {
+            let delta = first.wrapping_sub(second);
+            if delta == 0x8000_0000 || (delta == 0 && !equal()) {
+                Choice::Ambiguous
+            } else {
+                Choice::Slot(usize::from(delta >= 0x8000_0000))
+            }
+        }
+    }
 }
 
 struct Slots<const N: usize> {
@@ -164,6 +184,14 @@ struct Slots<const N: usize> {
 }
 
 impl<const N: usize> Slots<N> {
+    #[cfg(feature = "hub")]
+    const EMPTY: Self = Self {
+        bytes: [[0; N]; 2],
+        valid: [false; 2],
+        present: false,
+        invalid: false,
+    };
+
     fn read<B: Backend, C: Codec<N>>(store: &mut B) -> Option<Self> {
         let mut slots = Self {
             bytes: [[0; N]; 2],
@@ -191,6 +219,53 @@ impl<const N: usize> Slots<N> {
         Some(slots)
     }
 
+    #[cfg(feature = "hub")]
+    fn read_into<B: Backend, C: Codec<N>>(&mut self, store: &mut B) -> bool {
+        self.read_into_inner::<B, C, false>(store).is_some()
+    }
+
+    #[cfg(feature = "hub")]
+    fn read_into_allowing_unknown<B: Backend, C: Codec<N>>(
+        &mut self,
+        store: &mut B,
+    ) -> Option<[bool; 2]> {
+        self.read_into_inner::<B, C, true>(store)
+    }
+
+    #[cfg(feature = "hub")]
+    fn read_into_inner<B: Backend, C: Codec<N>, const ALLOW_UNKNOWN: bool>(
+        &mut self,
+        store: &mut B,
+    ) -> Option<[bool; 2]> {
+        let mut unknown = [false; 2];
+        for (i, key) in SLOT_KEYS.iter().enumerate() {
+            match store.read_blob(key, &mut self.bytes[i]) {
+                BlobRead::Failed => return None,
+                BlobRead::Missing => {}
+                BlobRead::Present(observed) => {
+                    // A reported extent beyond capacity is unknown, never a
+                    // reason to slice beyond the caller-owned buffer.
+                    if observed > N || !C::known(&self.bytes[i][..observed]) {
+                        if C::IGNORE_UNKNOWN {
+                            continue;
+                        }
+                        if observed > N || !ALLOW_UNKNOWN {
+                            return None;
+                        }
+                        self.present = true;
+                        unknown[i] = true;
+                        self.invalid = true;
+                    } else {
+                        self.present = true;
+                        self.valid[i] = C::valid(&self.bytes[i][..observed]);
+                        self.invalid |= !self.valid[i];
+                    }
+                }
+            }
+        }
+        Some(unknown)
+    }
+
     fn choose(&self) -> Choice {
         match self.valid {
             [false, false] => Choice::Empty,
@@ -206,6 +281,53 @@ impl<const N: usize> Slots<N> {
             }
         }
     }
+
+    #[cfg(feature = "hub")]
+    fn selected<C: Codec<N>>(&self) -> Result<Option<usize>, Commit> {
+        match self.choose() {
+            Choice::Ambiguous => Err(Commit::Unconfirmed),
+            Choice::Empty if self.present && !C::REPLACE_DAMAGED => Err(Commit::Unconfirmed),
+            Choice::Empty => Ok(None),
+            Choice::Slot(i) => Ok(Some(i)),
+        }
+    }
+}
+
+/// Pick the first slot to overwrite when at least one slot holds a newer
+/// version, and stamp past the kept newer slot's sequence at offset 8 (part of
+/// the frozen record envelope) with u32 wraparound.
+#[cfg(feature = "hub")]
+fn unknown_write_plan<const N: usize>(slots: &Slots<N>, unknown: [bool; 2]) -> (usize, u32) {
+    let target = if unknown[0] && unknown[1] {
+        let seq = [Some(get32(&slots.bytes[0], 8)), Some(get32(&slots.bytes[1], 8))];
+        usize::from(!matches!(choose_slot(seq, || true), Choice::Slot(1)))
+    } else {
+        usize::from(unknown[0])
+    };
+    (target, get32(&slots.bytes[1 - target], 8).wrapping_add(1))
+}
+
+#[cfg(feature = "hub")]
+fn target_slot(selected: Option<usize>) -> usize {
+    usize::from(selected == Some(0))
+}
+
+#[cfg(feature = "hub")]
+fn prepare<const N: usize>(
+    encoded: &mut [u8; N],
+    selected: Option<&[u8; N]>,
+    may_keep: bool,
+    durable: impl FnOnce() -> bool,
+) -> bool {
+    let sequence = selected.map_or(1, |bytes| get32(bytes, 8));
+    stamp(encoded, sequence);
+    if selected == Some(encoded) && may_keep && durable() {
+        return false;
+    }
+    if selected.is_some() {
+        stamp(encoded, sequence.wrapping_add(1));
+    }
+    true
 }
 
 fn stamp<const N: usize>(bytes: &mut [u8; N], sequence: u32) {
@@ -362,6 +484,126 @@ impl<'a, B: Backend, C: Codec<N>, const N: usize, const ALLOW_TORN: bool>
             &encoded,
             &mut slots.bytes[target],
         )
+    }
+
+    /// Save a prevalidated value using only the two slot buffers. The encoder
+    /// must fill the whole record as Codec::encode would at sequence zero.
+    #[cfg(feature = "hub")]
+    pub fn save_encoded(&mut self, encode: impl FnOnce(&mut [u8; N])) -> Commit {
+        self.save_encoded_inner(|_, out, _| { encode(out); true }, false, false)
+    }
+
+    /// Confirm the new record in both slots. A cut during the mirror
+    /// preserves the first confirmed copy.
+    #[cfg(feature = "hub")]
+    pub fn save_encoded_mirrored(&mut self, encode: impl FnOnce(&mut [u8; N])) -> Commit {
+        self.save_encoded_inner(|_, out, _| { encode(out); true }, true, false)
+    }
+
+    /// Confirm the new record in both slots, replacing unknown (newer-format) slots too, but none
+    /// over N bytes: that is Unconfirmed, with nothing written. Writes any non-unknown slot first
+    /// so a cut cannot revive an older valid slot before the newer one is replaced.
+    #[cfg(feature = "hub")]
+    pub fn save_encoded_replace_mirrored(&mut self, encode: impl FnOnce(&mut [u8; N])) -> Commit {
+        self.save_encoded_inner(|_, out, _| { encode(out); true }, true, true)
+    }
+
+    /// Save a prevalidated value after inspecting the active slot inside the
+    /// same transaction. Returning `false` refuses with nothing written; setting
+    /// `*mirror = true` promotes the transaction to a mirrored write.
+    #[cfg(feature = "hub")]
+    pub fn save_encoded_checked(
+        &mut self,
+        encode: impl FnOnce(Option<&[u8; N]>, &mut [u8; N], &mut bool) -> bool,
+    ) -> Commit {
+        self.save_encoded_inner(encode, false, false)
+    }
+
+    /// Mirrored variant of `save_encoded_checked`.
+    #[cfg(feature = "hub")]
+    pub fn save_encoded_mirrored_checked(
+        &mut self,
+        encode: impl FnOnce(Option<&[u8; N]>, &mut [u8; N], &mut bool) -> bool,
+    ) -> Commit {
+        self.save_encoded_inner(encode, true, false)
+    }
+
+    /// Mirrored replace-unknown variant of `save_encoded_checked`.
+    #[cfg(feature = "hub")]
+    pub fn save_encoded_replace_mirrored_checked(
+        &mut self,
+        encode: impl FnOnce(Option<&[u8; N]>, &mut [u8; N], &mut bool) -> bool,
+    ) -> Commit {
+        self.save_encoded_inner(encode, true, true)
+    }
+
+    #[cfg(feature = "hub")]
+    fn save_encoded_inner(
+        &mut self,
+        encode: impl FnOnce(Option<&[u8; N]>, &mut [u8; N], &mut bool) -> bool,
+        mirror: bool,
+        replace_unknown: bool,
+    ) -> Commit {
+        if self.backend.begin(C::NAMESPACE, false) != StorageOpen::Opened {
+            return Commit::Unconfirmed;
+        }
+        Self::save_encoded_opened(Transaction(self.backend), encode, mirror, replace_unknown)
+    }
+
+    // A writable open can create and sync the journal. Keep that work above
+    // the frame that holds both slots.
+    #[cfg(feature = "hub")]
+    #[inline(never)]
+    fn save_encoded_opened(
+        transaction: Transaction<'_, B>,
+        encode: impl FnOnce(Option<&[u8; N]>, &mut [u8; N], &mut bool) -> bool,
+        mut mirror: bool,
+        replace_unknown: bool,
+    ) -> Commit {
+        let mut slots = Slots::<N>::EMPTY;
+        let unknown = if replace_unknown {
+            let Some(unknown) = slots.read_into_allowing_unknown::<B, C>(transaction.0) else {
+                return Commit::Unconfirmed;
+            };
+            unknown
+        } else {
+            if !slots.read_into::<B, C>(transaction.0) {
+                return Commit::Unconfirmed;
+            }
+            [false; 2]
+        };
+        let (target, selected, override_seq) = if unknown[0] || unknown[1] {
+            let (target, seq) = unknown_write_plan(&slots, unknown);
+            (target, None, Some(seq))
+        } else {
+            let Ok(selected) = slots.selected::<C>() else {
+                return Commit::Unconfirmed;
+            };
+            (target_slot(selected), selected, None)
+        };
+        let [first, second] = &mut slots.bytes;
+        let (encoded, readback) = if target == 0 { (first, second) } else { (second, first) };
+        if !encode(selected.map(|_| &*readback), encoded, &mut mirror) {
+            return Commit::Unconfirmed;
+        }
+        if let Some(seq) = override_seq {
+            stamp(encoded, seq);
+        } else if !prepare(
+            encoded,
+            selected.map(|_| &*readback),
+            !mirror && (ALLOW_TORN || !slots.invalid),
+            || transaction.0.readback_durable(),
+        ) {
+            return Commit::Saved;
+        }
+        // The selected copy stays on disk while its scratch verifies the write.
+        let saved = commit_bytes(transaction.0, SLOT_KEYS[target], encoded, readback);
+        if !mirror || saved != Commit::Saved {
+            return saved;
+        }
+        let sequence = get32(encoded, 8).wrapping_add(1);
+        stamp(encoded, sequence);
+        commit_bytes(transaction.0, SLOT_KEYS[1 - target], encoded, readback)
     }
 
     pub fn save_protected(&mut self, value: C::Value, protected: C::Value) -> Commit {

@@ -6,15 +6,12 @@ round-trip and damage fence packs and the lineage record; its merge tests
 port the Slot 501 merge model's scenarios over synthetic cards, devices and a
 model Hub. This runs them in a scratch copy of rust/. Each negative control
 then breaks one rule and expects the named test to fail, never to fail to
-compile. The firmware Stats seed and Sync step and the transfer tool are not
-wired yet, so the writeback, drop_lineage and late_seed controls break the
-test's adapter model of them (rust/tests/stats_sync/world.rs); every other
-control breaks newt_core.
+compile. The writeback, drop_lineage and late_seed controls break the
+adapter model (rust/tests/stats_sync/world.rs). Other controls break newt_core.
 """
 import importlib.util
 import json
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import time
@@ -22,6 +19,7 @@ import time
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
+import optional_dependencies
 from gate_tier import negative_controls
 
 BINARY = 'stats_sync'
@@ -63,7 +61,7 @@ CONTROLS = (
      'let queued = previous.pending.iter().flatten();',
      'merge::a_removed_device_publishes_nothing_and_its_reenrolment_publishes_the_card_once'),
     ('a damaged lineage reseeds', LINEAGE,
-     'StatsLoad::Absent => Ok(None),', 'StatsLoad::Absent | StatsLoad::Corrupt => Ok(None),',
+     'StatsLoad::Absent => Ok(()),', 'StatsLoad::Absent | StatsLoad::Corrupt => Ok(()),',
      'codec::a_damaged_lineage_blocks_sync_instead_of_reseeding'),
     ('the reader trusts the stored checksum', FENCE,
      'let checksum = fnv(self.checksum, &trailer[..4]);\n        if self.count',
@@ -85,7 +83,7 @@ CONTROLS = (
      'if value == 0 || key.kind().is_import() {', 'if value == 0 {',
      'codec::a_writer_skips_zero_cells_and_refuses_unordered_ones'),
     ('a lineage saves one slot', LINEAGE,
-     'StatsSave::Saved => save(effects, self.store(), NAMESPACE, MAGIC, valid, lineage.encode()),',
+     'StatsSave::Saved => save_in(effects, self.store(), NAMESPACE, MAGIC, valid, encoded, buffers),',
      'StatsSave::Saved => StatsSave::Saved,',
      'codec::a_lineage_survives_either_slot_damaged'),
     ('legacy re-enters the hand-off chain', LINEAGE,
@@ -160,7 +158,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='run-', dir=scratch) as directory:
         output = Path(directory)
         workspace = output / 'rust'
-        shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+        optional_dependencies.copy_rust(ROOT / 'rust', workspace)
         (output / 'logs').mkdir()
         # Wall-clock safety cap under parallel CI contention; CPU budget stays in gate-cpu-budgets.json.
         run = support.Run(output / 'logs', support.verify_tools(), time.monotonic() + 600)

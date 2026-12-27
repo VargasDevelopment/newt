@@ -43,6 +43,12 @@ mod sample_action;
 mod sample_paint;
 #[path = "reader_image_boot.rs"]
 mod boot;
+#[cfg(feature = "hub")]
+#[path = "reader_image_hub.rs"]
+mod hub;
+#[cfg(feature = "hub")]
+#[path = "reader_image_hub_demo.rs"]
+mod hub_demo;
 #[path = "reader_image_home.rs"]
 mod projection;
 #[path = "reader_image_exit.rs"]
@@ -248,6 +254,8 @@ pub struct Runtime {
     last_progress: core::cell::Cell<u32>,
     metadata_at: u32,
     idle: cover_idle::CoverIdleState,
+    #[cfg(feature = "hub")]
+    hub: hub_demo::Demo,
     #[cfg(feature="dev-usb")]
     cover_observation: cover_producer::observation::Pending,
 }
@@ -289,6 +297,8 @@ impl Runtime {
             exit_metadata_idle_timeouts: 0,
             exit_metadata: None, settings: newt_reader_ui::ViewSettings::default(),
             last_progress: core::cell::Cell::new(0), metadata_at: 0,
+            #[cfg(feature = "hub")]
+            hub: hub_demo::Demo::default(),
             #[cfg(feature="dev-usb")]
             cover_observation: cover_producer::observation::Pending::default(), idle: cover_idle::CoverIdleState::new() }
     }

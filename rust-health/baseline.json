@@ -162,9 +162,11 @@
       "lines": 657
     },
     "rust/firmware/app_power.rs": {
+      "unsafe_attr": 2,
       "unsafe_block": 5
     },
     "rust/firmware/app_startup.rs": {
+      "unsafe_attr": 1,
       "unsafe_block": 7,
       "unsafe_fn": 2
     },

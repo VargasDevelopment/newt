@@ -26,3 +26,4 @@ phantom@FreeBSD.org	upstream author in docs/NOTICES.txt
 softwaresupport@superh.com	upstream author in docs/NOTICES.txt
 stcarrez@nerim.fr	upstream author in docs/NOTICES.txt
 support@ftdichip.com	upstream author in docs/NOTICES.txt
+mjos@iki.fi	upstream author in rust/salamander/board/native/pq/mlkem/LICENSE

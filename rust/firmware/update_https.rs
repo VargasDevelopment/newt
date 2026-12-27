@@ -2,8 +2,13 @@
 //! Frozen HTTPS client and update-mode logical-frame TLS loan, one UI scope.
 use core::{ffi::CStr, marker::PhantomData, ptr::NonNull};
 use newt_c3_board::update_https::{HttpClient, SweepTimer};
-#[cfg(not(feature = "a4"))]
+#[cfg(all(not(feature = "a4"), not(feature = "hub")))]
 use newt_c3_board::update_https::tls_frame;
+#[cfg(all(not(feature = "a4"), feature = "hub"))]
+use newt_c3_board::tls_frame;
+#[cfg(feature = "hub")]
+#[path = "update_https_hub.rs"]
+pub mod hub;
 use newt_core::{frame::Frame, network_clock::NetworkTime, update_online::{Clock, Http, HttpHead, URL_BYTES}};
 
 /// The existing exclusive frame loan plus the sole update-boot `Sdk` lease;
@@ -22,7 +27,22 @@ pub fn with_https<R>(
     result
 }
 
+/// A Hub pass's frame loan. Unlike `with_https`, it takes no `Sdk` witness:
+/// Hub Sync opens it before its own `sdk.with_join`, which `work` then needs,
+/// and the other Hub passes open it inside a join, whose `JoinScope` already
+/// holds that borrow. Only Hub update-boot code calls it.
+#[cfg(feature = "hub")]
+pub fn with_hub_https<R>(logical: &mut Frame, floor: Option<&newt_core::hub_time::Floor>,
+    work: impl FnOnce(&mut Https<'_>) -> R,
+) -> R {
+    let mut http = Https::new(logical);
+    http.hub_floor = floor;
+    work(&mut http)
+}
+
 pub struct Https<'frame> {
+    #[cfg(feature = "hub")]
+    hub_floor: Option<&'frame newt_core::hub_time::Floor>,
     frame: NonNull<Frame>,
     client: Option<HttpClient>,
     timer: Option<SweepTimer>,
@@ -33,14 +53,25 @@ pub struct Https<'frame> {
     lowest: usize,
     time: NetworkTime,
     answered: bool,
+    #[cfg(feature = "hub-trace")]
+    lows: [u32; 5],
+    #[cfg(feature = "hub-demo")]
+    hub_tls_done_ms: Option<u32>,
     _exclusive: PhantomData<&'frame mut Frame>,
     _ui_task: PhantomData<*mut ()>,
 }
 impl<'frame> Https<'frame> {
     fn new(logical: &'frame mut Frame) -> Self {
-        Self { frame: NonNull::from(logical), client: None, timer: None, deadline: 0,
+        Self {
+            #[cfg(feature = "hub")]
+            hub_floor: None,
+            frame: NonNull::from(logical), client: None, timer: None, deadline: 0,
             lent: false, kept: false, sessions: 0, lowest: usize::MAX,
             time: NetworkTime { seconds: 0, at_ms: 0 }, answered: false,
+            #[cfg(feature = "hub-trace")]
+            lows: [0; 5],
+            #[cfg(feature = "hub-demo")]
+            hub_tls_done_ms: None,
             _exclusive: PhantomData, _ui_task: PhantomData }
     }
     pub fn kept(&self) -> bool { self.kept }

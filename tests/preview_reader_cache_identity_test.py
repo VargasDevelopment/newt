@@ -471,8 +471,9 @@ def different_chapter(digest, spine, settings):
 
 PRESENCE_CONTROLS = {
     'mismatched mount': [
-        ('reader_image_open.rs', '(name, home.bus.board.sd_mount_generation())',
-         '(name, home.bus.board.sd_mount_generation().wrapping_sub(2))'),
+        # The Hub-off open; the Hub's own copy follows its cfg.
+        ('reader_image_open.rs', '(name, home.bus.board.sd_mount_generation()))\n        };',
+         '(name, home.bus.board.sd_mount_generation().wrapping_sub(2)))\n        };'),
     ],
     'mismatched digest': [different_chapter('&[0; 32]', 'binding.anchor.spine', 'binding.settings')],
     'mismatched spine': [different_chapter('&binding.book', 'binding.anchor.spine + 1', 'binding.settings')],

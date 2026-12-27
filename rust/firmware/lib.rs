@@ -2,11 +2,19 @@
 //! Rust application image. Native code supplies only SDK and hardware ports.
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
+#![cfg_attr(target_arch = "xtensa", feature(asm_experimental_arch))]
 extern crate alloc;
 extern crate newt_nvs_guard;
 
 #[global_allocator]
 static HEAP: newt_sdk_heap::SdkHeap = newt_sdk_heap::SdkHeap;
+
+// One `N` in every image beside its Hub marks (rust/hub-mark), so
+// the link gates can tell a Hub-off image from a lost section.
+#[cfg(any(target_arch = "riscv32", target_arch = "xtensa"))]
+core::arch::global_asm!(".pushsection .newt.hub,\"\",@progbits\n.ascii \"N\"\n.popsection");
+#[cfg(feature = "hub")]
+extern crate newt_hub_mark;
 
 #[path = "nvs/nvs.rs"]
 pub mod nvs;
@@ -99,13 +107,29 @@ pub mod update_https;
 pub mod update_online_runtime;
 #[cfg(feature = "wifi-update")]
 mod add_books;
+#[cfg(feature = "hub")]
+pub mod hub_entropy;
+#[cfg(feature = "hub")]
+pub mod hub_keys;
+#[cfg(feature = "hub")]
+mod hub_time_store;
+#[cfg(feature = "hub")]
+pub mod hub_p256;
+#[cfg(feature = "hub")]
+pub mod hub_sync;
+#[cfg(feature = "hub")]
+mod hub_bootstrap;
+#[cfg(feature = "hub")]
+mod hub_buttons;
 pub mod app_startup;
 pub mod start_failure;
 pub mod wifi_memory;
 
 /// # Safety
-/// Called once by the fixed X3 SDK entry, before input starts. Both native
-/// objects and all SDK globals remain exclusively lent until reset.
+/// Called once by Arduino's loop task before input starts. Both native
+/// objects and all SDK globals remain exclusively lent until reset. Hub
+/// crypto (including the pinned protocol's AES fault latch) stays on this
+/// one task on both devices. Workers only service input or socket deadlines.
 // SAFETY: the native entry declares this exact ABI and owns both SDK objects.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn newt_rust_app_run(display: *mut core::ffi::c_void, input: *mut core::ffi::c_void) {

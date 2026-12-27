@@ -9,7 +9,8 @@ import x3_slots
 from device_profiles import A4, X3
 from daily_firmware import A4_WIFI_UPDATE, IMAGE
 
-MAC = '02:12:23:34:45:56'
+# Locally administered addresses for two simulated units.
+MAC, OTHER_MAC = (bytes((2, 0, 0, 0, 0, unit)).hex(':') for unit in (1, 2))
 IDENTITY = {'mac': MAC, 'port': '/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_' + MAC.upper() + '-if00'}
 REVISION = 'a1' * 20
 BUILD = REVISION[:12]  # the DEV build ID the image embeds and HELLO reports
@@ -117,6 +118,7 @@ class Fake:
         self.port_open = False
         self.boots = []
         self.confirms = True  # False: the image that boots never confirms (it cannot paint)
+        self.confirm_seconds = 10  # After the reset, for an image without a DEV bridge.
 
     def connect(self):
         self.connects += 1
@@ -154,8 +156,11 @@ class Fake:
     def write_spare(self, boot, offset, payload):
         self.write(None, offset, payload)
 
-    def reset(self):
+    # bench_device's CONFIRM_SECONDS, not imported: reading acceptance fingerprints
+    # this file and every module it imports, and bench_device needs esptool.
+    def reset(self, hold=30):
         self.resets += 1
+        self.hold = hold
         self.boot()
 
     def boot(self):
@@ -192,8 +197,11 @@ class Fake:
         return {'hello': build}
 
     def confirm_window(self):
-        # Virtual time: initArduino confirms without a DEV bridge.
-        self.set_state(self.running, x3_slots.STATE_VALID)
+        # Virtual time: the image confirms itself without a DEV bridge.
+        if not self.port_open:
+            raise AssertionError('The window must hold the port open')
+        if self.confirms and self.confirm_seconds <= self.hold:
+            self.set_state(self.running, x3_slots.STATE_VALID)
 
     def close(self):
         self.port_open = False

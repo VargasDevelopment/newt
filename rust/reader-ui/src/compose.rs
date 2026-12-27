@@ -296,6 +296,8 @@ fn compose_reader_ui_with(
             ready,
             Some(frame),
             menu,
+            #[cfg(feature = "hub-demo")]
+            &page,
             line,
             if ui.panel == ReaderPanel::Statistics && ready {
                 book

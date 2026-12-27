@@ -12,10 +12,10 @@ pub(super) const SEG_SMALL_CAP: u8 = 16;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Segment {
-    // Storage::validate bounds text offsets by u16::MAX.
+    // Storage::validate bounds both text offsets and span indices by u16::MAX.
     start: u16,
     end: u16,
-    pub(super) span: usize,
+    span: u16,
     /// Accumulated advance of pending justified space(s) before this segment
     /// in case-styled paragraphs, priced in each space's own span style.
     pub(super) space_adv: i16,
@@ -30,12 +30,16 @@ pub(super) struct Segment {
     pub(super) flags: u8,
 }
 const _: () = assert!(
-    core::mem::size_of::<Segment>() == if cfg!(target_pointer_width = "64") { 24 } else { 16 }
+    core::mem::size_of::<Segment>() == 14
 );
 
 impl Segment {
     pub(super) fn start(self) -> usize {
         usize::from(self.start)
+    }
+
+    pub(super) fn span(self) -> usize {
+        usize::from(self.span)
     }
 
     pub(super) fn end(self) -> usize {
@@ -88,7 +92,7 @@ impl EngineState<'_> {
         let mut si = self.span_index(line.start);
         let mut segment = Segment {
             start: line.start as u16,
-            span: si,
+            span: si as u16,
             level: self.storage.levels[line.start] & 7,
             extra: self.extra(line.start),
             ..Segment::default()
@@ -114,7 +118,7 @@ impl EngineState<'_> {
                 }
                 segment = Segment {
                     start: offset as u16,
-                    span: next_si,
+                    span: next_si as u16,
                     level: self.storage.levels[next] & 7,
                     extra: self.extra(next),
                     flags: SEG_GAP | SEG_SPACE,
@@ -131,7 +135,7 @@ impl EngineState<'_> {
                 && cjk(codepoint)
                 && (justify_hangul || !(hangul(previous) && hangul(codepoint)));
             let mixed = previous != 0 && crosses(previous, codepoint);
-            if span != segment.span
+            if span != segment.span()
                 || level != segment.level
                 || extra != segment.extra
                 || cjk_gap
@@ -151,7 +155,7 @@ impl EngineState<'_> {
                 }
                 segment = Segment {
                     start: at as u16,
-                    span,
+                    span: span as u16,
                     level,
                     extra,
                     flags,
@@ -191,7 +195,7 @@ impl EngineState<'_> {
         let first_span = self.span_index(line.start);
         let mut segment = Segment {
             start: line.start as u16,
-            span: first_span,
+            span: first_span as u16,
             level: self.storage.levels[line.start] & 7,
             extra: self.extra(line.start),
             ..Segment::default()
@@ -204,7 +208,7 @@ impl EngineState<'_> {
             let level = self.storage.levels[at] & 7;
             let extra = self.extra(at);
             let same_span_sc =
-                has_visible && span == segment.span && segment.flags & SEG_SMALL_CAP != 0;
+                has_visible && span == segment.span() && segment.flags & SEG_SMALL_CAP != 0;
             let (codepoint, small_cap) =
                 self.shaped_case(backend, line.end, &mut offset, span, same_span_sc);
             if justify && codepoint == 32 {
@@ -217,7 +221,7 @@ impl EngineState<'_> {
                     close_segment(segments, &mut used, segment, at);
                     segment = Segment {
                         start: offset as u16,
-                        span,
+                        span: span as u16,
                         level,
                         extra,
                         space_adv: sp_adv,
@@ -230,7 +234,7 @@ impl EngineState<'_> {
                     // any pending shy_margin preceded this space, so it joins the
                     // intervening justified gap rather than shifting the next glyph.
                     segment.start = offset as u16;
-                    segment.span = span;
+                    segment.span = span as u16;
                     segment.level = level;
                     segment.extra = extra;
                     segment.space_adv = segment
@@ -281,7 +285,7 @@ impl EngineState<'_> {
             let mixed = previous != 0 && crosses(previous, codepoint);
             if !has_visible {
                 segment.start = at as u16;
-                segment.span = span;
+                segment.span = span as u16;
                 segment.level = level;
                 segment.extra = extra;
                 let base_sz = self.size(self.storage.spans[span].size);
@@ -309,7 +313,7 @@ impl EngineState<'_> {
                 continue;
             }
             let seg_sc = segment.flags & SEG_SMALL_CAP != 0;
-            if span != segment.span
+            if span != segment.span()
                 || level != segment.level
                 || extra != segment.extra
                 || small_cap != seg_sc
@@ -333,7 +337,7 @@ impl EngineState<'_> {
                 }
                 segment = Segment {
                     start: at as u16,
-                    span,
+                    span: span as u16,
                     level,
                     extra,
                     space_adv: 0,

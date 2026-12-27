@@ -21,6 +21,8 @@ import subprocess
 import tempfile
 import tomllib
 
+import optional_dependencies
+
 ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE = ROOT / 'rust/firmware'
 SALAMANDER = ROOT / 'rust/salamander'
@@ -87,13 +89,20 @@ class Build:
                    NEWT_DEV_BUILD_ID=build_id, NEWT_DEV_BUILD_DATE='host')
         return env
 
-    def dependencies(self, extra_features=(), *, manifest=ROOT / 'rust/Cargo.toml', dev_usb=True):
-        """Build the firmware's dependency crates; records their rlibs."""
-        packages = tomllib.loads((FIRMWARE / 'Cargo.toml').read_text())['dependencies']
+    def dependencies(self, extra_features=(), features=(), *, manifest=ROOT / 'rust/Cargo.toml', dev_usb=True):
+        """Build the firmware's dependency crates; records their rlibs. Of the
+        firmware `features`, one that asks for an optional crate brings that
+        crate and the crate features it names."""
+        declared = tomllib.loads((manifest.parent / 'firmware/Cargo.toml').read_text())
+        asked = [part for feature in features for part in declared['features'].get(feature, ())
+                 if any(part.startswith('dep:') for part in declared['features'][feature])]
+        optional = [part.removeprefix('dep:') for part in asked if part.startswith('dep:')]
+        packages = [*optional_dependencies.required(FIRMWARE / 'Cargo.toml'), *optional]
+        extra_features = (*extra_features, *(part for part in asked if '/' in part))
+        base = BASE_FEATURES if dev_usb else tuple(f for f in BASE_FEATURES if not f.endswith('/dev-usb'))
         target = self.out / 'target'
-        features = BASE_FEATURES if dev_usb else tuple(f for f in BASE_FEATURES if not f.endswith('/dev-usb'))
         result = self.run([self.cargo, 'build', '--lib', *[v for p in packages for v in ('-p', p)],
-             '--features', ','.join((*features, *extra_features)),
+             '--features', ','.join((*base, *extra_features)),
              '--target', HOST, '--manifest-path', manifest,
              '--offline', '--frozen', '--locked', '--jobs', '2', '--target-dir', target,
              '--message-format=json'])
@@ -103,7 +112,8 @@ class Build:
                 for file in item['filenames']:
                     if file.endswith('.rlib'):
                         self.libraries[item['target']['name']] = Path(file)
-        self.deps = target / HOST / 'debug/deps'
+        # Procedural macros are the build host's own.
+        self.deps = [target / HOST / 'debug/deps', target / 'debug/deps']
 
     def book_includes(self):
         sdk = ROOT / 'vendor/freeink-sdk/libs/book/FreeInkBook'
@@ -218,7 +228,7 @@ class Build:
                        '--edition=2024', '--target', HOST, '-Copt-level=1', '-Cpanic=abort',
                        '-Clinker=' + str(self.clang), '-Clink-arg=--no-default-config',
                        '-Clink-arg=-fuse-ld=/usr/bin/x86_64-linux-gnu-ld.bfd',
-                       '-Ldependency=' + str(self.deps)]
+                       *['-Ldependency=' + str(deps) for deps in self.deps]]
             for name, library in self.libraries.items():
                 command += ['--extern', name + '=' + str(library)]
             command += ['-Clink-arg=' + str(obj) for obj in self.objects]
@@ -226,7 +236,7 @@ class Build:
             linked = self.run([*command, self.host, '-o', program], succeeds=False)
             if linked.returncode:
                 missing = sorted(set(re.findall("undefined reference to `([^']+)'", linked.stderr)))
-                assert missing and all(re.fullmatch(r'_?(?:nb|np|nsc|nh|newt)_[A-Za-z0-9_]+', name)
+                assert missing and all(re.fullmatch(r'_?(?:nb|np|nsc|nh|nhub|newt)_[A-Za-z0-9_]+', name)
                                        for name in missing), linked.stderr
                 assert not any(name.startswith('newt_io_') for name in missing), linked.stderr
                 (self.out / 'traps.c').write_text('extern void fixture_unexpected(const char*);\n' + '\n'.join(

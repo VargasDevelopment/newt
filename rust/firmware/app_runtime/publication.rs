@@ -74,12 +74,18 @@ impl Published<'_, '_> {
         let clock = home.bus.board.monotonic_clock();
         let mut channel = home.bus.log.dev_channel(clock, self.link);
         if let Some((rx, ready)) = setup_rx { channel.route_setup(rx, ready); }
+        #[cfg(feature = "hub-adoption-bench")]
+        let mut roster = |offset, bytes: &mut [u8]| read_roster(&mut home.bus.board, offset, bytes);
         let mut publication = crate::app_dev::Publication { status, frame: facts.frame(self.facts.screen, logical), queue: events.queue,
             #[cfg(feature = "touch-ui")]
             touch_generation: if self.writes && self.facts.touch_enabled && !diagnostics.opening && !facts.reopen_owed {
                 self.displayed.touch.interactive_generation()
             } else { None },
-            panels: self.panels, diagnostics, put };
+            panels: self.panels, diagnostics, put,
+            #[cfg(feature = "hub-adoption-bench")]
+            roster: matches!(put, Put::Admits(facts) if newt_core::dev_put::admit(facts).is_ok())
+                .then_some(&mut roster),
+        };
         crate::app_dev::poll(self.bridge, &mut channel, &mut publication, crate::app_dev::build_id(),
             update_confirm::image_confirmed(self.facts.first_screen));
         if let Put::Granted(session) = publication.put {
@@ -87,4 +93,21 @@ impl Published<'_, '_> {
         }
         Ok(())
     }
+}
+
+#[cfg(feature = "hub-adoption-bench")]
+fn read_roster(board: &mut newt_c3_board::Board<'_>, offset: u32, bytes: &mut [u8]) -> bool {
+    use newt_native_storage::{Kind, Native, Open};
+    use newt_core::hub_roster_state::FILE_BYTES;
+
+    if newt_native_io::close_lost() { return false; }
+    board.with_reader_io(|_, io| {
+        let mut native = io.port();
+        let Ok(fd) = native.open_cstr(c"/newt-sd/Newt/State/newt-hub.nhr", Open::ReadNonblock)
+            else { return false; };
+        let read = matches!(native.fstat(fd), Ok(stat) if stat.kind == Kind::Regular && stat.size == FILE_BYTES as i64)
+            && native.seek(fd, offset) == Ok(u64::from(offset))
+            && native.read(fd, bytes) == Ok(bytes.len());
+        native.close(fd).is_ok() && read && !newt_native_io::close_lost()
+    }).unwrap_or(false)
 }

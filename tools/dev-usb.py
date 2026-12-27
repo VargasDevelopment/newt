@@ -315,10 +315,12 @@ class ProtocolClient:
         return body
 
     def request(self, command, capture_deadline=None):
+        roster = (self.expected_build and self.expected_build.endswith('-adoption-cut')
+                  and re.fullmatch(r'ROSTER (0|[1-9][0-9]{0,4})', command))
         kind, _, arguments = command.partition(' ')
         if kind in TOUCH:
             touch_command(kind, arguments, ' ')
-        elif not (command in ('STATUS', 'FRAME', 'DIAG', 'PANEL')
+        elif not (roster or command in ('STATUS', 'FRAME', 'DIAG', 'PANEL')
                   or kind == 'PRESS' and arguments in BUTTONS
                   or re.fullmatch(r'CHUNK [0-9]+ [0-9]+', command)):
             raise ValueError('Unsupported bounded command')

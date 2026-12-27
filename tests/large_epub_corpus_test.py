@@ -20,7 +20,6 @@ import json
 import os
 from pathlib import Path
 import shlex
-import shutil
 import sys
 import tempfile
 import time
@@ -29,6 +28,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import large_epub_corpus as corpus
+import optional_dependencies
 
 ADMISSION = "core/src/admission.rs"
 ZIP_RULES = "core/src/zip_record_rules.rs"
@@ -603,7 +603,7 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(prefix="run-", dir=scratch) as directory:
         output = Path(directory)
         workspace = output / "rust"
-        shutil.copytree(ROOT / "rust", workspace, ignore=shutil.ignore_patterns("target", "__pycache__"))
+        optional_dependencies.copy_rust(ROOT / "rust", workspace)
         (output / "logs").mkdir()
         (output / "objs").mkdir()
         epubs_dir = output / "epubs"

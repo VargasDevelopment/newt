@@ -20,12 +20,13 @@ impl State {
     pub fn new(nvs: Sdk552) -> Self { Self { nvs, card: FirmwareCard, facts: StateFacts::new() } }
 
     #[cfg(feature = "a4")]
-    pub fn restore_light(&mut self, board: &mut Board<'_>) -> newt_core::frontlight::Runtime {
-        let mut light = newt_core::frontlight::Runtime::new();
+    pub fn restore_light(&mut self, board: &mut Board<'_>, light: &mut newt_core::frontlight::Runtime) {
         light.restore(&mut crate::nvs::NvsBlobBackend::new(&mut self.nvs), board);
-        light
     }
 
+    // Hub images: out of line, as the shipping build already compiles it, so
+    // the Hub dispatch beside run_started leaves the caller's frame as it was.
+    #[cfg_attr(feature = "hub", inline(never))]
     pub fn restore_clock<'sdk, C>(&mut self, board: &mut Board<'sdk>, clock: &mut newt_device_ui::home_clock::HomeClockSource<C>) -> bool {
         use newt_core::reading_stats_store::StatsBackend;
         with_state_parts(board, &mut self.nvs, &mut self.card, &mut self.facts,
@@ -83,3 +84,12 @@ fn with_work<R>(operation: impl FnOnce(&mut Work<'_>) -> R) -> R {
         readback: &mut storage.readback, plain: &mut storage.plain,
     })
 }
+
+#[cfg(feature = "hub")]
+#[path = "update_state_hub.rs"]
+mod hub;
+#[cfg(feature = "hub")]
+pub(crate) use hub::PendingAdd;
+
+#[cfg(feature = "hub")]
+pub(crate) use hub::{BootstrapWrite, adopt_enrollment_on_file, local_roster};
