@@ -274,6 +274,11 @@ def recovery_controls(run, command, dense, workspace, out):
          'durable.map(|settings| settings.orientation).or(Some(if self.reader_settings & 1 != 0 '
          '{ Orientation::LandscapeCcw } else { Orientation::Portrait }))',
          ['--restore-policy'], 'wake diagnostics report retained'),
+        # A supply fault must not read as an ordinary boot, nor a deep-sleep wake as a power-on.
+        (record, 'brownout-unnamed', '            9 => "brownout reset",\n', '',
+         ['--restore-policy'], 'boot provenance for reset 9'),
+        (record, 'wake-as-power-on', '_ if self.deep_wake =>', '_ if false && self.deep_wake =>',
+         ['--restore-policy'], 'boot provenance for a Power wake'),
         # #111: an admitted sleep record overwrites newer durable progress without comparing sequence.
         (record, 'stale-rtc-replaces-durable',
          'if expected.durable_present\n'
@@ -311,7 +316,7 @@ def recovery_controls(run, command, dense, workspace, out):
     run([*command, host, '-o', child / 'program'])
     run([child / 'program', '--cache-only-cancel'],
         witness='cancelled live exit must verify and commit unsaved progress')
-    print('PASS compiled restore policy, boot resume, wake orientation, old Pages producer and cancelled-exit controls rejected')
+    print('PASS compiled restore policy, boot resume, wake orientation, boot provenance, old Pages producer and cancelled-exit controls rejected')
 
 
 if __name__ == '__main__':

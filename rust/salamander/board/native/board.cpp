@@ -49,6 +49,9 @@ static_assert(InputManager::BTN_BACK == 0 && InputManager::BTN_CONFIRM == 1 &&
               InputManager::BTN_UP == 4 && InputManager::BTN_DOWN == 5 &&
               InputManager::BTN_POWER == 6);
 #endif
+// BootSnapshot::reason names these resets for Diagnostics.
+static_assert(ESP_RST_PANIC == 4 && ESP_RST_INT_WDT == 5 && ESP_RST_TASK_WDT == 6 && ESP_RST_WDT == 7 &&
+              ESP_RST_BROWNOUT == 9 && ESP_RST_PWR_GLITCH == 14 && ESP_RST_CPU_LOCKUP == 15);
 using Display = freeink::FreeInkDisplay;
 namespace wake_trace = salamander::a4::wake_trace;
 int32_t nb_select_x3(void *display) {

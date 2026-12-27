@@ -206,10 +206,36 @@ fn retained_clockwise() {
         }
     }
 }
+/// Diagnostics names why the boot happened, whatever sleep record RTC still holds.
+fn boot_provenance() {
+    use newt_core::app::{AppState, Screen};
+    use retained_runtime::record::{BootSnapshot, Recovery, SleepRecord, make_record, stamp_rejection};
+    let state = AppState { screen: Screen::EpubReading, ..AppState::default() };
+    let progress = Progress { book: 7, ..Progress::default() };
+    let valid = make_record(&state, Some(&progress), ViewSettings::default(), true, Recovery::Ordinary, true);
+    let mut rejected = valid;
+    stamp_rejection(&mut rejected);
+    let reason = |record, reset, gpio_wake| BootSnapshot {
+        record, reset, cause: 0, deep_wake: reset == 8, software_reset: reset == 3, gpio_wake,
+    }.reason();
+    for record in [SleepRecord::default(), valid] {
+        for (reset, name) in [(1, "power-on"), (3, "restart"), (4, "panic reset"), (5, "watchdog reset"),
+            (6, "watchdog reset"), (7, "watchdog reset"), (9, "brownout reset"), (14, "power-glitch reset"),
+            (15, "panic reset"), (0, "other reset"), (11, "other reset")]
+        {
+            assert_eq!(reason(record, reset, false), name, "boot provenance for reset {reset}");
+        }
+        assert_eq!(reason(record, 8, true), "power-button wake", "boot provenance for a Power wake");
+        assert_eq!(reason(record, 8, false), "deep-sleep wake", "boot provenance for a timer wake");
+    }
+    assert_eq!(reason(rejected, 3, false), "sleep entry rejected", "boot provenance for a refused sleep");
+    assert_eq!(reason(rejected, 9, false), "brownout reset", "boot provenance for a brownout after a refused sleep");
+}
 fn main() {
     let path = std::env::args().nth(1).expect("generated public fixture");
     if path == "--restore-policy" {
         retained_clockwise();
+        boot_provenance();
         boot_policy::check();
         return;
     }

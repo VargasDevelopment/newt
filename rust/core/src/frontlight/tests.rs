@@ -382,3 +382,40 @@ fn first_breath_never_plays_over_a_lit_choice_or_without_a_warm_bank() {
         assert!(light.banks.is_empty(), "{capability:?}");
     }
 }
+
+#[test]
+fn sleep_darkens_any_state_keeps_the_choice_and_relights_when_abandoned() {
+    let dark = Frontlight::new(false, 80, 70);
+    let mut nvs = Nvs { slots: [Some(record(0x0046_5001, 3)), None], ..Nvs::default() };
+    let slots = nvs.slots;
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    let mut runtime = booted(&mut nvs, &mut light);
+    // An unsaved draft, shown or still held back, neither lands nor becomes the choice.
+    runtime.preview(Frontlight::new(true, 10, 70), 0, &mut light);
+    runtime.preview(Frontlight::new(true, 20, 70), 1, &mut light);
+    runtime.darken(&mut light);
+    assert_eq!(light.writes.last(), Some(&dark));
+    assert!(!runtime.pending(), "a held draft would relight the sleeping page");
+    assert_eq!(runtime.saved(), WARM_80);
+    runtime.cancel(&mut light);
+    assert_eq!(light.writes.last(), Some(&WARM_80));
+
+    // The wake boot has only the record.
+    runtime.darken(&mut light);
+    assert_eq!(nvs.slots, slots);
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    booted(&mut nvs, &mut light);
+    assert_eq!(light.writes, [WARM_80]);
+
+    // First Breath ends; an Off choice stays dark when sleep is abandoned.
+    let mut light = Lm3630a::new(Capability::DualBankWarmth);
+    let mut runtime = booted(&mut Nvs::default(), &mut light);
+    runtime.arm_breath();
+    breathe(&mut runtime, &mut light, 0, 500);
+    runtime.darken(&mut light);
+    assert!(!runtime.breathing());
+    assert_eq!(light.writes.last(), Some(&Frontlight::DEFAULT));
+    let writes = light.writes.len();
+    runtime.cancel(&mut light);
+    assert_eq!(light.writes.len(), writes);
+}

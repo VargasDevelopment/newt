@@ -27,6 +27,8 @@ REPLACED = "Newt wake: the card's selection replaced the warm copy"
 # From Home: Books, open its first (or second) book, back to Home, sleep.
 SLEEP_AFTER_FIRST = (CONFIRM, CONFIRM, BACK, POWER)
 SLEEP_AFTER_SECOND = (CONFIRM, DOWN, CONFIRM, BACK, POWER)
+# From Home: Settings, then its fourth row.
+DIAGNOSTICS = (DOWN, DOWN, CONFIRM, DOWN, DOWN, DOWN, CONFIRM)
 SELECTED = 'card/Newt/State/newt-selected.nrs'
 SELECTION_WRITE = 'card-write:/newt-sd/Newt/State/newt-selected'
 # Every stat of a book's file fails: the card gives no answer about it.
@@ -47,6 +49,7 @@ CONTROLS = (
                              'let pending = pending || book_on_card(')], []),
     ('unanswered book at wake', [('reader_image_boot.rs', 'filename) != Some(false);',
                                   'filename) == Some(true);')], []),
+    ('boot reason', [('app_runtime/run_loop.rs', 'boot.reason()', '"restart"')], []),
     ('record discard', [('reader_image_boot.rs', 'boot.record = SleepRecord::default();', '();')], []),
     ('book check at commit', [('reader_image_verification.rs', HELD, 'let held = true;')], []),
     ('confirmed book at commit', [('reader_image_verification.rs', HELD,
@@ -265,6 +268,31 @@ def same_book_renamed(binary, worlds):
     return swap_wins(binary, reading, renamed, 'same book renamed')
 
 
+def rejected_then_swap(binary, worlds):
+    """A sleep the chip rejected restarts onto card B. B's selection wins, and
+    Diagnostics still says why the boot happened, not just that it restarted."""
+    rejected = copy(worlds['a'])
+    preview_driver.write_conf(rejected, {'sleep.power_edge': 'tap'})
+    ended = rust_preview.boot(binary, rejected, (POWER,), 'deep-sleep')
+    assert ended == ('restart', []), 'the Power tap must restart from the sleep tail'
+    preview_driver.write_conf(rejected, {'sleep.power_edge': ''})
+    preview_driver.fresh(rejected)
+    swapped = copy(rejected, worlds['b'])
+    plain = copy(swapped)
+    (plain / 'retained.bin').unlink()
+
+    def shown(world, keys):
+        frames, log = rust_preview.run(binary, copy(world), keys, 'software')
+        return frames[-1], log
+
+    settings, log = shown(swapped, DIAGNOSTICS[:-1])
+    assert REPLACED in log, 'the swap did not take the replacement path'
+    assert settings == shown(plain, DIAGNOSTICS[:-1])[0], 'the two boots differ before Diagnostics opens'
+    if shown(swapped, DIAGNOSTICS)[0] == shown(plain, DIAGNOSTICS)[0]:
+        return 'Diagnostics lost the rejected sleep after a card swap'
+    return None
+
+
 def failed_save_without_card(binary, worlds):
     """After the failed save, one wake without the card and one more sleep:
     the commit is still owed, so the card's older selection does not win."""
@@ -282,6 +310,7 @@ CASES = ((other_book, ('durable fallback',)), (no_book, ('durable fallback',)), 
          (failed_save, ('pending bit',)), (failed_save_then_swap, ('book check at wake',)),
          (failed_save_then_insert, ('book check at commit', 'confirmed book at commit')),
          (failed_save_unanswered, ('unanswered book at wake',)), (same_book_renamed, ('record discard',)),
+         (rejected_then_swap, ('boot reason',)),
          (failed_save_without_card, ('owed carry',)))
 # These continue the failed save's world.
 AFTER_FAILED_SAVE = (failed_save, failed_save_then_swap, failed_save_then_insert, failed_save_unanswered,

@@ -18,6 +18,7 @@ constexpr auto Frontlight = a4_i2c::Peripheral::Frontlight;
 constexpr auto Enable = BoardConfig::EEGO_A4.i2cFrontlight.enable;
 constexpr uint8_t Control = 0x00, WarmBank = 0x03, CoolBank = 0x04;
 constexpr uint8_t WarmEnable = 0x04, CoolEnable = 0x02;
+constexpr uint8_t SleepCommand = 0x80, SleepStatus = 0x40;
 // The SDK's floor: lower nonzero codes leave a bank visibly dark.
 constexpr uint8_t MinimumCode = 4;
 // Control bits 4 and 3 stay clear, so a bank's current is exponential in its
@@ -42,6 +43,22 @@ void power_off() {
 esp_err_t write_register(uint8_t reg, uint8_t value) {
     const uint8_t packet[] = {reg, value};
     return a4_i2c::write(Frontlight, packet, sizeof(packet));
+}
+
+// Stock's order: dark banks, disabled outputs, then software sleep, so the
+// boost is idle before HWEN cuts the chip. Best effort: the bus bounds every
+// failed write, and the pin drops whatever the chip answered.
+void shut_down() {
+    if (!configured) return power_off();
+    const auto dark = uint8_t(control & ~(WarmEnable | CoolEnable));
+    const uint8_t steps[][2] = {
+        {WarmBank, 0}, {CoolBank, 0}, {Control, dark}, {Control, uint8_t(dark | SleepCommand)},
+    };
+    for (const auto& step : steps) write_register(step[0], step[1]);
+    power_off();
+    // Let the shared bus settle before this task uses it again. A touch poll
+    // may still land here: the panel rides out one missed read.
+    delay(1);
 }
 
 esp_err_t write_bank(uint8_t reg, uint8_t value, uint8_t& cached) {
@@ -70,12 +87,15 @@ uint8_t code(unsigned level, unsigned share) {
 }
 
 // Full masks are whole registers. Partial masks preserve the SDK's
-// feedback, reserved and current-register bits. Leaves both banks disabled.
+// feedback, reserved and current-register bits. Leaves both banks disabled
+// and the chip awake: it drops bank writes until SLEEP_STATUS clears.
 esp_err_t configure() {
     struct Setting { uint8_t reg, mask, value; };
     const Setting settings[] = {
         {0x50, 0xff, 3}, {0x01, 0x07, 0}, {0x02, 0xff, 0x38},
-        {0x05, 0x1f, 0x10}, {0x06, 0x1f, 0x10}, {Control, 0x9f, 0},
+        {0x05, 0x1f, 0x10}, {0x06, 0x1f, 0x10},
+        // Stock's 261 ms ramps soften the boost's inrush: on/off, then changes.
+        {0x07, 0xff, 0x09}, {0x08, 0xff, 0x09}, {Control, 0x9f, 0},
     };
     for (const auto& setting : settings) {
         uint8_t value = setting.value;
@@ -87,10 +107,15 @@ esp_err_t configure() {
         }
         const auto result = write_register(setting.reg, value);
         if (result != ESP_OK) return result;
-        if (setting.reg == Control) control = value, control_known = true;
     }
-    delay(2);  // Settle after exiting software sleep.
-    return ESP_OK;
+    for (int tries = 0; tries < 10; ++tries) {
+        const auto result = a4_i2c::read_register(Frontlight, Control, &control, 1);
+        if (result != ESP_OK) return result;
+        control_known = !(control & SleepStatus);
+        if (control_known) return ESP_OK;
+        delay(1);
+    }
+    return ESP_ERR_TIMEOUT;
 }
 
 }  // namespace
@@ -122,7 +147,7 @@ static esp_err_t set_banks(uint8_t warm, uint8_t cool) {
     // The enable pin powers a chip on the shared bus, so wait out any lease.
     a4_i2c::await_lease(Frontlight);
     if (!warm && !cool) {
-        if (available) power_off();
+        if (available) shut_down();
         return ESP_OK;
     }
     if (!available) return ESP_ERR_NOT_FOUND;

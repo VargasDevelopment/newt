@@ -237,6 +237,12 @@ impl Runtime {
         self.write(self.saved, None, light);
     }
 
+    /// Put the light out for sleep. The choice stays published and saved:
+    /// the wake boot restores it, and `cancel` shows it if sleep is abandoned.
+    pub fn darken<L: Light>(&mut self, light: &mut L) {
+        self.write(Frontlight { enabled: false, ..self.saved }, None, light);
+    }
+
     /// Arm First Breath. It plays only over an unlit choice on a light with a
     /// warm bank: a reader's lit choice is never dimmed or recoloured by it.
     pub fn arm_breath(&mut self) {
