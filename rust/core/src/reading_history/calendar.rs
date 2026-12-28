@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    days_in_month, AccountingCheck, ArchiveStatus, BookBlockLoader, BookDayReader, BookQueryStop,
+    days_in_month, AccountingCheck, ArchiveStatus, BookBlockLoader, BookDayReader, BookStop,
     BookStatsSnapshot, CivilDate, CoverageCounts,
     query::{
         detect_ledger_rollback, first_positive_day_in_month, last_positive_day_in_month,
@@ -120,7 +120,7 @@ impl HistoryCalendar {
         snap: &BookStatsSnapshot,
         load: &mut BookBlockLoader<'_>,
         out: &mut Self,
-    ) -> Result<(), BookQueryStop> {
+    ) -> Result<(), BookStop> {
         let days = &snap.days;
         let start = snap.known_start();
         out.scope = CalendarScope::Book { start };

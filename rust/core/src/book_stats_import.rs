@@ -4,17 +4,12 @@
 use crate::book_days::{BOOK_IMPORT_CHECKED, BookDays, BookImported, cross_ink_book_totals};
 use crate::book_days_store::{load_book_days, save_book_days, set_aside_book_days};
 use crate::crossink_stats as ci;
+use crate::reading_history::BookStop;
 use crate::reading_stats::StatsDigest;
 use crate::reading_stats_once::Sha256;
 use crate::reading_stats_service::{StatsResult, committed};
 use crate::reading_stats_store::{StatsBackend, StatsLoad, StatsStore, load, valid_named_source};
 use crate::stats_service_backend::NamespaceBackend;
-
-pub(crate) enum CrossInkLookup {
-    Loaded { imported: BookImported, completed: bool },
-    Unavailable,
-    Cancelled,
-}
 
 /// Both walks skip unusable sources. A missing, corrupt or newer record has
 /// no trusted book binding, and a frozen Unrecoverable copy has no totals.
@@ -56,7 +51,7 @@ pub(crate) fn sum_book_cross_ink<B: NamespaceBackend>(
     digest: &StatsDigest,
     cancelled: &mut dyn FnMut() -> bool,
     sha256: Sha256<'_>,
-) -> CrossInkLookup {
+) -> Result<(BookImported, bool), BookStop> {
     let mut imported = BookImported::default();
     let mut completed = false;
     let mut stopped = false;
@@ -68,11 +63,11 @@ pub(crate) fn sum_book_cross_ink<B: NamespaceBackend>(
         fold_cross_ink_source(store, name, digest, sha256, &mut imported, Some(&mut completed))
     });
     if stopped {
-        CrossInkLookup::Cancelled
+        Err(BookStop::Cancelled)
     } else if !listed {
-        CrossInkLookup::Unavailable
+        Err(BookStop::Unavailable)
     } else {
-        CrossInkLookup::Loaded { imported, completed }
+        Ok((imported, completed))
     }
 }
 

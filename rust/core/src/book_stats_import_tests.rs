@@ -4,7 +4,7 @@ extern crate std;
 use super::*;
 use crate::book_days::{BOOK_DAYS_BYTES, encode_book_days};
 use crate::book_days_store::book_days_namespace;
-use crate::reading_history::{BookStatsLoad, BookStatsSnapshot, load_book_stats_with_cross_ink_into};
+use crate::reading_history::{BookStatsSnapshot, BookStop, load_book_stats_with_cross_ink_into};
 use crate::durable::{Backend, BlobRead, DurableWrite, StorageOpen};
 use crate::reading_stats_store::{cross_ink_source_namespace, stamp};
 use std::collections::BTreeMap;
@@ -137,6 +137,15 @@ fn inject_source(store: &mut Medium, source: &ci::CrossInkSource) -> String {
 fn import(store: &mut Medium, digest: &StatsDigest, wrote: &mut bool) -> StatsResult {
     import_book_cross_ink(store, digest, &mut || false, &source_hash, wrote)
 }
+fn load_present(
+    store: &mut Medium,
+    digest: &StatsDigest,
+    cancelled: &mut dyn FnMut() -> bool,
+    snap: &mut BookStatsSnapshot,
+) -> Result<bool, BookStop> {
+    load_book_stats_with_cross_ink_into(store, digest, |_, _| true, cancelled, &source_hash, snap)
+        .map(|()| !snap.is_empty())
+}
 
 #[test]
 fn frozen_requires_a_valid_supported_marker_and_actual_load() {
@@ -257,8 +266,8 @@ fn failed_or_cancelled_source_walk_never_publishes_partial_totals() {
         store.failed = (!fail_list).then(|| second.clone());
         store.list_fail = fail_list;
         assert_eq!(
-            load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap),
-            BookStatsLoad::Unavailable, "{fault}"
+            load_present(&mut store, &digest, &mut || false, &mut snap),
+            Err(BookStop::Unavailable), "{fault}"
         );
         assert!(!snap.has_cross_ink());
         assert_eq!(import(&mut store, &digest, &mut wrote), StatsResult::Unavailable, "{fault}");
@@ -268,9 +277,8 @@ fn failed_or_cancelled_source_walk_never_publishes_partial_totals() {
     // Two checks before the walk, then cancel on the second source.
     let mut calls = 0;
     assert_eq!(
-        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true,
-            &mut || { calls += 1; calls == 4 }, &source_hash, &mut snap),
-        BookStatsLoad::Cancelled, "walk cancellation"
+        load_present(&mut store, &digest, &mut || { calls += 1; calls == 4 }, &mut snap),
+        Err(BookStop::Cancelled), "walk cancellation"
     );
     assert!(!snap.has_cross_ink());
     assert_eq!((store.puts, store.aside), (0, 0));
@@ -308,23 +316,23 @@ fn readonly_book_stats_cross_ink_folds_unopened_and_completion_only_without_writ
 
     let mut snap = BookStatsSnapshot::default();
     // Without newt_import marker, never scans ci*.
-    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Empty);
+    assert_eq!(load_present(&mut store, &digest, &mut || false, &mut snap), Ok(false));
     assert_eq!((store.listed, store.cancellable_listed, store.puts, store.aside), (0, 0, 0, 0));
 
     // Frozen newt_import marker enables bounded cancellable read-only fold for counters AND completion-only v2 sources.
     store.inject("newt_import", "slot0", &ci::encode_import(&ci::ImportRecord::default()));
-    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Ready);
+    assert_eq!(load_present(&mut store, &digest, &mut || false, &mut snap), Ok(true));
     assert_eq!((store.listed, store.cancellable_listed), (0, 1));
     assert_eq!((snap.total_seconds, snap.total_pages, snap.total_sessions, snap.cross_ink_completed), (1800, 3, 2, false));
     assert!(snap.has_cross_ink());
 
-    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &comp_only, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Ready);
+    assert_eq!(load_present(&mut store, &comp_only, &mut || false, &mut snap), Ok(true));
     assert_eq!((snap.total_seconds, snap.total_pages, snap.total_sessions, snap.cross_ink_completed), (0, 0, 0, true));
     assert!(snap.has_cross_ink());
     assert!(!snap.is_empty());
 
     // Truly unread digest stays Empty.
-    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &[0xEF; 32], |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Empty);
+    assert_eq!(load_present(&mut store, &[0xEF; 32], &mut || false, &mut snap), Ok(false));
     assert_eq!((store.puts, store.aside), (0, 0));
 }
 
@@ -342,24 +350,24 @@ fn readonly_book_stats_cross_ink_respects_newt_finish_checked_cancel_and_marker_
     let facts = BookFacts { flags: CROSS_INK_FINISHED, ..BookFacts::default() };
     store.inject(stats_book_namespace(&digest).as_str(), "slot0", &encode_book_facts(&digest, &facts, 1));
     let mut snap = BookStatsSnapshot::default();
-    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Empty);
+    assert_eq!(load_present(&mut store, &digest, &mut || false, &mut snap), Ok(false));
     assert!(!snap.cross_ink_completed);
 
     // Already BOOK_IMPORT_CHECKED skips marker and ci* listing completely.
     let listed_before = store.cancellable_listed;
     let checked = BookDays { flags: BOOK_IMPORT_CHECKED, ..BookDays::default() };
     store.inject(book_days_namespace(&digest).as_str(), "slot0", &encode_book_days(&digest, &checked, 1));
-    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Empty);
+    assert_eq!(load_present(&mut store, &digest, &mut || false, &mut snap), Ok(false));
     assert_eq!(store.cancellable_listed, listed_before);
 
     // Remove sd* to test cancellation and marker faults.
     store.records.remove(book_days_namespace(&digest).as_str());
-    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || true, &source_hash, &mut snap), BookStatsLoad::Cancelled);
+    assert_eq!(load_present(&mut store, &digest, &mut || true, &mut snap), Err(BookStop::Cancelled));
     assert_ne!(store.current, "newt_import", "cancelled after snapshot must not open newt_import");
     let mut calls = 0;
     assert_eq!(
-        load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || { calls += 1; calls >= 2 }, &source_hash, &mut snap),
-        BookStatsLoad::Cancelled
+        load_present(&mut store, &digest, &mut || { calls += 1; calls >= 2 }, &mut snap),
+        Err(BookStop::Cancelled)
     );
     assert_eq!(store.cancellable_listed, listed_before, "cancelled after marker must not enumerate ci*");
 
@@ -367,16 +375,16 @@ fn readonly_book_stats_cross_ink_respects_newt_finish_checked_cancel_and_marker_
     bad_marker[48] = 1;
     stamp(&mut bad_marker, 0);
     store.inject("newt_import", "slot0", &bad_marker);
-    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Unavailable);
+    assert_eq!(load_present(&mut store, &digest, &mut || false, &mut snap), Err(BookStop::Unavailable));
 
     let mut newer = ci::encode_import(&ci::ImportRecord::default());
     newer[4] = 2;
     stamp(&mut newer, 1);
     store.inject("newt_import", "slot0", &newer);
-    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Newer);
+    assert_eq!(load_present(&mut store, &digest, &mut || false, &mut snap), Err(BookStop::Newer));
 
     store.failed = Some("newt_import".to_string());
-    assert_eq!(load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap), BookStatsLoad::Unavailable);
+    assert_eq!(load_present(&mut store, &digest, &mut || false, &mut snap), Err(BookStop::Unavailable));
     assert_eq!((store.puts, store.aside), (0, 0));
 }
 
@@ -419,8 +427,8 @@ fn unopened_and_imported_books_count_only_usable_frozen_sources() {
 
             let mut snap = BookStatsSnapshot::default();
             assert_eq!(
-                load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap),
-                BookStatsLoad::Empty, "{fault:?}, bound to {:?}", bound[0]
+                load_present(&mut store, &digest, &mut || false, &mut snap),
+                Ok(false), "{fault:?}, bound to {:?}", bound[0]
             );
             assert!(!snap.has_cross_ink());
 
@@ -437,8 +445,8 @@ fn unopened_and_imported_books_count_only_usable_frozen_sources() {
             inject_source(&mut store, &completed_v2_source(b"c_3", other, 999));
             inject_source(&mut store, &completed_v2_source(b"b_2", digest, 0));
             assert_eq!(
-                load_book_stats_with_cross_ink_into(&mut store, &digest, |_, _| true, &mut || false, &source_hash, &mut snap),
-                BookStatsLoad::Ready, "{fault:?}"
+                load_present(&mut store, &digest, &mut || false, &mut snap),
+                Ok(true), "{fault:?}"
             );
             assert_eq!((snap.total_seconds, snap.total_pages, snap.total_sessions), (600, 3, 2));
             assert!(snap.cross_ink_completed);

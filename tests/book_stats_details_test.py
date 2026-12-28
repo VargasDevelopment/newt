@@ -796,18 +796,23 @@ def crossink_negative_controls():
 
 def static_and_negative_controls():
     # Static guard: Book stats never references statistics_books.rs.
-    for path in (ROOT / "rust/firmware/reader_book_details.rs", ROOT / "rust/core/src/reading_history/book.rs"):
+    for path in (
+        ROOT / "rust/firmware/reader_book_details.rs",
+        ROOT / "rust/firmware/reader_book_identity.rs",
+        ROOT / "rust/firmware/reader_book_stats.rs",
+        ROOT / "rust/core/src/reading_history/book.rs",
+    ):
         assert "statistics_books" not in path.read_text(), f"{path} referenced statistics_books"
 
     # Negative control 1: Reading the EPUB on the hinted fast path must be caught by 0-EPUB-read check.
     read_epub_mutation = (
-        "reader_book_details.rs",
+        "reader_book_stats.rs",
         "SourceHintLookup::Matched => {}",
         "SourceHintLookup::Matched => { let mut p = io.port(); if let Ok(fd) = newt_native_storage::Native::open(&mut p, path, newt_native_storage::Open::SourceReadOnly) { let mut b = [0u8; 64]; let _ = newt_native_storage::Native::read(&mut p, fd, &mut b); let _ = newt_native_storage::Native::close(&mut p, fd); } }",
     )
     # Negative control 2: Writing to /Newt/Stats inside book_stats must be caught by State/Stats read-only check.
     write_mutation = (
-        "reader_book_details.rs",
+        "reader_book_stats.rs",
         "let mut digest = [0u8; 32];",
         "{ let mut p = io.port(); if let Ok(fd) = newt_native_storage::Native::open(&mut p, \"/newt-sd/Newt/Stats/leak.tmp\", newt_native_storage::Open::CreateTruncateWriteOnly) { let _ = newt_native_storage::Native::write(&mut p, fd, b\"x\"); let _ = newt_native_storage::Native::close(&mut p, fd); } } let mut digest = [0u8; 32];",
     )
@@ -815,13 +820,13 @@ def static_and_negative_controls():
     details_hint_mutation = (
         "reader_book_details.rs",
         "let removable = path.as_bytes().get(..BOOKS.len()).is_some_and(|p| p.eq_ignore_ascii_case(BOOKS));",
-        "{ struct N; impl Authority for N { fn cancelled(&self) -> bool { false } } let mut d = [0u8; 32]; let _ = lookup_name_digest(io, name, path, &N, &mut d); } let removable = path.as_bytes().get(..BOOKS.len()).is_some_and(|p| p.eq_ignore_ascii_case(BOOKS));",
+        "{ struct N; impl newt_native_storage::Authority for N { fn cancelled(&self) -> bool { false } } let mut d = [0u8; 32]; let _ = super::lookup_name_digest(io, name, path, &N, &mut d); } let removable = path.as_bytes().get(..BOOKS.len()).is_some_and(|p| p.eq_ignore_ascii_case(BOOKS));",
     )
     # Negative control 4: Disabling automatic NoHint/Mismatch SHA-256 fallback must fail the finished-book lookup test.
     no_fallback_mutation = (
-        "reader_book_details.rs",
+        "reader_book_stats.rs",
         "SourceHintLookup::NoHint | SourceHintLookup::Mismatch => {",
-        "SourceHintLookup::NoHint | SourceHintLookup::Mismatch => { stats.status = BookStatsStatus::Empty; return; } #[allow(unreachable_code)] _ if false => {",
+        "SourceHintLookup::NoHint | SourceHintLookup::Mismatch => { stats.state = Ok(()); return; } #[allow(unreachable_code)] _ if false => {",
     )
     for label, mutation, expected in (
         ("fast-path-no-EPUB-read", read_epub_mutation, "read the EPUB"),
