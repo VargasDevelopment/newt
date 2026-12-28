@@ -33,24 +33,27 @@ def build_environment(root: Path, toolchain: Path, metadata: dict[str, str]) -> 
     return environment
 
 
-def clean_archive(root: Path, toolchain: Path, environment: dict[str, str]) -> None:
+def clean_archive(root: Path, toolchain: Path, environment: dict[str, str], *,
+                  target_dir: Path | None = None) -> None:
     # No profile flag: Cargo 1.93.1 with `--release --target` removes only
     # <target-dir>/release, never <target-dir>/<triple>/release (#281). This
     # target dir holds only the archive build, so removing all of it is the
     # true clean that --clean and fresh health reports promise.
+    target = target_dir or root / '.build/rust-app/target'
     subprocess.run([str(toolchain / 'cargo'), 'clean', '--offline',
                     '--manifest-path', str(root / 'rust/Cargo.toml'), '--target', TARGET,
-                    '--target-dir', str(root / '.build/rust-app/target')],
+                    '--target-dir', str(target)],
                    cwd=root, env=environment, check=True)
 
 
 def build_archive(root: Path, toolchain: Path, environment: dict[str, str], *,
                   clean: bool, package: str, features: str, cargo_config: tuple[str, ...] = (),
-                  default_features: bool = True, manifest: Path | None = None) -> None:
-    target = root / '.build/rust-app/target'
+                  default_features: bool = True, manifest: Path | None = None,
+                  target_dir: Path | None = None) -> None:
+    target = target_dir or root / '.build/rust-app/target'
     manifest = manifest or root / 'rust/Cargo.toml'
     if clean:
-        clean_archive(root, toolchain, environment)
+        clean_archive(root, toolchain, environment, target_dir=target)
     subprocess.run([str(toolchain / 'cargo'), 'build', '--offline', '--locked', '--release',
                     '--manifest-path', str(manifest), '--target', TARGET,
                     '--target-dir', str(target), '-p', package, '--lib', '--jobs', '2',

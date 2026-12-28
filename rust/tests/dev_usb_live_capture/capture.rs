@@ -14,7 +14,19 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-#[allow(dead_code, unused_imports)]
+#[cfg(feature = "dev-usb")]
+mod serial_console {
+    pub struct DevChannel<'a>(core::marker::PhantomData<&'a ()>);
+    impl DevChannel<'_> {
+        pub fn connected(&mut self) -> bool { false }
+        pub fn read_byte(&mut self) -> i32 { -1 }
+        pub fn write(&mut self, _bytes: &[u8]) -> usize { 0 }
+        pub fn flush_tx_tail(&mut self) -> bool { true }
+        pub fn now(&mut self) -> u32 { 0 }
+    }
+}
+
+#[allow(dead_code, unused_imports, unexpected_cfgs)]
 #[path = "../../firmware/dev_usb.rs"]
 mod dev_usb;
 
@@ -294,6 +306,8 @@ struct FakeDevice {
     queued: Vec<ButtonEvent>,
     accept_put: bool,
     granted_put: Option<newt_core::dev_put::Session>,
+    #[cfg(feature = "dev-usb-sd-maint")]
+    granted_sd_maint: Option<newt_core::dev_put::Session>,
 }
 
 impl FakeDevice {
@@ -319,6 +333,8 @@ impl FakeDevice {
             queued: Vec::new(),
             accept_put: false,
             granted_put: None,
+            #[cfg(feature = "dev-usb-sd-maint")]
+            granted_sd_maint: None,
         }
     }
 }
@@ -336,6 +352,21 @@ impl Device for FakeDevice {
         } else {
             Err(newt_core::dev_put::Busy::NotHome)
         }
+    }
+    #[cfg(feature = "dev-usb-sd-maint")]
+    fn sd_maint(&mut self, session: newt_core::dev_put::Session) -> Result<(), newt_core::dev_put::Busy> {
+        newt_core::dev_sd_maint::admit(newt_core::dev_sd_maint::AdmitFacts {
+            writes_allowed: self.accept_put,
+            display_ready: self.status.ready,
+            physical_takeover: false,
+            put: newt_core::dev_put::Facts {
+                home: self.status.screen == 0,
+                reader_open: false,
+                opening: false,
+            },
+        })?;
+        self.granted_sd_maint = Some(session);
+        Ok(())
     }
 }
 
@@ -921,10 +952,48 @@ fn x3_neither_advertises_nor_queues_touch() {
     let mut channel = BoardChannel { now_ms: 1_000 };
     let mut device = FakeDevice::new(0, 1);
     let mut ask = |line, id| exchange(&mut bridge, &mut channel, &mut device, line, 42, 1, id, None);
+    #[cfg(feature = "dev-usb-sd-maint")]
+    assert_eq!(ask("N1 HELLO", 0), "HELLO build=8dad3b493384 caps=press,status,frame,diag2,put,sdmaint wake=physical-only");
+    #[cfg(not(feature = "dev-usb-sd-maint"))]
     assert_eq!(ask("N1 HELLO", 0), "HELLO build=8dad3b493384 caps=press,status,frame,diag2,put wake=physical-only");
     assert_eq!(ask("N1 42 1 1 TAP 3 4", 1), "ERROR command");
     assert_eq!(ask("N1 42 1 2 HOLD 3 4", 2), "ERROR command");
     // X3's eight-token limit rejects the ninth token before header decoding.
     assert_eq!(ask("N1 42 1 3 SWIPE 3 4 5 6", 0), "ERROR syntax");
     assert!(device.queued.is_empty() && !bridge.request_pending());
+}
+
+#[test]
+fn sdmaint_dispatches_only_when_feature_enabled() {
+    with_model(|m| *m = HwCdcModel::new(0));
+    let mut bridge = Bridge::new(42);
+    let mut channel = BoardChannel { now_ms: 1_000 };
+    let mut device = FakeDevice::new(0, 1);
+    let hello = exchange(&mut bridge, &mut channel, &mut device, "N1 HELLO", 42, 1, 0, None);
+    #[cfg(not(feature = "dev-usb-sd-maint"))]
+    {
+        assert!(!hello.contains("sdmaint"), "{hello}");
+        assert_eq!(
+            exchange(&mut bridge, &mut channel, &mut device, "N1 42 1 1 SDMAINT", 42, 1, 1, None),
+            "ERROR command",
+        );
+    }
+    #[cfg(feature = "dev-usb-sd-maint")]
+    {
+        assert!(hello.contains(",sdmaint "), "{hello}");
+        // Refused when not admitted on Home.
+        assert_eq!(
+            exchange(&mut bridge, &mut channel, &mut device, "N1 42 1 1 SDMAINT", 42, 1, 1, None),
+            "ERROR busy reason=not-home",
+        );
+        assert!(device.granted_sd_maint.is_none());
+        // Granted once admitted and ready (the lease sends its own banner).
+        device.accept_put = true;
+        with_model(|m| m.host_send_line("N1 42 1 2 SDMAINT"));
+        bridge.poll(&mut channel, &mut device, "8dad3b493384", true);
+        assert_eq!(
+            device.granted_sd_maint,
+            Some(newt_core::dev_put::Session { boot: 42, session: 1, request: 2 }),
+        );
+    }
 }

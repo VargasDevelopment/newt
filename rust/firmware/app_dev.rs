@@ -12,7 +12,13 @@ use newt_input_policy::native::UiQueue;
 /// Whether this view may grant a card-write lease, and the one it granted.
 #[derive(Clone, Copy)]
 #[cfg(feature = "dev-usb")]
-pub enum Put { Unavailable, Admits(dev_put::Facts), Granted(Session) }
+pub enum Put {
+    Unavailable,
+    Admits(dev_put::Facts),
+    Granted(Session),
+    #[cfg(feature = "dev-usb-sd-maint")]
+    GrantedSdMaint(Session),
+}
 
 /// All facts belong to the caller's current completed publication. The view
 /// ends before dispatch, paint, parser work or a physical-input takeover.
@@ -52,6 +58,27 @@ impl Device for Publication<'_, '_> {
         let Put::Admits(facts) = self.put else { return Err(Busy::NotHome) };
         dev_put::admit(facts)?;
         self.put = Put::Granted(session);
+        Ok(())
+    }
+    #[cfg(feature = "dev-usb-sd-maint")]
+    fn sd_maint(&mut self, session: Session) -> Result<(), Busy> {
+        let (writes_allowed, put) = match self.put {
+            Put::Admits(facts) => (true, facts),
+            _ => (false, dev_put::Facts { home: false, reader_open: false, opening: false }),
+        };
+        #[cfg(feature = "touch-ui")]
+        let physical_takeover = self.queue.manual_panel_input()
+            || self.queue.panel_pending()
+            || self.queue.physical_at_head();
+        #[cfg(not(feature = "touch-ui"))]
+        let physical_takeover = false;
+        newt_core::dev_sd_maint::admit(newt_core::dev_sd_maint::AdmitFacts {
+            writes_allowed,
+            display_ready: self.status.ready,
+            physical_takeover,
+            put,
+        })?;
+        self.put = Put::GrantedSdMaint(session);
         Ok(())
     }
 }
@@ -97,8 +124,8 @@ pub fn fingerprint(hardware: &mut newt_c3_board::hardware::HardwareReader<'_>) -
     digest[..8].iter().fold(0, |value, byte| (value << 8) | u64::from(*byte))
 }
 
-// Only the bench image appends "-adoption-cut" to a possibly dirty ID.
-const BUILD_ID_BYTES: usize = if cfg!(feature = "hub-adoption-bench") { 32 } else { 24 };
+// Only bench images append a suffix ("-adoption-cut" / "-sd-maint") to a possibly dirty ID.
+const BUILD_ID_BYTES: usize = if cfg!(any(feature = "hub-adoption-bench", feature = "dev-usb-sd-maint")) { 32 } else { 24 };
 const BUILD_DATE_BYTES: usize = 16;
 
 #[repr(C, align(4))]

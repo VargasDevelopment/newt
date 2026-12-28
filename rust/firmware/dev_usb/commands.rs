@@ -86,6 +86,15 @@ impl Bridge {
             }
             return;
         }
+        #[cfg(feature = "dev-usb-sd-maint")]
+        if count == 5 && tokens[4] == "SDMAINT" {
+            // A granted bench-only maintenance lease sends its own first reply.
+            self.capture = false;
+            if let Err(busy) = device.sd_maint(newt_core::dev_put::Session { boot, session, request: id }) {
+                self.reply(id, busy.reply());
+            }
+            return;
+        }
         let status = device.status();
         #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
         if matches!(tokens[4], "TAP" | "HOLD" | "SWIPE") {
@@ -148,9 +157,13 @@ impl Bridge {
         let mut bytes = [0; 160];
         let mut body = Text::new(&mut bytes);
         let build = build.split('\0').next().unwrap_or("");
-        #[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+        #[cfg(all(feature = "dev-usb", feature = "touch-ui", feature = "dev-usb-sd-maint"))]
+        let _ = write!(body, "HELLO build={build} caps=press,status,frame,diag2,put,touch,sdmaint wake=physical-only");
+        #[cfg(all(feature = "dev-usb", feature = "touch-ui", not(feature = "dev-usb-sd-maint")))]
         let _ = write!(body, "HELLO build={build} caps=press,status,frame,diag2,put,touch wake=physical-only");
-        #[cfg(not(all(feature = "dev-usb", feature = "touch-ui")))]
+        #[cfg(all(not(all(feature = "dev-usb", feature = "touch-ui")), feature = "dev-usb-sd-maint"))]
+        let _ = write!(body, "HELLO build={build} caps=press,status,frame,diag2,put,sdmaint wake=physical-only");
+        #[cfg(all(not(all(feature = "dev-usb", feature = "touch-ui")), not(feature = "dev-usb-sd-maint")))]
         let _ = write!(body, "HELLO build={build} caps=press,status,frame,diag2,put wake=physical-only");
         self.reply(0, body.written());
     }

@@ -30,6 +30,8 @@ ROLLBACK_HOOK = "verifyRollbackLater"
 TIMER_TASK = "xTimerCreateTimerTask"
 # Entry points of Arduino's RGB LED and RMT code, which the X3 build leaves out.
 RGB_PATH = ("rgbLedWrite", "rmtInit")
+# Bench-only USB SD maintenance symbols that must never enter shipping X3 images.
+SD_MAINT_SYMBOLS = re.compile(r"dev_sd_maint|sd_maint|sdmaint", re.IGNORECASE)
 RTC_SECTION_BYTES = {
     ".rtc.text": 20,
     ".rtc.force_fast": 0,
@@ -37,6 +39,14 @@ RTC_SECTION_BYTES = {
     ".rtc.force_slow": 32,
     ".rtc_reserved": 40,
 }
+
+
+def validate_sd_maint_boundary(symbols: str, *, sd_maint: bool = False) -> None:
+    found = [line for line in symbols.splitlines() if SD_MAINT_SYMBOLS.search(line)]
+    if sd_maint and not found:
+        raise RuntimeError("X3 dev-usb-sd-maint ELF has no dev_sd_maint symbols")
+    if found and not sd_maint:
+        raise RuntimeError("Shipping X3 ELF links bench-only dev-usb-sd-maint symbols:\n" + "\n".join(found))
 
 
 def validate_loop_arguments(lines):
@@ -388,17 +398,25 @@ def validate_rust_sleep_boundary(functions, symbols, sections):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--elf", type=Path, default=Path(".pio/regional-dev-usb/build/newt_x3/firmware.elf"))
-    parser.add_argument("--output", type=Path, default=Path("artifacts/regional-dev-usb-nvs-guard-link-verification.json"))
+    parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--toolchain-bin", type=Path,
                         default=ROOT / ".toolchain/platformio/packages/toolchain-riscv32-esp/bin",
                         help="already installed pinned C3 tools (no acquisition)")
     parser.add_argument("--rust-app", action="store_true", help="check the Rust image's concrete ABI counterparts")
     parser.add_argument("--reading-only", action="store_true", help="owner-approved Rust bench excludes the update entry")
+    parser.add_argument("--sd-maint", action="store_true", help="bench-only dev-usb-sd-maint image; require its symbols")
     args = parser.parse_args()
     if args.reading_only and not args.rust_app:
         parser.error("--reading-only requires --rust-app")
-    output = ROOT / args.output
-    if not output.is_relative_to(ROOT / "artifacts"):
+    default_output = (
+        Path(".build/regional-dev-usb-sd-maint/nvs-guard-link-verification.json")
+        if args.sd_maint else Path("artifacts/regional-dev-usb-nvs-guard-link-verification.json")
+    )
+    output = ROOT / (args.output if args.output is not None else default_output)
+    allowed_root = ROOT / ".build/regional-dev-usb-sd-maint" if args.sd_maint else ROOT / "artifacts"
+    if not output.is_relative_to(allowed_root):
+        if args.sd_maint:
+            raise RuntimeError("Bench sd-maint guard reports must remain inside .build/regional-dev-usb-sd-maint")
         raise RuntimeError("Native guard reports must remain inside project artifacts")
     output = owned_file(ROOT, output, create_parents=True)
     elf = ROOT / args.elf
@@ -470,6 +488,7 @@ def main() -> None:
         reader_stack["system_paint_frames"] = validate_paint_frames(functions)
     validate_rollback_hook(functions, symbols)
     validate_no_timer_task(functions, symbols)
+    validate_sd_maint_boundary(symbols, sd_maint=args.sd_maint)
     receipt = {
         "elf_sha256": hashlib.sha256(elf.read_bytes()).hexdigest(),
         "startup_edges": {name: sorted(calls[name]) for name in required},

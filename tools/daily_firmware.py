@@ -46,6 +46,16 @@ class A4Profile:
         return A4Profile(f'{self.variant}-wake-trace', (*self.features, WAKE_TRACE_FEATURE))
 
     @property
+    def sd_maint(self):
+        return SD_MAINT_FEATURE in self.features
+
+    def with_sd_maint(self):
+        """The bench-only USB SD maintenance build of this profile, in its own lane."""
+        if self.hub:
+            raise ValueError('dev-usb-sd-maint requires DEV USB (incompatible with Hub Founder)')
+        return A4Profile(f'{self.variant}-sd-maint', (*self.features, SD_MAINT_FEATURE))
+
+    @property
     def lane(self):
         return f'.build/{self.variant}'
 
@@ -59,6 +69,7 @@ class A4Profile:
 
 
 WAKE_TRACE_FEATURE = 'a4-wake-trace'
+SD_MAINT_FEATURE = 'dev-usb-sd-maint'
 A4_VARIANT = 'a4'
 A4_FEATURES = ('a4', 'embedded-sample')
 A4_OFFLINE = A4Profile(A4_VARIANT, A4_FEATURES)
@@ -91,23 +102,28 @@ HUB_FEATURES = (*FEATURES, 'hub')
 HUB_FOUNDER_FEATURES = tuple(feature for feature in HUB_FEATURES if feature != 'dev-usb')
 
 
-def generated_configuration(root, build_id, date, hub=False, adoption_bench=False, founder=False):
+def generated_configuration(root, build_id, date, hub=False, adoption_bench=False, founder=False, sd_maint=False):
     """Only output paths, source identity and the pinned TLS input are generated."""
     root = Path(root)
     require_configuration(root)
-    suffix = '-adoption-cut' if adoption_bench else ''
+    suffix = '-adoption-cut' if adoption_bench else ('-sd-maint' if sd_maint else '')
     if ((adoption_bench or founder) and not hub
+            or ((adoption_bench or founder) and sd_maint)
             or not re.fullmatch(r'[0-9a-f]{12}(?:-dirty)?' + suffix, build_id)
             or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', date)):
         raise ValueError('Development identifier differs from the approved generated format')
-    bundle = owned_file(root, root / '.build/regional-dev-usb/crt/x509_crt_bundle')
+    lane = f'{FIRMWARE_BUILD}-sd-maint' if sd_maint else FIRMWARE_BUILD
+    bundle = owned_file(root, root / f'.build/{lane}/crt/x509_crt_bundle')
     if hashlib.sha256(bundle.read_bytes()).hexdigest() != CRT_BUNDLE_SHA256:
         raise ValueError('Pinned existing TLS certificate bundle changed')
     config = configparser.ConfigParser(interpolation=None)
     config.read(root / SOURCE_CONFIGURATION)
-    build = Path(BUILD_DIRECTORY)
+    build = Path(f'.pio/{lane}/build/newt_x3')
     config['platformio'].update(build_dir=build.parent.as_posix(),
                                libdeps_dir=(build.parents[1] / 'libdeps').as_posix())
+    if sd_maint:
+        flags = config['env:newt_x3']['build_flags']
+        config['env:newt_x3']['build_flags'] = flags.replace('\n-L.build/rust-app/ld', '\n-L.build/rust-app-sd-maint/ld')
     config['env:newt_x3']['build_flags'] += (
         '\n' + r'-DNEWT_DEV_BUILD_ID=\"' + build_id + r'\"'
         + '\n' + r'-DNEWT_DEV_BUILD_DATE=\"' + date + r'\"'
@@ -125,7 +141,7 @@ def generated_configuration(root, build_id, date, hub=False, adoption_bench=Fals
     return config
 
 
-def require_generated_configuration(root, path, hub=False, adoption_bench=False, founder=False):
+def require_generated_configuration(root, path, hub=False, adoption_bench=False, founder=False, sd_maint=False):
     config = configparser.ConfigParser(interpolation=None)
     config.read(owned_file(Path(root), Path(path)))
     flags = shlex.split(config['env:newt_x3']['build_flags'])
@@ -135,7 +151,8 @@ def require_generated_configuration(root, path, hub=False, adoption_bench=False,
         if len(found) != 1:
             raise ValueError('Exactly one generated build ID and date are required')
         identifiers.append(found[0].removeprefix('-D' + name + '=').removeprefix('"').removesuffix('"'))
-    expected = generated_configuration(root, *identifiers, hub=hub, adoption_bench=adoption_bench, founder=founder)
+    expected = generated_configuration(root, *identifiers, hub=hub, adoption_bench=adoption_bench,
+                                       founder=founder, sd_maint=sd_maint)
     if {section: dict(config[section]) for section in config} != {
             section: dict(expected[section]) for section in expected}:
         raise ValueError('Generated daily configuration exceeds the reviewed build scope')

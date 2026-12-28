@@ -10,7 +10,7 @@ from device_profiles import A4, X3
 from a4_image import (elf_memory_usage_from_sections, parse_size_sections,
                       require_descriptor, require_early_power_latch, require_hub_marks, require_partitions,
                       require_s3_header, require_s3_link_boundaries,
-                      require_wake_trace_boundary, require_wire_free)
+                      require_sd_maint_boundary, require_wake_trace_boundary, require_wire_free)
 
 
 class A4ImageTest(unittest.TestCase):
@@ -72,6 +72,49 @@ class A4ImageTest(unittest.TestCase):
                 require_wake_trace_boundary(plain + line + '\n', wake_trace=False)
         with self.assertRaisesRegex(ValueError, 'no wake-trace symbols'):
             require_wake_trace_boundary(plain, wake_trace=True)
+
+    def test_sd_maint_symbols_only_in_the_opt_in_bench_build(self):
+        plain = '40120000 T newt_rust_app_run\n'
+        maint = (
+            '42002000 T newt_core::dev_sd_maint::run\n'
+            '42002100 T newt_app_image::app_runtime::card_write::sd_maint_lease\n'
+            '42002200 t <newt_app_image::app_dev::Publication as newt_app_image::dev_usb::types::Device>::sd_maint\n'
+            '42002300 T dev_sd_maint\n'
+            '42002320 T sd_maint\n'
+            '42002340 T sdmaint\n'
+        )
+        require_sd_maint_boundary(plain, sd_maint=False)
+        require_sd_maint_boundary(plain + maint, sd_maint=True)
+        for line in maint.splitlines():
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, 'bench-only dev-usb-sd-maint'):
+                require_sd_maint_boundary(plain + line + '\n', sd_maint=False)
+        with self.assertRaisesRegex(ValueError, 'no dev_sd_maint symbols'):
+            require_sd_maint_boundary(plain, sd_maint=True)
+
+    def test_a4_sd_maint_crt_lane_preserves_shipping_bundle(self):
+        import crt_bundle
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            shipping = root / '.build/regional-dev-usb/crt/x509_crt_bundle'
+            shipping.parent.mkdir(parents=True)
+            shipping.write_bytes(b'shipping-crt')
+            shipping_r4 = root / '.build/regional-dev-usb/crt/x509_crt_bundle.r4'
+            shipping_r4.write_bytes(b'shipping-r4')
+            with patch.object(crt_bundle, 'ROOT', root), \
+                    patch.object(crt_bundle, 'pinned_pem', return_value='pem'), \
+                    patch.object(crt_bundle, 'gts_root_r4', return_value=b'new-r4'), \
+                    patch.object(crt_bundle, 'bundle', return_value=b'new-crt'), \
+                    patch.object(sys, 'argv', ['crt_bundle.py', '--lane', 'regional-dev-usb-sd-maint']):
+                crt_bundle.main()
+            self.assertEqual(shipping.read_bytes(), b'shipping-crt')
+            self.assertEqual(shipping_r4.read_bytes(), b'shipping-r4')
+            self.assertEqual((root / '.build/regional-dev-usb-sd-maint/crt/x509_crt_bundle').read_bytes(), b'new-crt')
+            self.assertEqual((root / '.build/regional-dev-usb-sd-maint/crt/x509_crt_bundle.r4').read_bytes(), b'new-r4')
+        a4_script = (Path(__file__).resolve().parents[1] / 'tools/firmware-build-a4.py').read_text()
+        self.assertIn("crt_lane = 'regional-dev-usb-sd-maint' if profile.sd_maint else 'regional-dev-usb'", a4_script)
+        self.assertIn("'tools/crt_bundle.py', '--lane', crt_lane", a4_script)
 
     def test_early_power_latch_occupies_init_slot_one_after_console_gate(self):
         good_syms = (

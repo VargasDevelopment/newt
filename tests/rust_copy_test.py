@@ -36,6 +36,7 @@ HARNESSES = {
     'rust/check.py', 'rust/tests/epub_admission/recipe.py', 'rust/tests/phased_reader/native.py',
     'rust/tests/reader_navigation/gate.py', 'rust/tests/runner_test.py',
     'tests/activity_reporting_test.py', 'tests/app_store_test.py', 'tests/dev_put_test.py',
+    'tests/dev_sd_maint_test.py',
     'tests/dev_usb_live_capture_test.py',
     'tests/frozen_raster_test.py', 'tests/large_epub_corpus_test.py', 'tests/reader_startup_test.py',
     'tests/preview_reader_inline_ascent_test.py',

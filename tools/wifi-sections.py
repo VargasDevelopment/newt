@@ -187,8 +187,10 @@ def pinned_text(root=ROOT):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rust-app', action='store_true', help='the Rust image\'s existing loaded lend section')
+    parser.add_argument('--rust-lane', choices=('rust-app', 'rust-app-sd-maint'), default='rust-app',
+                        help='output lane under .build for --rust-app')
     args = parser.parse_args()
-    output = ROOT / '.build/rust-app/ld/sections.ld' if args.rust_app else OUTPUT
+    output = ROOT / '.build' / args.rust_lane / 'ld/sections.ld' if args.rust_app else OUTPUT
     write_text(ROOT, output, derive(pinned_text(), force_load=args.rust_app))
 
 

@@ -175,6 +175,8 @@ pub mod official_return;
 
 pub mod update_online;
 pub mod dev_put;
+#[cfg(any(feature = "dev-usb-sd-maint", test))]
+pub mod dev_sd_maint;
 pub mod dev_link;
 
 pub mod update_card;

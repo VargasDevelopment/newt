@@ -290,6 +290,22 @@ class ArchiveClean(unittest.TestCase):
             self.assertFalse((target / rust_app_archive.TARGET / 'release').exists())
             self.assertFalse((target / 'release').exists())
 
+    def test_clean_sd_maint_lane_preserves_shipping_archive(self):
+        toolchain = ROOT / '.toolchain/rust/toolchain/bin'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            optional_dependencies.copy_rust(ROOT / 'rust', root / 'rust')
+            shipping = root / '.build/rust-app/target' / rust_app_archive.TARGET / 'release/libnewt_app_image.a'
+            maint = root / '.build/rust-app-sd-maint/target'
+            maint_lib = maint / rust_app_archive.TARGET / 'release/libnewt_app_image.a'
+            for path in (shipping, maint_lib):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'archive')
+            rust_app_archive.clean_archive(
+                root, toolchain, rust_app_archive.build_environment(root, toolchain, {}), target_dir=maint)
+            self.assertFalse(maint_lib.exists())
+            self.assertTrue(shipping.is_file())
+
 
 class DailyConfiguration(unittest.TestCase):
     def setUp(self):
@@ -327,6 +343,29 @@ class DailyConfiguration(unittest.TestCase):
         self.assertIn(pq_inc, hub['env:newt_x3']['build_flags'])
         self.write(hub)
         daily_firmware.require_generated_configuration(self.root, self.output, hub=True)
+
+    def test_sd_maint_uses_isolated_x3_lane_and_rejects_adoption_pair(self):
+        maint_bundle = self.root / '.build/regional-dev-usb-sd-maint/crt/x509_crt_bundle'
+        maint_bundle.parent.mkdir(parents=True)
+        maint_bundle.write_bytes(self.bundle.read_bytes())
+        plain = daily_firmware.generated_configuration(self.root, 'a' * 12, '2026-11-16')
+        self.assertEqual(plain['platformio']['build_dir'], '.pio/regional-dev-usb/build')
+        self.assertEqual(plain['platformio']['libdeps_dir'], '.pio/regional-dev-usb/libdeps')
+        self.assertIn('-L.build/rust-app/ld', plain['env:newt_x3']['build_flags'])
+        self.assertNotIn('rust-app-sd-maint', plain['env:newt_x3']['build_flags'])
+        maint = daily_firmware.generated_configuration(self.root, 'a' * 12 + '-sd-maint', '2026-11-16', sd_maint=True)
+        self.assertEqual(maint['platformio']['build_dir'], '.pio/regional-dev-usb-sd-maint/build')
+        self.assertEqual(maint['platformio']['libdeps_dir'], '.pio/regional-dev-usb-sd-maint/libdeps')
+        self.assertIn('-L.build/rust-app-sd-maint/ld', maint['env:newt_x3']['build_flags'])
+        self.assertNotIn('-L.build/rust-app/ld', maint['env:newt_x3']['build_flags'])
+        self.assertIn('.build/regional-dev-usb-sd-maint/crt/x509_crt_bundle', maint['env:newt_x3']['build_flags'])
+        self.assertNotIn('.build/regional-dev-usb/crt/x509_crt_bundle', maint['env:newt_x3']['build_flags'])
+        self.write(maint)
+        daily_firmware.require_generated_configuration(self.root, self.output, sd_maint=True)
+        with self.assertRaises(ValueError):
+            daily_firmware.generated_configuration(
+                self.root, 'a' * 12 + '-adoption-cut-sd-maint', '2026-11-16',
+                hub=True, adoption_bench=True, sd_maint=True)
 
     def test_extra_flags_scripts_dependencies_or_paths_are_rejected(self):
         for section, key, value in (
@@ -395,6 +434,38 @@ class PinnedHarness(unittest.TestCase):
         self.assertNotIn('pinned-harness', self.resolved_core_features('newt-app-image', ','.join(daily_firmware.FEATURES)))
         # Control: the same query does see it where a harness turns it on.
         self.assertIn('pinned-harness', self.resolved_core_features('newt-parity', 'xml-native'))
+
+    def test_dev_usb_sd_maint_is_opt_in_and_excluded_from_shipping_images(self):
+        for features in (daily_firmware.FEATURES, daily_firmware.HUB_FEATURES, daily_firmware.HUB_FOUNDER_FEATURES):
+            self.assertNotIn('dev-usb-sd-maint',
+                             self.resolved_core_features('newt-app-image', ','.join(features)))
+        opt_in = self.resolved_core_features(
+            'newt-app-image', ','.join(daily_firmware.FEATURES + ('dev-usb-sd-maint',)))
+        self.assertIn('dev-usb-sd-maint', opt_in)
+        with self.assertRaises(ValueError):
+            daily_firmware.require_daily_image({
+                'image': daily_firmware.IMAGE,
+                'features': list(daily_firmware.FEATURES) + ['dev-usb-sd-maint'],
+            })
+        nvs_spec = importlib.util.spec_from_file_location('verify_nvs_guard', ROOT / 'tools/verify-nvs-guard.py')
+        nvs_guard = importlib.util.module_from_spec(nvs_spec)
+        nvs_spec.loader.exec_module(nvs_guard)
+        plain_syms = '40120000 g     F .flash.text 00000010 newt_rust_app_run\n'
+        maint_syms = (
+            '42001000 g     F .flash.text 00000020 newt_core::dev_sd_maint::run\n'
+            '42001040 g     F .flash.text 00000020 newt_app_image::app_runtime::card_write::sd_maint_lease\n'
+            '42001080 l     F .flash.text 00000078 <newt_app_image::app_dev::Publication as newt_app_image::dev_usb::types::Device>::sd_maint\n'
+            '42001100 g     F .flash.text 00000010 dev_sd_maint\n'
+            '42001120 g     F .flash.text 00000010 sd_maint\n'
+            '42001140 g     F .flash.text 00000010 sdmaint\n'
+        )
+        nvs_guard.validate_sd_maint_boundary(plain_syms, sd_maint=False)
+        nvs_guard.validate_sd_maint_boundary(plain_syms + maint_syms, sd_maint=True)
+        for line in maint_syms.splitlines():
+            with self.subTest(line=line), self.assertRaisesRegex(RuntimeError, 'bench-only dev-usb-sd-maint'):
+                nvs_guard.validate_sd_maint_boundary(plain_syms + line + '\n', sd_maint=False)
+        with self.assertRaisesRegex(RuntimeError, 'no dev_sd_maint symbols'):
+            nvs_guard.validate_sd_maint_boundary(plain_syms, sd_maint=True)
 
     def test_page_turn_trace_is_opt_in_and_excluded_from_shipping_image(self):
         daily = self.resolved_core_features('newt-app-image', ','.join(daily_firmware.FEATURES))

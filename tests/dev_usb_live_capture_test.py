@@ -26,7 +26,7 @@ import optional_dependencies
 from gate_tier import negative_controls
 
 BINARY = 'dev_usb_live_capture'
-TESTS = 8
+TESTS = 9
 # (what breaks, path under rust/, good text, broken text, test that must fail)
 CONTROLS = (
     ('Bridge skips flush_tx_tail on Apps live capture (reproduces Apps stall)',

@@ -98,7 +98,7 @@ Never replay an input automatically after an interrupted acknowledgement.
 
 ## Wire boundary
 
-Host lines are at most 79 printable ASCII bytes, terminated by LF: `N1 HELLO`, then `N1 BOOT SESSION REQUEST STATUS`, `DIAG`, `PRESS previous|next|activate|back|sleep|sleep-timer|purge-cache`, the touch commands above when advertised, `PANEL`, `FRAME`, `CHUNK GENERATION OFFSET` or `PUT` (the card write, whose lease lines are longer). Decimal numbers are canonical uint32 values; request IDs strictly increase within a session. Even five maximum uint32 fields in CHUNK occupy only 63 printable bytes. No other command is accepted. The parser rejects overflow, malformed numbers, extra tokens/control bytes and a partial line older than one second.
+Host lines are at most 79 printable ASCII bytes, terminated by LF: `N1 HELLO`, then `N1 BOOT SESSION REQUEST STATUS`, `DIAG`, `PRESS previous|next|activate|back|sleep|sleep-timer|purge-cache`, the touch commands above when advertised, `PANEL`, `FRAME`, `CHUNK GENERATION OFFSET`, `PUT` (the card write, whose lease lines are longer), or `SDMAINT` when compiled with the opt-in bench feature `dev-usb-sd-maint` (see below). Decimal numbers are canonical uint32 values; request IDs strictly increase within a session. Even five maximum uint32 fields in CHUNK occupy only 63 printable bytes. No other command is accepted. The parser rejects overflow, malformed numbers, extra tokens/control bytes and a partial line older than one second.
 
 Replies begin `!N1 BOOT SESSION REQUEST`, end with ` *CRC32` and LF, and fit the 512-byte bound. Ordinary logs are outside the protocol. Damaged/interleaved replies must fail checksum and require a new handshake; neither a successful `write()` nor `flush()` proves host receipt. PRESS emits ACCEPTED only after queue insertion, CONSUMED after main accepts its ticket, then RENDER_RETURN after the actual blocking call returns or NO_VISUAL_CHANGE if no refresh happened. Disconnect observed before consumption cancels its ticket; already consumed semantic actions are not rolled back. Physical events can interleave in the ordinary batch, so completion describes the resulting batch frame.
 
@@ -363,3 +363,41 @@ HELLO sessions and a random-ID STATUS. Old responses can be discarded only
 during that handshake recovery. Build checks and action identity checks stay
 strict. Recovery never replays FILE, DATA, DONE or a press; persistent dirty
 input fails closed before actions. Unknown commits still require inspection.
+
+## Bench-only SD maintenance (`dev-usb-sd-maint`)
+
+`SDMAINT` (`sd-ls`, `sd-get`, `sd-rm`) is compiled out of every shipping and
+default build (`+0 B` flash, RAM and RTC). Enabling `--dev-usb-sd-maint` on
+`tools/firmware-build.py` or `tools/firmware-build-a4.py` builds into an
+isolated lane (`.pio/regional-dev-usb-sd-maint/`, `.build/a4-sd-maint/`) with
+the `-sd-maint` build ID suffix and adds `sdmaint` to `HELLO caps=...`.
+
+`SDMAINT` uses the same Home-only admission boundary and temporary heap loan as
+`PUT` (`ERROR busy` when not on Home, display not ready, writes blocked, book
+open/opening, or physical button/touch takeover). Inside the lease:
+
+- **Hard secret denylist:** `newt-net.nrs` and any `newt-net.nrs.*` set-aside
+  copy are always refused for both `SDGET` and `SDRM` in every directory.
+  `Newt/Sync/*` and `.epub` files are always refused for `SDGET`. Traversal
+  (`..`), FatFs `~` short aliases, DOS device names, trailing `.`/` `, and PUT
+  staging/recovery names are rejected.
+- **`SDLS <hex-dir>` (`tools/dev-usb.py sd-ls --dir <dir>`):** allowlisted
+  directories only (`.`, `Newt/State`, `Newt/Stats`, `Newt/Sync`); `.` lists
+  regular `.epub` files only. Returns bounded `(size, name)` entries with no
+  file contents.
+- **`SDGET <hex-rel>` (`tools/dev-usb.py sd-get --path <rel> --output <file>`):**
+  allowlisted regular files under `Newt/State/` (excluding `newt-net.nrs*`) or
+  `Newt/Stats/`, at most 65,536 bytes. Verifies exact expected size against
+  premature EOF or growth and computes SHA-256 on-device; the host verifies the
+  digest before writing the destination atomically.
+- **`SDRM <hex-rel> <64-hex-sha256>` (`tools/dev-usb.py sd-rm --path <rel> --sha256 <hex>`):**
+  allowlisted regular files only (`Newt/State/nb<13hex>.nrs`,
+  `newt-hub*` files under `Newt/State/`, exact Stats records/packs under `Newt/Stats/`,
+  `Newt/Sync/*`, root `<name>.epub`). Refuses unresolved PUT recovery states
+  (`NEWT.MRK`, `NEWT.OLD`, legacy markers), computes on-device SHA-256 with
+  exact size verification before unlink (`ERROR hash-mismatch` leaves the file
+  untouched), and verifies `Missing` after unlink.
+- **Unknown removal safety:** the host transitions the receipt to `unknown`
+  before sending `SDRM` and treats `ERROR remove-uncertain`, interrupts, or
+  dropped replies as `unknown` (never `unchanged`, never auto-retried). Inspect
+  the card with `sd-ls` before taking any further action.
