@@ -23,7 +23,6 @@ newt-target-expat = { path = "../target-expat" }
 newt-ui-canvas = { path = "../ui-canvas" }
 newt-system-ui = { path = "../system-ui" }
 newt-stage-home = { path = "../stage-home" }
-newt-library-ui = { path = "../library-ui" }
 newt-library-current = { path = "../library-current" }
 newt-library-current-ui = { path = "../library-current-ui" }
 newt-device-ui = { path = "../device-ui" }

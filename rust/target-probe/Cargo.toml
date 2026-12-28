@@ -20,7 +20,6 @@ newt-reader-navigation = { path = "../reader-navigation" }
 newt-ui-canvas = { path = "../ui-canvas" }
 newt-system-ui = { path = "../system-ui" }
 newt-stage-home = { path = "../stage-home" }
-newt-library-ui = { path = "../library-ui" }
 newt-device-ui = { path = "../device-ui" }
 
 [features]
