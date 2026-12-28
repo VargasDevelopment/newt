@@ -3,52 +3,46 @@
 //! `nhub_*` leaves. hub-wire-controls.py builds it.
 use core::{cell::RefCell, ffi::{c_int, c_void}, ptr};
 use scripted_trust::device::{credentials::{Origin, Trust}, trust::{self, Refusal}};
-use https::{hub::HubFailure, Https};
+use update_https::{hub::HubFailure, HubDuty, with_hub_https};
 use newt_core::{
     durable::{Backend, BlobRead, DurableWrite, StorageOpen},
     hub_time::{self, Floor, OFFICIAL_ORIGIN},
+    network_clock,
+    update_online::Http,
 };
+
+mod app_dev {
+    pub fn network_clock_floor() -> u32 {
+        newt_core::network_clock::network_clock_floor_bytes(b"2026-12-01")
+    }
+}
+
+mod update_native {
+    pub struct Sdk;
+}
+
+#[path = "/*CLOCK*/"]
+mod update_network_clock;
 
 mod app_power {
     pub fn stop() -> ! { panic!("stopped") }
     pub fn delay_ms(_: u32) {}
 }
 
-mod https {
-    use core::{marker::PhantomData, ptr::NonNull};
-    use newt_core::{hub_time::Floor, update_online::{Clock, Http}};
-    mod tls_frame {
-        use super::super::with;
-        pub fn matches(_: *mut u8) -> bool { true }
-        pub unsafe fn lend_hub(_: *mut u8) -> bool { with(|leaves| leaves.frame) }
-    }
-    #[path = "/*HUB*/"]
-    pub mod hub;
+#[path = "/*HTTPS*/"]
+mod update_https;
 
-    pub struct Https<'frame> {
-        pub hub_floor: Option<&'frame Floor>,
-        frame: NonNull<u8>,
-        lent: bool,
-        pub kept: bool,
-        sessions: u32,
-        _frame: PhantomData<&'frame mut u8>,
-    }
-    impl Https<'_> {
-        pub fn new() -> Self {
-            Self { hub_floor: None, frame: NonNull::dangling(), lent: false, kept: false, sessions: 0, _frame: PhantomData }
+#[unsafe(no_mangle)]
+extern "C" fn test_tls_lend_hub() -> bool { with(|leaves| leaves.frame) }
+
+#[unsafe(no_mangle)]
+extern "C" fn test_tls_reclaim() -> bool {
+    with(|leaves| {
+        if leaves.closed != leaves.opened {
+            leaves.reclaimed_live = true;
         }
-        fn remaining(&self, clock: &mut dyn Clock) -> u32 { 10_000_u32.saturating_sub(clock.millis()) }
-        fn close_client(&mut self) {}
-    }
-    impl Http for Https<'_> {
-        fn close(&mut self) {
-            self.kept = super::with(|leaves| {
-                assert_eq!(leaves.closed, leaves.opened, "reclaimed under a live session");
-                leaves.keep
-            });
-            self.lent = self.kept;
-        }
-    }
+        !leaves.keep
+    })
 }
 
 /// The leaves' script and what they saw.
@@ -75,6 +69,7 @@ struct Leaves {
     lefts: Vec<c_int>,
     opened: u32,
     closed: u32,
+    reclaimed_live: bool,
     sent: usize,
 }
 thread_local!(static LEAVES: RefCell<Leaves> = RefCell::default());
@@ -154,10 +149,20 @@ fn run(script: Leaves, origin: &str, verdict: Result<(), Refusal>, calls: u32) -
     with(|leaves| *leaves = script);
     trust::VERDICT.set(verdict);
     let mut reply = [0; 16];
-    let result = Https::new().hub_pass(&Origin(origin.into()), &Trust::Pin, &mut Now, |pass| {
-        (0..calls).fold(Ok(0), |_, _| pass.post("/v1/challenge", b"body", &mut reply))
-    }).and_then(|result| result);
-    (result, with(core::mem::take))
+    let mut frame = [0u8; 64];
+    let duty = HubDuty::new(None);
+    let mut out = Err(HubFailure::Client);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_hub_https(&mut frame, &duty, |http| {
+            http.limit(10_000, &mut Now);
+            out = http.hub_pass(&Origin(origin.into()), &Trust::Pin, &mut Now, |pass| {
+                (0..calls).fold(Ok(0), |_, _| pass.post("/v1/challenge", b"body", &mut reply))
+            }).and_then(|result| result);
+        });
+    }));
+    let seen = with(core::mem::take);
+    assert!(!seen.reclaimed_live, "reclaimed under a live session");
+    (out, seen)
 }
 fn call(script: Leaves) -> (Result<usize, HubFailure>, Leaves) { run(script, ORIGIN, Ok(()), 1) }
 
@@ -211,11 +216,29 @@ fn the_decision_is_about_this_endpoint() {
 
 #[test]
 fn a_kept_frame_starts_nothing() {
-    with(|leaves| *leaves = self::leaves());
-    let mut https = Https::new();
-    https.kept = true;
-    let result = https.hub_pass(&Origin(ORIGIN.into()), &Trust::Pin, &mut Now, |_| panic!("ran"));
-    assert_eq!((result, with(|leaves| leaves.opened)), (Err::<(), _>(HubFailure::Kept), 0));
+    with(|leaves| *leaves = Leaves { keep: true, ..self::leaves() });
+    trust::VERDICT.set(Ok(()));
+    let mut frame = [0u8; 64];
+    let duty = HubDuty::new(None);
+    let mut first = None;
+    let mut second = None;
+    let mut ran = false;
+    let mut opened_after = 0;
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_hub_https(&mut frame, &duty, |http| {
+            http.limit(10_000, &mut Now);
+            let mut reply = [0; 16];
+            first = Some(http.hub_pass(&Origin(ORIGIN.into()), &Trust::Pin, &mut Now,
+                |pass| pass.post("/v1/challenge", b"body", &mut reply)));
+            let opened_before = with(|leaves| leaves.opened);
+            second = Some(http.hub_pass(&Origin(ORIGIN.into()), &Trust::Pin, &mut Now, |_| { ran = true; }));
+            opened_after = with(|leaves| leaves.opened) - opened_before;
+        });
+    }));
+    assert!(stopped.is_err(), "Drop must halt if frame stayed kept");
+    assert!(!ran, "a kept frame ran a second pass");
+    assert_eq!(first, Some(Err(HubFailure::Kept)));
+    assert_eq!((second, opened_after), (Some(Err(HubFailure::Kept)), 0));
 }
 
 #[test]
@@ -236,11 +259,19 @@ fn the_port_is_the_origins() {
 fn official(script: Leaves, origin: &str, floor: &Floor) -> (Result<usize, HubFailure>, Leaves) {
     with(|leaves| *leaves = script);
     let mut reply = [0; 16];
-    let mut https = Https::new();
-    https.hub_floor = Some(floor);
-    let result = https.hub_pass(&Origin(origin.into()), &Trust::Ca, &mut Now,
-        |pass| pass.post("/v1/challenge", b"body", &mut reply)).and_then(|result| result);
-    (result, with(core::mem::take))
+    let mut frame = [0u8; 64];
+    let duty = HubDuty::new(Some(floor));
+    let mut out = Err(HubFailure::Client);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_hub_https(&mut frame, &duty, |http| {
+            http.limit(10_000, &mut Now);
+            out = http.hub_pass(&Origin(origin.into()), &Trust::Ca, &mut Now,
+                |pass| pass.post("/v1/challenge", b"body", &mut reply)).and_then(|result| result);
+        });
+    }));
+    let seen = with(core::mem::take);
+    assert!(!seen.reclaimed_live, "reclaimed under a live session");
+    (out, seen)
 }
 
 const LEAF: [[i32; 6]; 2] = [[2026, 11, 1, 0, 0, 0], [2026, 12, 20, 0, 0, 0]];
@@ -356,4 +387,169 @@ fn an_unconfirmed_save_cannot_claim_a_durable_floor() {
     let restored = Floor::load(&mut cold, "newt_hub", build).unwrap();
     let old = [[2026, 9, 1, 0, 0, 0], [2026, 10, 31, 23, 59, 59]];
     assert_eq!(official(Leaves { dates: Some(old), ..leaves() }, OFFICIAL_ORIGIN, &restored).0, Ok(2));
+}
+
+const DATED_OK: &[u8] = b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT\r\nContent-Length: 2\r\n\r\nok";
+const PRE_FLOOR_OK: &[u8] = b"HTTP/1.1 200 OK\r\nDate: Wed, 31 Dec 2025 23:59:59 GMT\r\nContent-Length: 2\r\n\r\nok";
+const FUTURE_DATE_OK: &[u8] = b"HTTP/1.1 200 OK\r\nDate: Mon, 01 Jan 2029 00:00:00 GMT\r\nContent-Length: 2\r\n\r\nok";
+
+fn sink_log() -> String { String::new() }
+
+#[test]
+fn official_pass_applies_trusted_date_to_clock() {
+    let build = hub_time::build_date("2026-10-01").unwrap();
+    let floor = Floor::restore(build, None);
+    let duty = HubDuty::new(Some(&floor));
+    let mut frame = [0u8; 64];
+    with(|leaves| *leaves = Leaves { dates: Some(LEAF), reply: DATED_OK, takes: 200, ..self::leaves() });
+    let mut reply = [0; 16];
+    let result = with_hub_https(&mut frame, &duty, |http| {
+        http.limit(10_000, &mut Now);
+        http.hub_pass(&Origin(OFFICIAL_ORIGIN.into()), &Trust::Ca, &mut Now,
+            |pass| pass.post("/v1/challenge", b"body", &mut reply)).and_then(|r| r)
+    });
+    assert_eq!(result, Ok(2));
+    let expected = network_clock::parse_http_date(Some(c"Mon, 28 Dec 2026 15:42:00 GMT"));
+    let captured = duty.network_time();
+    assert_eq!((captured.seconds, captured.at_ms), (expected, 200));
+
+    // Stale DS3231 with OSF=1 gets updated, verified, and OSF cleared.
+    let mut raw = [0u8; 16];
+    raw[15] = 0x80;
+    let mut board = newt_c3_board::Board::new(raw, 2_200); // +2.0s elapsed -> 15:42:02
+    let mut log = sink_log();
+    update_network_clock::apply_hub(&mut board, &mut log, captured, true, false);
+    assert!(board.writes > 0);
+    assert_eq!(board.raw[15] & 0x80, 0, "DS3231 OSF cleared");
+    assert_eq!((board.raw[0], board.raw[1], board.raw[2], board.raw[4], board.raw[5], board.raw[6]),
+        (0x02, 0x42, 0x15, 0x28, 0x12, 0x26));
+
+    // Within +-2s deadband: no RTC write occurs.
+    let writes_before = board.writes;
+    board.now_ms = 3_200; // chip is 15:42:02, expected utc is 15:42:03 -> drift -1s
+    update_network_clock::apply_hub(&mut board, &mut log, captured, true, false);
+    assert_eq!(board.writes, writes_before);
+
+    // HTTP Date never feeds into hub_time::Floor TLS certificate validity.
+    let floor_before = floor.pending();
+    with(|leaves| *leaves = Leaves { dates: Some(LEAF), reply: FUTURE_DATE_OK, ..self::leaves() });
+    let result = with_hub_https(&mut frame, &duty, |http| {
+        http.limit(10_000, &mut Now);
+        http.hub_pass(&Origin(OFFICIAL_ORIGIN.into()), &Trust::Ca, &mut Now,
+            |pass| pass.post("/v1/challenge", b"body", &mut reply)).and_then(|r| r)
+    });
+    assert_eq!(result, Ok(2));
+    assert_eq!(floor.pending(), floor_before, "HTTP Date must never advance TLS cert floor");
+}
+
+#[test]
+fn teardown_and_flash_fence_suppress_hub_clock_write() {
+    let build = hub_time::build_date("2026-10-01").unwrap();
+    let floor = Floor::restore(build, None);
+    let duty = HubDuty::new(Some(&floor));
+    let mut frame = [0u8; 64];
+    with(|leaves| *leaves = Leaves { dates: Some(LEAF), reply: DATED_OK, ..self::leaves() });
+    let mut reply = [0; 16];
+    let result = with_hub_https(&mut frame, &duty, |http| {
+        http.limit(10_000, &mut Now);
+        http.hub_pass(&Origin(OFFICIAL_ORIGIN.into()), &Trust::Ca, &mut Now,
+            |pass| pass.post("/v1/challenge", b"body", &mut reply)).and_then(|r| r)
+    });
+    assert_eq!(result, Ok(2));
+    let captured = duty.network_time();
+    assert_ne!(captured.seconds, 0);
+
+    let mut raw = [0u8; 16];
+    raw[15] = 0x80;
+    let mut log = sink_log();
+    for (radio_off, flash_fenced) in [(false, false), (true, true), (false, true)] {
+        let mut board = newt_c3_board::Board::new(raw, 1_000);
+        update_network_clock::apply_hub(&mut board, &mut log, captured, radio_off, flash_fenced);
+        assert_eq!(board.writes, 0, "radio_off={radio_off} flash_fenced={flash_fenced}");
+        assert_eq!(board.raw, raw);
+    }
+    let mut board = newt_c3_board::Board::new(raw, 1_000);
+    update_network_clock::apply_hub(&mut board, &mut log, captured, true, false);
+    assert!(board.writes > 0);
+}
+
+#[test]
+fn pinned_trust_never_sets_network_clock() {
+    let build = hub_time::build_date("2026-10-01").unwrap();
+    let floor = Floor::restore(build, None);
+    // Production loads a floor before knowing endpoint trust: verify pinned
+    // sessions ignore Date both with `None` and with a persisted `Some(&floor)`.
+    for floor_opt in [None, Some(&floor)] {
+        let duty = HubDuty::new(floor_opt);
+        let mut frame = [0u8; 64];
+        with(|leaves| *leaves = Leaves { reply: DATED_OK, ..self::leaves() });
+        trust::VERDICT.set(Ok(()));
+        let mut reply = [0; 16];
+        let result = with_hub_https(&mut frame, &duty, |http| {
+            http.limit(10_000, &mut Now);
+            http.hub_pass(&Origin(ORIGIN.into()), &Trust::Pin, &mut Now,
+                |pass| pass.post("/v1/challenge", b"body", &mut reply)).and_then(|r| r)
+        });
+        assert_eq!(result, Ok(2));
+        assert_eq!(duty.network_time().seconds, 0);
+
+        let mut raw = [0u8; 16];
+        raw[15] = 0x80;
+        let mut board = newt_c3_board::Board::new(raw, 1_000);
+        let mut log = sink_log();
+        update_network_clock::apply_hub(&mut board, &mut log, duty.network_time(), true, false);
+        assert_eq!(board.writes, 0);
+        assert_eq!(board.raw, raw);
+    }
+}
+
+#[test]
+fn pre_floor_date_on_official_pass_never_writes_clock() {
+    let build = hub_time::build_date("2026-10-01").unwrap();
+    let floor = Floor::restore(build, None);
+    let duty = HubDuty::new(Some(&floor));
+    let mut frame = [0u8; 64];
+    with(|leaves| *leaves = Leaves { dates: Some(LEAF), reply: PRE_FLOOR_OK, ..self::leaves() });
+    let mut reply = [0; 16];
+    let result = with_hub_https(&mut frame, &duty, |http| {
+        http.limit(10_000, &mut Now);
+        http.hub_pass(&Origin(OFFICIAL_ORIGIN.into()), &Trust::Ca, &mut Now,
+            |pass| pass.post("/v1/challenge", b"body", &mut reply)).and_then(|r| r)
+    });
+    assert_eq!(result, Ok(2));
+    assert_ne!(duty.network_time().seconds, 0);
+
+    let mut raw = [0u8; 16];
+    raw[15] = 0x80;
+    let mut board = newt_c3_board::Board::new(raw, 500);
+    let mut log = sink_log();
+    update_network_clock::apply_hub(&mut board, &mut log, duty.network_time(), true, false);
+    assert_eq!(board.writes, 0, "pre-floor Date must never write RTC");
+    assert_eq!(board.raw, raw);
+}
+
+#[test]
+fn refused_or_kept_official_pass_never_sets_network_clock() {
+    let build = hub_time::build_date("2026-10-01").unwrap();
+    let floor = Floor::restore(build, None);
+    for (flags, keep, want) in [
+        (newt_core::hub_chain::NOT_TRUSTED, false, HubFailure::OfficialTrust),
+        (newt_core::hub_chain::CN_MISMATCH, false, HubFailure::OfficialTrust),
+        (0, true, HubFailure::Kept),
+    ] {
+        let duty = HubDuty::new(Some(&floor));
+        let mut frame = [0u8; 64];
+        with(|leaves| *leaves = Leaves { flags, keep, dates: Some(LEAF), reply: DATED_OK, ..self::leaves() });
+        let mut reply = [0; 16];
+        let mut result = Ok(0);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_hub_https(&mut frame, &duty, |http| {
+                http.limit(10_000, &mut Now);
+                result = http.hub_pass(&Origin(OFFICIAL_ORIGIN.into()), &Trust::Ca, &mut Now,
+                    |pass| pass.post("/v1/challenge", b"body", &mut reply)).and_then(|r| r);
+            });
+        }));
+        assert_eq!(result, Err(want));
+        assert_eq!(duty.network_time().seconds, 0);
+    }
 }

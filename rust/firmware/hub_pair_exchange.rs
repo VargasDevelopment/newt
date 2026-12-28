@@ -226,12 +226,12 @@ impl<R: TryCryptoRng> Relay<'_, '_, R> {
 
 #[inline(never)]
 pub(super) fn compare(
-    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     identity: &DeviceCredentials, collection: &Hash, side: PeerSide, opened: Option<Attempt>, cancelled: &dyn Fn() -> Option<Interruption>,
 ) -> SetupResult<Compared> {
     let cap = if matches!(side, PeerSide::Join) && opened.is_some() { MAX_JOIN_RECORD_V2 } else { MAX_TRANSCRIPT_V2 };
     let mut entropy = hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
-    online(board, frame, floor, &mut entropy, identity, collection, cancelled, |relay, _, work| {
+    online(board, frame, duty, &mut entropy, identity, collection, cancelled, |relay, _, work| {
         relay.joining = matches!(side, PeerSide::Join);
         let attempt = if let Some(attempt) = opened {
             relay.began = attempt.began;
@@ -259,11 +259,11 @@ pub(super) fn compare(
 
 #[inline(never)]
 pub(super) fn open(
-    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     identity: &DeviceCredentials, collection: &Hash, cancelled: &dyn Fn() -> Option<Interruption>,
 ) -> SetupResult<Option<relay::Opened>> {
     let mut entropy = hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
-    online(board, frame, floor, &mut entropy, identity, collection, cancelled, |relay, _, _| {
+    online(board, frame, duty, &mut entropy, identity, collection, cancelled, |relay, _, _| {
         match relay.request(PairingRequest::Open) {
             Ok(reply) => relay::Opened::decode(reply).map(Some).map_err(|_| UNCONFIRMED),
             // The Hub refuses Open while there is a live setup-file relay.
@@ -275,14 +275,14 @@ pub(super) fn open(
 }
 
 fn online<T, R: TryCryptoRng>(
-    board: &mut Board<'_>, frame: &mut Frame, floor: Option<&Floor>, entropy: &mut NetworkEntropy<R>,
+    board: &mut Board<'_>, frame: &mut Frame, duty: &HubDuty<'_>, entropy: &mut NetworkEntropy<R>,
     identity: &DeviceCredentials, collection: &Hash,
     cancelled: &dyn Fn() -> Option<Interruption>,
     work: impl FnOnce(&mut Relay<'_, '_, R>, &newt_native_io::UiIo, &mut [u8]) -> SetupResult<T>,
 ) -> SetupResult<T> {
     let mut work = Some(work);
     let mut out = Err(NOT_READY);
-    online_dyn(board, frame, floor, entropy, identity, collection, cancelled, &mut |relay, io, buffers| {
+    online_dyn(board, frame, duty, entropy, identity, collection, cancelled, &mut |relay, io, buffers| {
         if let Some(work) = work.take() {
             out = work(relay, io, buffers);
         }
@@ -292,14 +292,14 @@ fn online<T, R: TryCryptoRng>(
 
 #[inline(never)]
 fn online_dyn<R: TryCryptoRng>(
-    board: &mut Board<'_>, frame: &mut Frame, floor: Option<&Floor>, entropy: &mut NetworkEntropy<R>,
+    board: &mut Board<'_>, frame: &mut Frame, duty: &HubDuty<'_>, entropy: &mut NetworkEntropy<R>,
     identity: &DeviceCredentials, collection: &Hash,
     cancelled: &dyn Fn() -> Option<Interruption>,
     work: &mut dyn FnMut(&mut Relay<'_, '_, R>, &newt_native_io::UiIo, &mut [u8]),
 ) -> SetupResult<()> {
     let mut clock = HubClock(board.monotonic_clock());
     let began = clock.millis();
-    update_https::with_hub_https(frame, floor, |http| {
+    update_https::with_hub_https(frame, duty, |http| {
         board.with_reader_io(|panel, io| panel.with_parse(|scratch| {
             let scratch = WipeSlice(scratch);
             let (body, rest) = scratch.0.split_first_chunk_mut::<MESSAGE_BODY>().ok_or(NOT_READY)?;
@@ -401,7 +401,7 @@ fn run(
 
 #[inline(never)]
 pub(super) fn confirm(
-    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     identity: &DeviceCredentials, compared: &mut Compared, role: Role, cancelled: &dyn Fn() -> Option<Interruption>,
 ) -> SetupResult<Proofs> {
     let mut entropy = hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
@@ -423,7 +423,7 @@ pub(super) fn confirm(
         // Drop the 3.6 KiB heap transcript BEFORE TLS handshakes in steps 7..10,
         // and restore it from lent scratch only after TLS closes.
         compared.release_transcript();
-        let result = update_https::with_hub_https(frame, floor, |http| {
+        let result = update_https::with_hub_https(frame, duty, |http| {
             let link = SignedLink { http, clock: &mut clock, credentials: identity, collection: &collection, began: None };
             let mut relay = Relay {
                 link, entropy: &mut entropy, body, reply, roster, began, cancelled,
@@ -440,7 +440,7 @@ pub(super) fn confirm(
 
 #[inline(never)]
 pub(super) fn cancel(
-    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     identity: &DeviceCredentials, collection: &Hash, attempt: &Id,
 ) -> SetupResult<()> {
     let mut entropy = hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
@@ -448,7 +448,7 @@ pub(super) fn cancel(
     let mut bytes = [0; Body::OVERHEAD + 18];
     let mut request = PairingRequest::Cancel(attempt).body(&mut bytes).map_err(|_| ABANDONED)?;
     let mut reply = [0; 1];
-    update_https::with_hub_https(frame, floor, |http| {
+    update_https::with_hub_https(frame, duty, |http| {
         let mut link = SignedLink { http, clock: &mut clock, credentials: identity,
             collection, began: None };
         let len = link.call(&mut request, &mut reply, &mut entropy).map_err(notice)?;
@@ -504,7 +504,7 @@ fn load_staged_from_card<'w>(
 
 #[inline(never)]
 pub(super) fn publish(
-    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     facts: &mut StateFacts, identity: &DeviceCredentials, publication: Publication<'_>,
 ) -> SetupResult<Hash> {
     let mut entropy = hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
@@ -534,7 +534,7 @@ pub(super) fn publish(
             evidence.len()
         };
         publication.compared.release_transcript();
-        update_https::with_hub_https(frame, floor, |http| {
+        update_https::with_hub_https(frame, duty, |http| {
             let link = SignedLink { http, clock: &mut clock, credentials: identity, collection: &collection, began: None };
             let mut relay = Relay {
                 link, entropy: &mut entropy, body, reply, roster, began, cancelled: &|| None, joining: false,
@@ -594,12 +594,12 @@ fn replay_page<'a>(
 /// Hub check confirmed the head without touching SD.
 #[inline(never)]
 pub(super) fn confirm_kept(
-    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     facts: &mut StateFacts, identity: &DeviceCredentials, min_suite: Suite, checkpoint: &Checkpoint,
 ) -> SetupResult<bool> {
     let mut entropy = hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
     let collection = &checkpoint.collection;
-    online(board, frame, floor, &mut entropy, identity, collection, &|| None, |relay, io, work| {
+    online(board, frame, duty, &mut entropy, identity, collection, &|| None, |relay, io, work| {
         let p256 = P256::of::<SdkP256>();
         let mut read_card = false;
         match relay.read_roster_page(p256, Some(&checkpoint.head), ADD_UNCONFIRMED)? {
@@ -691,12 +691,12 @@ pub(super) fn confirm_kept(
 /// `limit = 1`), or re-sends that exact add from SD until the Hub confirms it.
 #[inline(never)]
 pub(super) fn recover_add(
-    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     facts: &mut StateFacts, identity: &DeviceCredentials, min_suite: Suite, checkpoint: &Checkpoint,
 ) -> SetupResult<Hash> {
     let mut entropy = hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
     let collection = &checkpoint.collection;
-    online(board, frame, floor, &mut entropy, identity, collection, &|| None, |relay, io, work| {
+    online(board, frame, duty, &mut entropy, identity, collection, &|| None, |relay, io, work| {
         let (signed, wrap) = load_staged_from_card(io, facts, collection, Some(false), work, relay.reply)
             .ok_or(ADD_UNCONFIRMED)?;
         let staged_body = HubWire.successor(signed).ok_or(ADD_UNCONFIRMED)?;
@@ -831,7 +831,7 @@ fn prepare_join_from_card(
 /// directly into `newt-hub.nhr`.
 #[inline(never)]
 pub(super) fn enroll(
-    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     facts: &mut StateFacts, identity: &DeviceCredentials, attempt: &JoinAttempt,
     proof: Option<&Possession>, cancelled: &dyn Fn() -> Option<Interruption>,
 ) -> SetupResult<Enrolled> {
@@ -864,7 +864,7 @@ pub(super) fn enroll(
         with_lent(roster_room, |slot| {
             // Phase 1 (TLS active only inside individual `SignedLink::post` calls):
             // send step 10, walk paginated roster, and fetch the enrollment wrap.
-            let fetched = update_https::with_hub_https(frame, floor, |http| {
+            let fetched = update_https::with_hub_https(frame, duty, |http| {
                 let link = SignedLink { http, clock: &mut clock, credentials: identity, collection, began: Some(attempt.began) };
                 let mut env = EnrollLink { link, entropy: &mut entropy, body, reply, began: attempt.began, cancelled };
                 match env.send_step10(&attempt.relay_id, &proof_bytes[..proof_len]) {

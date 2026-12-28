@@ -57,8 +57,8 @@ pub(super) fn run_with_code(
             return run(ui, state, view, frame, sdk, events, None, status);
         }
         let mut probe = Err(WIFI_FAILED);
-        network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, floor, _| {
-            probe = probe_pending(board, frame, joined, floor, &saved);
+        network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, duty, _| {
+            probe = probe_pending(board, frame, joined, duty, &saved);
         })?;
         if probe?.is_none() {
             drop(saved);
@@ -83,13 +83,13 @@ pub(super) fn run_with_code(
     };
     let mut redeemed = Err(WIFI_FAILED);
     if let Some(reason) = discard(ui, view, frame, events) { return Err(reason); }
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Cancellable(CONNECTING_MAIN), &mut |board, frame, joined, cancelled, floor, _| {
+    network(ui, state, view, frame, sdk, events, NetworkScreen::Cancellable(CONNECTING_MAIN), &mut |board, frame, joined, cancelled, duty, _| {
         redeemed = if let Some(input) = cancelled() {
             Err(input.notice())
         } else if exchange::remaining(began, board.millis()) == 0 {
             Err(exchange::EXPIRED)
         } else {
-            redeem_routing_code(board, frame, joined, floor, &credentials, code, began, cancelled)
+            redeem_routing_code(board, frame, joined, duty, &credentials, code, began, cancelled)
         };
     })?;
     let (redeemed, mut reserved) = redeemed?;
@@ -144,7 +144,7 @@ fn stage_code_identity(
 #[inline(never)]
 #[expect(clippy::too_many_arguments, reason = "borrow the live ports before redeeming the code")]
 fn redeem_routing_code(
-    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     credentials: &DeviceCredentials, code: u32, began: u32, cancelled: &dyn Fn() -> Option<Interruption>,
 ) -> SetupResult<(client::pairing::Redeemed, NetworkEntropy<Reserve>)> {
     let entropy = &mut hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
@@ -162,7 +162,7 @@ fn redeem_routing_code(
         let request = client::pairing::redeem_code(code, &desc_buf[..desc_len], packet_buf)
             .map_err(|_| NOT_READY)?;
         if let Some(input) = cancelled() { return Err(input.notice()); }
-        update_https::with_hub_https(frame, floor, |http| {
+        update_https::with_hub_https(frame, duty, |http| {
             let budget = exchange::remaining(began, clock.millis()).min(CLAIM_MS);
             if budget == 0 { return Err(exchange::EXPIRED); }
             http.limit(budget, &mut clock);
@@ -186,8 +186,8 @@ fn begin(
 ) -> SetupResult<Fixed<Ready>> {
     let mut credentials = load_or_stage(ui, state, view, frame, sdk, events, delivery, status)?;
     let mut redeemed = Err(WIFI_FAILED);
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, floor, _| {
-        redeemed = redeem(board, frame, joined, floor, &credentials, delivery, status == Status::Joining);
+    network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, duty, _| {
+        redeemed = redeem(board, frame, joined, duty, &credentials, delivery, status == Status::Joining);
     })?;
     let collection = match redeemed? {
         Claim::Ready(collection) => collection,
@@ -197,8 +197,8 @@ fn begin(
                 BootstrapWrite::RefreshJoin { previous: &credentials.grant, replacement: grant }))?;
             credentials.grant = grant;
             let mut retried = Err(WIFI_FAILED);
-            network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, floor, _| {
-                retried = redeem(board, frame, joined, floor, &credentials, delivery, false);
+            network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, duty, _| {
+                retried = redeem(board, frame, joined, duty, &credentials, delivery, false);
             })?;
             let Claim::Ready(collection) = retried? else { return Err(UNCONFIRMED) };
             collection
@@ -311,8 +311,8 @@ fn resume(
         let replacement = grant_from_file(&credentials.device, file.invite());
         if replacement != credentials.grant {
             let mut probe = Err(WIFI_FAILED);
-            network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, floor, _| {
-                probe = probe_pending(board, frame, joined, floor, &credentials);
+            network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, duty, _| {
+                probe = probe_pending(board, frame, joined, duty, &credentials);
             })?;
             if let Some(mut reserved) = probe? {
                 let scratch = frame.first_chunk_mut::<ACTIVATION_BYTES>().ok_or(NOT_READY)?;
@@ -338,11 +338,11 @@ fn resume(
 
 #[inline(never)]
 fn probe_pending(
-    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>, credentials: &DeviceCredentials,
+    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>, credentials: &DeviceCredentials,
 ) -> SetupResult<Option<NetworkEntropy<Reserve>>> {
     let entropy = &mut hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
     let mut clock = HubClock(board.monotonic_clock());
-    update_https::with_hub_https(frame, floor, |http| match reconcile(http, &mut clock, credentials, entropy) {
+    update_https::with_hub_https(frame, duty, |http| match reconcile(http, &mut clock, credentials, entropy) {
         Ok(collection) if collection == credentials.checkpoint.collection => Ok(None),
         Err(HubFailure::Status(403, _)) => Ok(Some(Reserve::sample(entropy)?)),
         Err(error) => Err(notice(error)),
@@ -360,8 +360,8 @@ fn finish(
     let join = ready.join();
 
     let mut enrolled = Err(WIFI_FAILED);
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Cancellable(FINISHING), &mut |board, frame, joined, cancelled, floor, facts| {
-        enrolled = exchange::enroll(board, frame, joined, floor, facts, credentials, &join, ready.proof.as_ref(), cancelled);
+    network(ui, state, view, frame, sdk, events, NetworkScreen::Cancellable(FINISHING), &mut |board, frame, joined, cancelled, duty, facts| {
+        enrolled = exchange::enroll(board, frame, joined, duty, facts, credentials, &join, ready.proof.as_ref(), cancelled);
     })?;
     let exchange::Enrolled { checkpoint, core, keys, suite, min_suite, mut reserved } = enrolled?;
     if !state.save_public_identity(sdk, credentials, checkpoint.collection) { return Err(UNCONFIRMED); }
@@ -383,7 +383,7 @@ fn finish(
 
 #[inline(never)]
 fn redeem(
-    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     credentials: &DeviceCredentials, delivery: Option<&Setup<'_>>, resumed: bool,
 ) -> SetupResult<Claim> {
     let entropy = &mut hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
@@ -394,7 +394,7 @@ fn redeem(
         let (desc_buf, rest) = rest.split_at_mut_checked(DESCRIPTOR_BYTES_V2).ok_or(NOT_READY)?;
         let (wrap_key, arena) = rest.split_first_chunk_mut::<{ xwing::PK_LEN }>().ok_or(NOT_READY)?;
         if resumed {
-            let reconciled = update_https::with_hub_https(frame, floor, |http| {
+            let reconciled = update_https::with_hub_https(frame, duty, |http| {
                 match reconcile(http, &mut clock, credentials, entropy) {
                     Ok(collection) => {
                         if cancel_stale(http, &mut clock, credentials, &collection, entropy, packet_buf)? {
@@ -423,7 +423,7 @@ fn redeem(
         let request = client::setup_request(file.invite(), &credentials.grant, &desc_buf[..desc_len], packet_buf)
             .map_err(|_| NOT_READY)?;
         let mut reply = [0; 35];
-        let len = update_https::with_hub_https(frame, floor, |http| {
+        let len = update_https::with_hub_https(frame, duty, |http| {
             post_sync_file(http, &mut clock, credentials, Purpose::Join, request, &mut reply)
         })?;
         ready(client::setup_collection(&reply[..len]).map_err(|_| UNCONFIRMED)?)

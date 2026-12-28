@@ -153,9 +153,9 @@ pub(super) fn stage_and_freeze(
     let allow_legacy = confirm_legacy.is_some();
     let mut staging = Staging { staged: removal::Stage::Retry, pass_fresh: fresh, frozen_draft: false, aborted: false };
     paint(ui, frame, copy.staging, false);
-    network_ui(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, parts, frame, joined, _, floor, facts| {
+    network_ui(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, parts, frame, joined, _, duty, facts| {
         stage_online(
-            board, parts, frame, joined, floor, facts, credentials, min_suite, removal, &key,
+            board, parts, frame, joined, duty, facts, credentials, min_suite, removal, &key,
             work.package, stored, local, allow_legacy, &mut staging,
         );
         if let removal::Stage::ReadyToAssemble { inventory, manifest_root } = &staging.staged {
@@ -173,9 +173,9 @@ pub(super) fn stage_and_freeze(
         paint(ui, frame, b"Checking previous removal...", false);
         staging.staged = removal::Stage::Retry;
         staging.aborted = false;
-        network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, floor, facts| {
+        network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, duty, facts| {
             recover_legacy_online(
-                board, frame, joined, floor, facts, credentials, min_suite, removal, &key, stored, &mut staging,
+                board, frame, joined, duty, facts, credentials, min_suite, removal, &key, stored, &mut staging,
             );
         }).map_err(|_| copy.retry)?;
     }
@@ -245,7 +245,7 @@ fn prepare_fresh(
 #[expect(clippy::too_many_arguments, reason = "explicit staging network ports")]
 fn stage_online(
     board: &mut Board<'_>, parts: &mut crate::update_ui::Parts<'_, '_>, frame: &mut Frame,
-    joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+    joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     facts: &mut newt_native_storage::reading_state::StateFacts,
     credentials: &DeviceCredentials, min_suite: Suite, removal: &Removal, key: &Hash,
     package: &mut [u8], stored: &mut journal::Stored, local: &LocalScan, allow_legacy: bool,
@@ -258,7 +258,7 @@ fn stage_online(
     let mut closing_probes = 0u8;
     loop {
         let pass_fresh = staging.pass_fresh;
-        let pass = online(board, frame, joined, floor, credentials, |link, io, room, scratch, entropy| {
+        let pass = online(board, frame, joined, duty, credentials, |link, io, room, scratch, entropy| {
             let mut native = io.port();
             let mut card = Card {
                 native: &mut native, facts, state: FIRMWARE_STATE,
@@ -306,7 +306,7 @@ fn stage_online(
             }
             removal::Stage::ProbeFence if stored.is_frontier() => {
                 for _ in 0..2 {
-                    let probed = online(board, frame, joined, floor, credentials, |link, io, room, scratch, entropy| {
+                    let probed = online(board, frame, joined, duty, credentials, |link, io, room, scratch, entropy| {
                         let mut native = io.port();
                         let mut card = Card {
                             native: &mut native, facts, state: FIRMWARE_STATE,
@@ -336,7 +336,7 @@ fn stage_online(
                 }
             }
             removal::Stage::Abort(fence) => {
-                staging.aborted = abort_online(board, frame, joined, floor, credentials, removal, &fence, stored);
+                staging.aborted = abort_online(board, frame, joined, duty, credentials, removal, &fence, stored);
                 return;
             }
             _ => return,
@@ -349,7 +349,7 @@ fn stage_online(
 #[inline(never)]
 #[expect(clippy::too_many_arguments, reason = "explicit legacy recovery network ports")]
 fn recover_legacy_online(
-    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+    board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     facts: &mut newt_native_storage::reading_state::StateFacts,
     credentials: &DeviceCredentials, min_suite: Suite, removal: &Removal, key: &Hash,
     stored: &mut journal::Stored, staging: &mut Staging,
@@ -357,7 +357,7 @@ fn recover_legacy_online(
     let mut cursor: Option<PassCursor> = None;
     let mut legacy_progress: Option<(u32, u32, u8)> = None;
     loop {
-        let recovered = online(board, frame, joined, floor, credentials, |link, io, room, scratch, entropy| {
+        let recovered = online(board, frame, joined, duty, credentials, |link, io, room, scratch, entropy| {
             let mut native = io.port();
             let mut card = Card {
                 native: &mut native, facts, state: FIRMWARE_STATE,
@@ -384,7 +384,7 @@ fn recover_legacy_online(
         break;
     }
     if matches!(staging.staged, removal::Stage::LegacyBeginReady) {
-        let began = online(board, frame, joined, floor, credentials, |link, io, room, scratch, entropy| {
+        let began = online(board, frame, joined, duty, credentials, |link, io, room, scratch, entropy| {
             let mut native = io.port();
             let mut card = Card {
                 native: &mut native, facts, state: FIRMWARE_STATE,
@@ -401,7 +401,7 @@ fn recover_legacy_online(
         }
     }
     if let removal::Stage::Abort(fence) = staging.staged {
-        staging.aborted = abort_online(board, frame, joined, floor, credentials, removal, &fence, stored);
+        staging.aborted = abort_online(board, frame, joined, duty, credentials, removal, &fence, stored);
     }
 }
 
@@ -409,10 +409,10 @@ fn recover_legacy_online(
 #[expect(clippy::too_many_arguments, reason = "shared cutover abort network call")]
 fn abort_online(
     board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts,
-    floor: Option<&Floor>, credentials: &DeviceCredentials, removal: &Removal,
+    duty: &HubDuty<'_>, credentials: &DeviceCredentials, removal: &Removal,
     fence: &Hash, stored: &journal::Stored,
 ) -> bool {
-    online(board, frame, joined, floor, credentials, |link, _, room, scratch, entropy| {
+    online(board, frame, joined, duty, credentials, |link, _, room, scratch, entropy| {
         removal::abort::<_, SdkP256, _>(link, credentials, entropy, removal, fence, room, scratch, stored)
     }).is_ok_and(|aborted| aborted.is_some())
 }
@@ -765,10 +765,10 @@ fn publish_and_adopt_cutover(
     let mut committed = None;
     let sealing_key = state.cutover_key(sdk).ok_or(copy.retry)?;
     paint(ui, frame, copy.finishing, false);
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, floor, facts| {
+    network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, duty, facts| {
         let Ok(mut entropy) = hub_entropy::open(joined) else { return; };
         let mut clock = HubClock(board.monotonic_clock());
-        let posted: Result<Option<Hash>, crate::update_https::hub::HubFailure> = update_https::with_hub_https(frame, floor, |http| {
+        let posted: Result<Option<Hash>, crate::update_https::hub::HubFailure> = update_https::with_hub_https(frame, duty, |http| {
             http.limit(90_000, &mut clock);
             http.hub_pass(&credentials.origin, &credentials.trust, &mut clock, |link| {
                 link.open()?;
@@ -833,18 +833,18 @@ pub(super) fn saved(package: &[u8]) -> Option<SavedCommit<'_>> {
 
 pub(super) fn online<'a, T>(
     board: &mut Board<'_>, frame: &mut Frame, joined: &'a mut (dyn OnlinePorts + 'a),
-    floor: Option<&Floor>, credentials: &DeviceCredentials,
-    duty: impl FnOnce(
+    duty: &HubDuty<'_>, credentials: &DeviceCredentials,
+    duty_work: impl FnOnce(
         &mut crate::update_https::hub::HubPass<'_>, &newt_native_io::UiIo,
         &mut hub_loan::Network<'_>, &mut [u8],
         &mut NetworkEntropy<RadioEntropy<hub_entropy::JoinedRadio<'a, dyn OnlinePorts + 'a>>>,
     ) -> Option<T>,
 ) -> Result<Option<T>, crate::update_https::hub::HubFailure> {
-    let mut duty = Some(duty);
+    let mut duty_work = Some(duty_work);
     let mut out = None;
-    online_dyn(board, frame, joined, floor, credentials, &mut |link, io, room, scratch, entropy| {
-        if let Some(duty) = duty.take() {
-            out = duty(link, io, room, scratch, entropy);
+    online_dyn(board, frame, joined, duty, credentials, &mut |link, io, room, scratch, entropy| {
+        if let Some(work) = duty_work.take() {
+            out = work(link, io, room, scratch, entropy);
         }
     })?;
     Ok(out)
@@ -853,8 +853,8 @@ pub(super) fn online<'a, T>(
 #[inline(never)]
 fn online_dyn<'a>(
     board: &mut Board<'_>, frame: &mut Frame, joined: &'a mut (dyn OnlinePorts + 'a),
-    floor: Option<&Floor>, credentials: &DeviceCredentials,
-    duty: &mut dyn FnMut(
+    duty: &HubDuty<'_>, credentials: &DeviceCredentials,
+    work: &mut dyn FnMut(
         &mut crate::update_https::hub::HubPass<'_>, &newt_native_io::UiIo,
         &mut hub_loan::Network<'_>, &mut [u8],
         &mut NetworkEntropy<RadioEntropy<hub_entropy::JoinedRadio<'a, dyn OnlinePorts + 'a>>>,
@@ -862,14 +862,14 @@ fn online_dyn<'a>(
 ) -> Result<(), crate::update_https::hub::HubFailure> {
     let Ok(mut entropy) = hub_entropy::open(joined) else { return Ok(()); };
     let mut clock = HubClock(board.monotonic_clock());
-    update_https::with_hub_https(frame, floor, |http| {
+    update_https::with_hub_https(frame, duty, |http| {
         http.limit(90_000, &mut clock);
         http.hub_pass(&credentials.origin, &credentials.trust, &mut clock, |link| {
             // TLS needs its deepest stack during the opening handshake. Do
             // that before lending the card and allocating the staging frames.
             link.open()?;
             let _ = board.with_reader_io(|panel, io| panel.with_parse(|loan| {
-                hub_loan::network_with(loan, |room, scratch| duty(link, io, room, scratch, &mut entropy))
+                hub_loan::network_with(loan, |room, scratch| work(link, io, room, scratch, &mut entropy))
             }));
             Ok(())
         })?
