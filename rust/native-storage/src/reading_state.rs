@@ -781,6 +781,20 @@ impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
         file_name::<N, M>(name, stats_namespace(name)).is_some_and(|file| self.file_at(&file) == Some(false))
     }
 
+    fn remove(&mut self, name: &str) -> bool {
+        let Some(file) = file_name::<N, M>(name, stats_namespace(name)) else {
+            return false;
+        };
+        if !self.mounted() {
+            return false;
+        }
+        let removed = matches!(self.io.call(|n| n.unlink(&file)), Ok(()) | Err(Error::Missing));
+        if !removed {
+            self.facts.note(self.io.errno);
+        }
+        removed
+    }
+
     /// A mounted card's answer whether a regular file is at `path`. No card,
     /// or a failed read, gives no answer.
     fn file_at(&mut self, path: &str) -> Option<bool> {
@@ -908,6 +922,13 @@ impl<'s, L: Backend, N: Native, M: StateMedium<N>> ReadingStateRouter<'s, L, N, 
     pub fn absent(&mut self, namespace: &str) -> bool {
         self.end();
         reading_state_namespace(namespace) && self.state.absent(namespace)
+    }
+
+    /// Remove reading-state `namespace`'s file. True once a mounted card
+    /// answers that it holds none.
+    pub fn remove(&mut self, namespace: &str) -> bool {
+        self.end();
+        reading_state_namespace(namespace) && self.state.remove(namespace)
     }
 
     /// A mounted card's answer whether a regular file, such as a book, is at

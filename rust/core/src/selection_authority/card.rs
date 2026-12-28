@@ -1,7 +1,7 @@
 //! Frozen cardSilent/checkSelection; physical effects are short required loans.
 use super::{SelectionAuthority, flag};
-use crate::{durable::{Backend, Load}, library_name::name_bytes, sd_resume::SdResumeRecord,
-    selected_book::SelectedBookStore};
+use crate::{durable::{Backend, Codec, Load}, library_name::name_bytes, sd_resume::SdResumeRecord,
+    selected_book::{SelectedBookCodec, SelectedBookStore}, sleep_intent::SleepResumeCodec};
 
 /// Boot's answer for a warm RTC selection checked against the mounted card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +87,37 @@ impl SelectionAuthority {
             self.set(flag::UNCONFIRMED | flag::COMMIT_OWED, true);
         }
         !silent
+    }
+    /// Whether the live selection is the book file `name`; FAT ignores case.
+    pub fn selects(&self, name: &[u8]) -> bool {
+        self.active() && self.identity.filename.eq_ignore_ascii_case(name)
+    }
+    /// Clears the card's records of book file `name` before the file goes, so a
+    /// power cut cannot leave them naming a missing book. False when the card
+    /// does not answer or refuses: the file must stay.
+    ///
+    /// The card's newest selection decides, not the live choice: they differ
+    /// after a refused save or an interrupted open. Only the resume record can
+    /// reach an older selection, so it always goes; without it, the next cold
+    /// boot opens Home. When the newest no longer holds the live book, its
+    /// commit is owed, so a removal the card refuses next does not lose it.
+    pub fn release_book<B: Backend>(&mut self, backend: &mut B, name: &[u8],
+        remove: &mut dyn FnMut(&mut B, &'static str) -> bool) -> bool {
+        let loaded = SelectedBookStore::new(backend).load();
+        let named = match &loaded {
+            Load::Loaded(newest) => newest.filename.eq_ignore_ascii_case(name),
+            Load::Failed => return false,
+            _ => self.selects(name),
+        };
+        let resume_removed = remove(backend, SleepResumeCodec::NAMESPACE);
+        let removed = resume_removed && (!named || remove(backend, SelectedBookCodec::NAMESPACE));
+        // Without a guaranteed resume record, only a matching newest slot can restore the live book.
+        if self.active() && ((named && removed) || !matches!(
+            if named && resume_removed { SelectedBookStore::new(backend).load() } else { loaded },
+            Load::Loaded(newest) if same_selection(&self.identity, &newest))) {
+            self.set(flag::COMMIT_OWED | flag::UNCONFIRMED, true);
+        }
+        removed
     }
     pub fn matches_durable_selection<B: Backend>(&self, backend: &mut B) -> bool {
         self.active() && matches!(SelectedBookStore::new(backend).load_book(self.book_id()),

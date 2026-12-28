@@ -120,7 +120,9 @@ pub struct Book {
     pub stats_back_mark: bool,
 }
 
-enum Request { Inspect, Remove { clear_selection: bool } }
+/// `release` clears the card's records of the book just before its file goes;
+/// false keeps the file.
+enum Request<'a> { Inspect, Remove { release: &'a mut dyn FnMut() -> bool } }
 
 struct Stop<'a, 'q> {
     queue: &'a UiQueue<'q>,
@@ -137,10 +139,6 @@ impl Control for Stop<'_, '_> {
 impl SourcePolicy for Stop<'_, '_> {
     fn cancelled(&self) -> bool { self.stopped() }
     fn result(&self, ok: bool) -> bool { ok && !self.stopped() }
-}
-
-fn unlink_optional(files: &Files<'_>, path: &CStr) -> bool {
-    matches!(files.unlink(path), Ok(()) | Err(newt_native_storage::Error::Missing))
 }
 
 const FINGERPRINT_WINDOW: u64 = 4096;
@@ -207,7 +205,7 @@ fn fingerprint(source: &mut Source<'_>, scratch: &mut [u8], out: &mut [u8; 32]) 
 impl Book {
     #[inline(never)]
     fn check(&mut self, io: &UiIo, ui: &mut Application<'_>, queue: &UiQueue<'_>,
-        scratch: &mut Frame, request: Request,
+        scratch: &mut Frame, request: Request<'_>,
     ) -> Option<()> {
         let stop = &Stop { queue, cadence: YieldCadence::new(), started: millis() };
         let catalog = ui.catalog.as_mut()?;
@@ -245,16 +243,8 @@ impl Book {
             page.describe(name, facts.size as u32);
         }
         if !source.still_bound(path) || !source.close() || stop.stopped() { return None; }
-        if let Request::Remove { clear_selection } = request {
-            // Clear durable selection/resume records before unlinking the EPUB so
-            // power loss after unlink cannot leave a selection naming a deleted file,
-            // and a failed state unlink aborts before removing the EPUB.
-            if clear_selection
-                && (!unlink_optional(&files, c"/newt-sd/Newt/State/newt-selected.nrs")
-                    || !unlink_optional(&files, c"/newt-sd/Newt/State/newt-resume.nrs"))
-            {
-                return None;
-            }
+        if let Request::Remove { release } = request {
+            if !release() { return None; }
             files.unlink(path).ok()?;
             for suffix in [b".nlc\0".as_slice(), b".nlc.tmp\0", b".cover-stage.tmp\0"] {
                 let mut cover = [0; 144];
@@ -394,11 +384,12 @@ impl Runtime {
         events: &Events<'_, '_>,
     ) -> bool {
         let VisitState::Details(mut book) = core::mem::take(&mut ui.visit) else { return false; };
-        let deleting_active = self.selection.active()
-            && book.name.eq_ignore_ascii_case(&self.selection.identity().filename);
-        let removed = home.with_storage_io(|home, io| {
-            self.idle_for_details() && book.mount == home.bus.board.sd_mount_generation()
-                && book.check(io, ui, events.queue, logical, Request::Remove { clear_selection: deleting_active }).is_some()
+        let name = book.name;
+        let deleting_active = self.selection.selects(&name);
+        let removed = self.with_store_io(home, |this, store, io, _log, board| {
+            this.idle_for_details() && book.mount == board.sd_mount_generation()
+                && book.check(io, ui, events.queue, logical, Request::Remove { release: &mut ||
+                    this.selection.release_book(store, &name, &mut |store, record| store.remove(record)) }).is_some()
         }).unwrap_or(false);
         if removed && deleting_active {
             use newt_core::save_notice::{ReaderIssue, ResumeIssue, SelectionIssue, SourceIssue};
@@ -418,6 +409,13 @@ impl Runtime {
             self.publish_notice_image(ui);
         }
         drop(book);
+        // The removal, or an earlier refused save, left the current book off
+        // the card. Save it now; if the card refuses, sleep retries.
+        if self.selection.commit_pending() {
+            self.commit_verified_image(home, events.action);
+            self.selection.publish_selection_notice(&mut self.saves);
+            self.publish_notice_image(ui);
+        }
         self.drop_to_books(home, ui, logical, events);
         if !removed { ui.library.message = Some(b"Delete unconfirmed. Check the SD card."); }
         true
