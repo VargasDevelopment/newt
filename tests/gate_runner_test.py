@@ -431,7 +431,7 @@ class PlanTests(unittest.TestCase):
                                'preview_reader_work_full_test.py',
                                'preview_reader_home_projection_test.py', 'preview_reader_wake_progress_test.py',
                                'preview_reader_upgrade_home_test.py',
-                               'preview_reader_finish_test.py', 'preview_reader_reimport_test.py',
+                               'preview_reader_finish_test.py --cases-only', 'preview_reader_reimport_test.py',
                                'preview_reader_reflow_test.py',
                                'preview_reader_work_test.py',
                                'preview_reader_inline_ascent_test.py',
@@ -566,6 +566,7 @@ class PlanTests(unittest.TestCase):
         fat_controls = 'reading_state_fat_test.py --controls-only'
         split_controls = {f'{script} --controls-only --part={part}/{count}'
                           for script, count in (('a4_stats_touch_test.py', 2), ('installer_test.py', 2),
+                                                ('preview_reader_finish_test.py', 2),
                                                 ('preview_reader_save_timeout_test.py', 2),
                                                 ('slot_vectors_test.py', 3))
                           for part in range(1, count + 1)}

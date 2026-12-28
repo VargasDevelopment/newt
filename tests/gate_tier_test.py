@@ -354,6 +354,59 @@ class ControlSelectionTests(unittest.TestCase):
             self.assertEqual(len(built), want_builds)
             self.assertEqual(len(ran), want_cases)
 
+    def test_preview_reader_finish_shards_keep_selected_controls(self):
+        root = gate_plan.ROOT
+        script = 'preview_reader_finish_test.py'
+        for included in ('all', '', script):
+            with self.subTest(included=included):
+                phases = [
+                    phase.name for index in range(7)
+                    for phase in gate_plan.host_phases(root, 'linux', False, included, (index, 7))[0]
+                    if any(Path(arg).name == script for arg in phase.command)
+                ]
+                expected = [f'{script} --cases-only']
+                if included:
+                    expected.extend(f'{script} --controls-only --part={part}' for part in ('1/2', '2/2'))
+                self.assertCountEqual(phases, expected)
+
+        sys.path.insert(0, str(root / 'tests'))
+        import preview_reader_finish_test as finish_test
+        parts = finish_test.CONTROL_PARTS
+        self.assertEqual(tuple(parts), ('1/2', '2/2'))
+        part_edits = {name: {(row[1], row[2], row[3]) for row in rows} for name, rows in parts.items()}
+        self.assertFalse(part_edits['1/2'] & part_edits['2/2'])
+        self.assertEqual(len(finish_test.CONTROLS), 14)
+        for part, want_builds, want_cases in ((None, 14, 15), ('1/2', 7, 7), ('2/2', 7, 8)):
+            built, ran = [], []
+            def fake_control(edits):
+                built.append(tuple(edits))
+                return Path(f'/fake/{len(built)}')
+            def fake_case(binary):
+                ran.append(binary)
+                return 'mutation noticed'
+            def fake_witness(binary):
+                ran.append(binary)
+                # Witness build precedes the mutated build for this case.
+                return None if built[-1][0][2].endswith('let finish = mark == StatsMark::Finished;') else 'mutation noticed'
+            patched_parts = {
+                name: tuple(
+                    (fake_witness
+                     if case is finish_test.last_page_fast_open_preserves_requested_mark else fake_case,
+                     src, old, new)
+                    for case, src, old, new in rows
+                )
+                for name, rows in parts.items()
+            }
+            with (
+                patch.object(finish_test, 'CONTROL_PARTS', patched_parts),
+                patch.object(finish_test, 'CONTROLS', tuple(row for rows in patched_parts.values() for row in rows)),
+                patch.object(finish_test, 'last_page_fast_open_preserves_requested_mark', fake_witness),
+                patch.object(finish_test.rust_preview, 'control', side_effect=fake_control),
+            ):
+                finish_test.run_controls(part)
+            self.assertEqual(len(built), want_builds)
+            self.assertEqual(len(ran), want_cases)
+
     def test_foundation_shards_keep_each_selected_campaign_once(self):
         root = gate_plan.ROOT
         owners = gate_tier.changed_tests(root, ['rust/tests/stats_controls.py'])
