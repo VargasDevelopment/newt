@@ -302,7 +302,7 @@ def main():
                 (3, "overflow", "    xQueueReset(queue);", "", "wrong panel event"),
                 (3, "excursion", "if (coalescing && different(farthest, point)) send(Kind::Down, now, farthest);",
                  "", "lost swipe under load"),
-                (3, "burst", "Capacity - (3 + 2 * 4 + 1)", "Capacity / 2", "burst displaced Home"),
+                (3, "burst", "Capacity - (3 + 5 * 4 + 1)", "Capacity / 2", "burst displaced Home"),
                 (3, "hold", "HomeHoldMs = 700", "HomeHoldMs = 690", "phantom panel event"),
                 (3, "armed-wrap", "return (now - from_ms) < 0x80000000u;", "return now >= from_ms;",
                  "wrong armed panel event"),

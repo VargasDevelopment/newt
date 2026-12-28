@@ -72,10 +72,10 @@ bool panel_continues(Frame active, Frame current) {
 
 constexpr uint32_t SampleMs = 8;
 constexpr uint32_t HomeHoldMs = 700;
-constexpr size_t Capacity = 16;
-// Room to finish this swipe (peak, endpoint, lift), two more contacts
+constexpr size_t Capacity = 32;
+// Room to finish this swipe (peak, endpoint, lift), five more contacts
 // (down, peak, endpoint, lift each) and Home while the display blocks.
-constexpr size_t MotionLimit = Capacity - (3 + 2 * 4 + 1);
+constexpr size_t MotionLimit = Capacity - (3 + 5 * 4 + 1);
 StaticQueue_t queue_storage;
 alignas(Event) uint8_t events[Capacity * sizeof(Event)];
 QueueHandle_t queue;
