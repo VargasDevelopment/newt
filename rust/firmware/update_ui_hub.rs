@@ -3,6 +3,7 @@
 use super::{Action, Board, Error, Events, Frame, PaintTouch, ImageError, ModeUi, Parts, TouchContinuity, UpdateView, frame, input};
 use crate::hub_buttons::HubButtons;
 use newt_core::frame::InteractionModality;
+use newt_hub_protocol::device::credentials::Origin;
 use newt_system_ui::{ButtonStyle, Card, HitTargetSink, ListRow, PageList, RowEnd, SystemBar, SystemButtons, SystemPage,
     PAGE_BODY_TOP, PAGE_BOTTOM, PAGE_LEFT, PAGE_TITLE_TOP, PAGE_WIDTH};
 
@@ -230,12 +231,15 @@ impl Parts<'_, '_> {
 
     #[inline(never)]
     fn paint_hub_notice(&mut self, board: &mut Board<'_>, logical: &mut Frame, message: &[u8],
-        buttons: SystemButtons<'static>, radio_on: bool, done: bool, interactive: bool,
+        buttons: SystemButtons<'static>, radio_on: bool, done: bool, interactive: bool, origin: Option<&Origin>,
     ) -> Result<(), Error> {
         self.paint_body_core(board, Some(logical), 0, radio_on, PaintTouch::Detached, false,
             &mut |bar, frame, displayed| {
                 let mut page = SystemPage::primary(Some(frame), bar, buttons, Some(b"Sync"), hub_targets(displayed, interactive));
                 page.canvas().paragraph(PAGE_LEFT, PAGE_BODY_TOP, Some(message), 24, PAGE_WIDTH, PAGE_BOTTOM);
+                if let Some(origin) = origin {
+                    newt_device_ui::draw_sync_origin(page.canvas(), origin.as_str());
+                }
                 if done { page.confirm_row(b"Done", || PAGE_BODY_TOP + 350); }
                 interactive
             })
@@ -243,7 +247,7 @@ impl Parts<'_, '_> {
 
     pub(crate) fn paint_hub_setup(&mut self, board: &mut Board<'_>, logical: &mut Frame, message: &[u8], done: bool) -> Result<(), Error> {
         let buttons = if done { SystemButtons::back_confirm(b"Back", Some(b"Done")) } else { SystemButtons::none() };
-        self.paint_hub_notice(board, logical, message, buttons, false, done, true)
+        self.paint_hub_notice(board, logical, message, buttons, false, done, true, None)
     }
     pub(crate) fn paint_hub_code(
         &mut self, board: &mut Board<'_>, logical: &mut Frame,
@@ -369,13 +373,21 @@ impl Parts<'_, '_> {
             editor_controls(&mut page, last);
         })
     }
-    pub(crate) fn paint_hub_progress(&mut self, board: &mut Board<'_>, logical: &mut Frame, message: &[u8], radio_on: bool) -> Result<(), Error> {
-        self.paint_hub_notice(board, logical, message, SystemButtons::none(), radio_on, false, false)
+    pub(crate) fn paint_hub_online(&mut self, board: &mut Board<'_>, logical: &mut Frame,
+        message: &[u8], origin: Option<&Origin>,
+    ) -> Result<(), Error> {
+        self.paint_hub_notice(board, logical, message, SystemButtons::none(), true, false, false, origin)
     }
 
-    pub(crate) fn paint_hub_wait(&mut self, board: &mut Board<'_>, logical: &mut Frame, message: &[u8]) -> Result<(), Error> {
+    pub(crate) fn paint_hub_progress(&mut self, board: &mut Board<'_>, logical: &mut Frame, message: &[u8], radio_on: bool) -> Result<(), Error> {
+        self.paint_hub_notice(board, logical, message, SystemButtons::none(), radio_on, false, false, None)
+    }
+
+    pub(crate) fn paint_hub_wait(&mut self, board: &mut Board<'_>, logical: &mut Frame,
+        message: &[u8], origin: Option<&Origin>,
+    ) -> Result<(), Error> {
         let buttons = SystemButtons::back_only(b"Back");
-        self.paint_hub_notice(board, logical, message, buttons, false, false, true)
+        self.paint_hub_notice(board, logical, message, buttons, false, false, true, origin)
     }
     pub(crate) fn paint_remove(&mut self, board: &mut Board<'_>, frame: &mut Frame, labels: &[[u8; 9]],
         focus: usize, confirmation: bool) -> Result<(), Error> {

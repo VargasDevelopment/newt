@@ -431,6 +431,13 @@ fn diagnostics(frame: Option<&mut Frame>, bar: &SystemBar, info: &DeviceInfo<'_>
     }
     boot_notes(c, PAGE_BODY_TOP + 422, info);
 }
+/// The firmware passes only the protocol's validated Origin. Keep the whole
+/// authority visible, including a private Hub's port, even on a narrow page.
+#[cfg(feature = "hub")]
+pub fn draw_sync_origin(canvas: &mut UiCanvas<'_>, origin: &str) -> bool {
+    canvas.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 44, Some(origin.as_bytes()), 22, PAGE_WIDTH, PAGE_BOTTOM)
+}
+
 /// Scratch is independently borrowed; aliasing the output cannot be expressed.
 pub fn render_device_ui(
     state: &AppState,
@@ -533,7 +540,8 @@ pub fn render_device_ui_to(
                 SyncSetup::Off => b"Sync is disabled. To start over, forget Sync and set up again.",
                 SyncSetup::Unavailable => b"Can't verify Sync details. Check the card and try again.",
                 SyncSetup::Details => b"Newt details are missing. Choose Restore Newt details to check the card.",
-                _ => return,
+                SyncSetup::Main | SyncSetup::MainUpgrade | SyncSetup::On =>
+                    b"To sync now, open a book and choose Sync in the reading menu.",
             };
             let y = list.note_top(count) + if state.sync_tag.is_some() { 55 } else { 0 };
             page.canvas().paragraph(PAGE_LEFT, y, Some(note), 22, PAGE_WIDTH, PAGE_BOTTOM);
@@ -642,6 +650,51 @@ mod touch_tests {
         assert_eq!(device_page(&state), DevicePage::HolidayOutfits);
         assert!(newt_core::app::dispatch(&mut state, Action::Back));
         assert_eq!(device_page(&state), DevicePage::SleepScreen);
+    }
+
+    #[cfg(feature = "hub")]
+    #[test]
+    fn sync_origin_fits_even_with_a_maximum_length_host_and_port() {
+        // The protocol permits 253 DNS bytes. Use wide glyphs in every label.
+        let mut longest = [b'w'; 267];
+        longest[..8].copy_from_slice(b"https://");
+        for dot in [71, 135, 199] { longest[dot] = b'.'; }
+        longest[261..].copy_from_slice(b":65535");
+        for origin in ["https://hub.readnewt.com", "https://hub-founder.readnewt.com",
+            "https://[::1]:8443", core::str::from_utf8(&longest).unwrap()] {
+            assert!(draw_sync_origin(&mut UiCanvas::portrait(None), origin));
+            assert!(UiCanvas::portrait(None).paragraph(26, PAGE_BODY_TOP + 44, Some(origin.as_bytes()), 22, 428, PAGE_BOTTOM));
+        }
+    }
+
+    #[cfg(feature = "hub")]
+    #[test]
+    fn active_sync_shows_where_to_sync_now_below_the_device_tag() {
+        let hint = b"To sync now, open a book and choose Sync in the reading menu.".as_slice();
+        for (setup, settings_notice, note) in [
+            (SyncSetup::Main, SettingsNotice::None, hint),
+            (SyncSetup::MainUpgrade, SettingsNotice::None, hint),
+            (SyncSetup::On, SettingsNotice::None, hint),
+            (SyncSetup::On, SettingsNotice::SyncNotStarted, b"Save unconfirmed. Sync setup didn't start."),
+        ] {
+            let mut frame = [0; FRAME_BYTES];
+            let state = AppState {
+                screen: Screen::Device, row_open: true, settings_row: SettingsRow::Sync,
+                sync_setup: setup, settings_notice, sync_tag: Some(1234), ..AppState::default()
+            };
+            render_device_ui(&state, &DeviceInfo::default(), &SystemBar::default(), Some(&mut frame),
+                TimeZone::default(), None, BuildIdentity::default(), SleepScreenChoices::default(),
+                TestBuilds::default(), HolidayOutfits::default());
+            let count = setup.rows().len() as u32;
+            let top = PageList::new(PAGE_BODY_TOP, count, None).note_top(count) + 55;
+            let mut expected = [0; FRAME_BYTES];
+            let mut canvas = UiCanvas::portrait(Some(&mut expected));
+            assert!(canvas.paragraph(PAGE_LEFT, top, Some(note), 22, PAGE_WIDTH, PAGE_BOTTOM));
+            assert!(UiCanvas::portrait(None).paragraph(26, top, Some(note), 22, 428, PAGE_BOTTOM));
+            let stride = newt_core::frame::WIDTH / 8;
+            let area = top as usize * stride..PAGE_BOTTOM as usize * stride;
+            assert!(frame[area.clone()] == expected[area], "{setup:?}");
+        }
     }
 
     #[test]

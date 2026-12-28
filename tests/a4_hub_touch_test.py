@@ -496,6 +496,33 @@ def cancel_waits(world, *, negative_controls):
             serial = tap_wait(firmware, request, touch)
             assert "Fixture wait: Pairing cancelled." in serial, serial
     print("PASS A4 Back and Home cancel both joiner relay wait and connecting to the main Newt", flush=True)
+
+    # Exercise both progress paints without a server. Only FinishJoin offers Back.
+    setup_entry = (*WAIT_ENTRY[:2], WAIT_ENTRY[2].replace(
+        "        let message = if file_free_join { CONNECTING_MAIN } else { WAITING_FOR_MAIN };",
+        '''        use newt_hub_protocol::device::{activation::BEFORE_JOIN, credentials::Trust};
+        let address = "https://private.example.com:8443";
+        let secrets = DeviceSecrets { signing: [1; 32].into(), service: [2; 32].into(), wrap: [3; 32].into() };
+        let credentials = DeviceCredentials::new(address, Trust::Pin([4; 32]), [5; 16], [6; 16],
+            secrets, BEFORE_JOIN).unwrap();
+        let screen = if file_free_join { NetworkScreen::Contact(&credentials.origin) }
+            else { NetworkScreen::FinishJoin(&credentials.origin) };''',
+    ).replace("NetworkScreen::Cancellable(message)", "screen").replace(
+        "        if let Err(error) = report { ended = error; }",
+        '''        report.unwrap();
+        let mut expected = [0; newt_core::frame::FRAME_BYTES];
+        let mut canvas = newt_ui_canvas::UiCanvas::portrait(Some(&mut expected));
+        assert!(newt_device_ui::draw_sync_origin(&mut canvas, address));
+        let start = (newt_system_ui::PAGE_BODY_TOP + 44) as usize * newt_core::frame::WIDTH / 8;
+        assert!(frame[start..] == expected[start..]);''',
+    ))
+    setup = rust_preview.control([setup_entry], a4=True)
+    assert "Fixture wait: Pairing timed out." in tap_wait(setup, JOIN, BACK)
+    for touch in (BACK, home_key):
+        serial = tap_wait(setup, SETUP, touch)
+        assert "Fixture wait: Pairing cancelled." in serial, serial
+    print("PASS A4 Hub address on contact and enrollment, with Back and Home during enrollment", flush=True)
+
     if negative_controls:
         inert = rust_preview.control([WAIT_ENTRY, (
             "update_ui_hub.rs", '        let buttons = SystemButtons::back_only(b"Back");',
