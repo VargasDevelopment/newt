@@ -175,8 +175,11 @@ impl Runtime {
         logical: &mut Frame, events: &mut Events<'_, '_>,
     ) -> Option<bool> {
         if let Some((asked, target, page)) = self.hub.landing.take() {
+            let notice_before = (ui.info.storage(), ui.info.page_save_unconfirmed());
             self.hub_land_image(home, ui, logical, events, asked, target, page);
-            return Some(false);
+            self.publish_notice_image(ui);
+            let notice_changed = notice_before != (ui.info.storage(), ui.info.page_save_unconfirmed());
+            return Some(notice_changed || !self.opened());
         }
         if !self.hub.owed || self.reader_ui.panel != ReaderPanel::Page { return None; }
         // An open's verification runs after its first draw; ask only once it
