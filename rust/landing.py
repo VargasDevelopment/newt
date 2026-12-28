@@ -11,8 +11,7 @@ import time
 
 SDK_PIN = '7f4a08f4dea9585d3ed441cc739c76d51e28a1c7'
 HOST = 'x86_64-unknown-linux-gnu'
-# Exact count of the workspace's host tests, so a test that stops running fails landing.
-PORTABLE_TESTS = 1135
+PORTABLE_MANIFEST = Path('rust') / 'portable-tests.txt'
 A4_SHELF_TESTS = 17
 RV32 = 'riscv32imc-unknown-none-elf'
 FEATURES = 'dev-usb,wifi-update,embedded-sample'
@@ -53,6 +52,82 @@ def sdk_inputs(root):
                 support.require(support.digest(sdk / name) == expected, 'native licence source changed')
                 sources[name] = expected
     return {'vendor/freeink-sdk/' + name: sha for name, sha in sources.items()}
+
+
+def portable_targets(ws, lines, stderr):
+    """Cargo reports artifacts on stdout and execution order on stderr."""
+    binaries = {}
+    for line in lines:
+        message = json.loads(line)
+        if message['reason'] == 'build-finished' and message['success']:
+            break
+        if message['reason'] == 'compiler-artifact' and message['executable'] and message['profile']['test']:
+            crate = Path(message['manifest_path']).parent.relative_to(ws)
+            target = message['target']
+            binaries[message['executable']] = f"{crate}::{target['kind'][0]}::{target['name']}"
+    else:
+        raise RuntimeError('missing portable Cargo build result')
+
+    targets = []
+    docs = 0
+    for line in stderr.splitlines():
+        line = line.strip()
+        if line.startswith('Running '):
+            match = re.fullmatch(r'Running .+ \((.+)\)', line)
+            if not match or match[1] not in binaries:
+                raise RuntimeError(f'unknown portable test binary: {line}')
+            targets.append(binaries.pop(match[1]))
+        elif line.startswith('Doc-tests '):
+            docs += 1
+    if binaries or len(targets) != len(set(targets)):
+        raise RuntimeError('missing or duplicate portable test target')
+    return targets, docs
+
+
+def portable_tests(ws, stdout, stderr):
+    lines = iter(filter(None, stdout.splitlines()))
+    targets, docs = portable_targets(ws, lines, stderr)
+    # Cargo runs binaries first. Rustdoc can emit one or two reports per crate,
+    # but its names already include the workspace-relative source path.
+    tests = []
+    reports = merged = 0
+    for line in lines:
+        if reports > len(targets) and line.startswith('all doctests ran in '):
+            merged += 1
+            continue
+        start = re.fullmatch(r'running (\d+) tests?', line)
+        if not start:
+            raise RuntimeError(f'unexpected portable test output: {line}')
+        target = targets[reports] if reports < len(targets) else 'doc'
+        reports += 1
+        count = int(start[1])
+        for _ in range(count):
+            result = next(lines, '')
+            passed = re.fullmatch(r'test (.+) \.\.\. ok', result)
+            if not passed:
+                raise RuntimeError(f'missing or non-passing portable test in {target}: {result}')
+            tests.append(f'{target}::{passed[1]}')
+        summary = next(lines, '')
+        expected = f'test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;'
+        if not summary.startswith(expected):
+            raise RuntimeError(f'incomplete portable result for {target} ({count} passes): {summary}')
+    if not docs <= reports - len(targets) <= docs + merged or merged > docs:
+        raise RuntimeError(f'got {reports} portable reports for {len(targets)} binaries and {docs} doctest crates')
+    if not tests or len(tests) != len(set(tests)):
+        raise RuntimeError('empty or duplicate portable test names')
+    return sorted(tests)
+
+
+def require_portable_tests(path, tests):
+    expected = path.read_text() if path.exists() else ''
+    if expected != '\n'.join(tests) + '\n':
+        recorded = set(expected.splitlines())
+        missing = sorted(recorded.difference(tests))
+        extra = sorted(set(tests) - recorded)
+        details = [*(f'missing: {name}' for name in missing), *(f'unexpected: {name}' for name in extra)]
+        raise RuntimeError('\n'.join([
+            'Portable tests differ from the sorted rust/portable-tests.txt manifest.', *details,
+            'For intentional changes, run: python3 -B rust/landing.py --update-portable-tests']))
 
 
 def require_tests(support, output, expected, *, filtered=False):
@@ -133,13 +208,22 @@ def native_forwarding(checker, support, runner, snapshot):
             runner.extra_seals = ()
 
 
-def check(checker, before, snapshot, identity):
+def check(checker, before, snapshot, identity, *, update_portable_tests=False):
     output = checker.BUILD / 'landing.json'
     # An interrupted rerun cannot leave an old receipt looking like this run passed.
     output.unlink(missing_ok=True)
     support = load('landing_support', snapshot / 'rust/tests/inflate/run_support.py')
     support.ROOT = checker.ROOT
     tools = support.verify_tools()
+
+    def verify_inputs():
+        expected_toolchain = json.loads((snapshot/'rust/toolchain.json').read_text())
+        support.require(checker.toolchain.verify_installed(expected_toolchain) == identity,
+                        'Installed Rust toolchain changed during landing')
+        checker.verify_sources(before)
+        support.verify_source_inventory(snapshot, before)
+        support.close_sources(checker._command_seals)
+
     with checker.tempfile.TemporaryDirectory(prefix='landing-', dir=checker.SCRATCH) as directory:
         class SealedRun(support.Run):
             extra_seals = ()
@@ -168,8 +252,17 @@ def check(checker, before, snapshot, identity):
         # phase: with it, landing exceeded the per-phase CPU budget (#337).
         portable = runner.cargo(ws, host_target, 'test', '--workspace',
                                 '--exclude', 'newt-app-image', '--exclude', 'newt-native-input-owner',
-                                '--target', HOST)
-        require_tests(support, portable, PORTABLE_TESTS)
+                                '--target', HOST, '--message-format=json-render-diagnostics')
+        log = runner.commands[-1]['log']
+        tests = portable_tests(ws, portable, (runner.output / f'{log}.stderr').read_text())
+        if update_portable_tests:
+            verify_inputs()
+            temporary = runner.output / PORTABLE_MANIFEST.name
+            temporary.write_text('\n'.join(tests) + '\n')
+            temporary.replace(checker.ROOT / PORTABLE_MANIFEST)
+            print(f'Updated {PORTABLE_MANIFEST} ({len(tests)} tests). Review the diff before committing.')
+            return
+        require_portable_tests(snapshot / PORTABLE_MANIFEST, tests)
         record_save = runner.cargo(ws, host_target, 'test', '-p', 'newt-core',
                                    '--test', 'record_save', '--target', HOST)
         require_tests(support, record_save, 1)
@@ -220,7 +313,7 @@ def check(checker, before, snapshot, identity):
             'omitted': ['mutation controls', '20-family gate', 'SDK image/link', 'hardware',
                         'landing contract test (own gate phase)'],
             'source_sha256': before, 'toolchain': identity, 'sdk_pin': SDK_PIN,
-            'portable': {'passed_tests': PORTABLE_TESTS, 'excluded': ['newt-app-image', 'newt-native-input-owner']},
+            'portable': {'passed_tests': len(tests), 'excluded': ['newt-app-image', 'newt-native-input-owner']},
             'a4_shelf': {'passed_tests': A4_SHELF_TESTS},
             'foundation': {'comparisons': len(cases), 'independent_checks': True,
                            'host_binary_sha256': checker.digest(binary)},
@@ -238,13 +331,14 @@ def check(checker, before, snapshot, identity):
         for path in runner.output.iterdir():
             if path.is_file() and path.suffix in ('.stdout', '.stderr', '.json'):
                 checker.shutil.copyfile(path, logs/path.name)
-        expected_toolchain = json.loads((snapshot/'rust/toolchain.json').read_text())
-        support.require(checker.toolchain.verify_installed(expected_toolchain) == identity,
-                        'Installed Rust toolchain changed during landing')
-        checker.verify_sources(before)
-        support.verify_source_inventory(snapshot, before)
-        support.close_sources(checker._command_seals)
+        verify_inputs()
         temporary = output.with_suffix('.json.partial')
         temporary.write_text(json.dumps(evidence, indent=2)+'\n')
         temporary.replace(output)
     print(f'PASS bounded Rust landing (not complete Rust gate): {output}', flush=True)
+
+
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
+    import check as checker
+    checker.main(['--landing', *sys.argv[1:]])

@@ -55,7 +55,8 @@ The same selection includes Rust test packets and top-level validation/config
 inputs under `rust/`, plus `rust-health/`. A family owns its adapter and packet;
 named shared inputs select every family that uses them. Unowned inputs select
 all controls. The two A4 repaint tests also run their controls for changes to
-`rust/landing.py`, `rust/salamander/input/touch_dispatch.rs` or files under
+`rust/landing.py`, `rust/portable-tests.txt`,
+`rust/salamander/input/touch_dispatch.rs` or files under
 `rust/device-ui/src/reading_history/`.
 
 A4 touch-only acceptance runs all seven journeys together so the inventory
@@ -65,8 +66,8 @@ can check every visit. Its inventory and time zone controls run for changes to
 a separate phase for changes to `rust/reader-ui/` or `rust/tiny-app/`. Each
 mutation gets its own preview binary. The second phase imports the acceptance
 journeys, so changing the acceptance script selects both sets of controls.
-Changing `rust/landing.py` also selects both. Other Rust product source changes
-alone do not select mutation controls.
+Changing `rust/landing.py` or `rust/portable-tests.txt` also selects both.
+Other Rust product source changes alone do not select mutation controls.
 
 To run every A4 touch-only acceptance control by hand, run both commands.
 

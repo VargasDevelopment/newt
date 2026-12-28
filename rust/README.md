@@ -45,13 +45,19 @@ check (`rust/check.py --landing`), `rust/tests/landing_test.py` (contract and
 source-privacy checks), the Rust test families, and `rust/check.py --target-probes`.
 `rust/check.py --landing` runs:
 
-- all portable workspace unit tests;
+- all portable workspace tests, checked by name against [portable-tests.txt](portable-tests.txt);
 - the 60,368 foundation comparisons, including independent record, calendar,
   corruption, restart and publication assertions;
 - 55 forwarding cases through the native boundary and retained witnesses;
 - a full-feature RV32 application archive build.
 
-Its `.build/rust/landing.json` receipt records `complete_rust_gate: false`
+After intentionally adding, removing or renaming portable tests, run
+`python3 -B rust/landing.py --update-portable-tests` from the checkout root.
+Review the sorted diff, including any changes to doctest line numbers, and
+commit it with the tests. This runs only the portable suite and writes no
+landing receipt.
+
+The `.build/rust/landing.json` receipt records `complete_rust_gate: false`
 because an archive build is not a firmware link or hardware check. The
 standalone Rust runner also supports:
 
