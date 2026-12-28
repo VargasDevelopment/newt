@@ -32,19 +32,20 @@ pub fn stop() -> ! { crate::stop() }
 
 /// The caller's actual reader preparation closes its source/session and all
 /// derived I/O before returning the record. This fixed image boundary never
-/// resumes the task after rails or wake configuration have been committed.
+/// resumes the task after rails or wake configuration have been committed: it
+/// returns only when Power capture or the wake pin could not be set up.
 pub(crate) fn enter_sleep_quiesced<'sdk>(home: &mut Home<'sdk>, input: &QuiescedInput<'_>,
     power_press: Option<&mut PowerPress<'_>>,
     queued_wake: bool,
     #[cfg(feature = "dev-usb")] tail: SleepTail,
     prepare: &mut dyn FnMut(&mut Home<'sdk>, &dyn Fn() -> bool) -> PreparedSleep,
-) -> bool {
-    let Some(power_press) = power_press else { return false; };
+) {
+    let Some(power_press) = power_press else { return; };
     // SAFETY: the task is suspended and the scoped Power handler only samples
     // the pin. No frame or parser loan reaches this boundary.
     unsafe { home.bus.board.wait_power_release(input); }
     // SAFETY: the same physical-input barrier remains live through reset.
-    if !unsafe { home.bus.board.arm_power_wake_pin_available(input) } { return false; }
+    if !unsafe { home.bus.board.arm_power_wake_pin_available(input) } { return; }
     let prepared = prepare(home, &|| queued_wake || power_press.requested());
     let mut retained = prepared.record;
     let _written = home.write_retained_sleep(&retained).is_ok();

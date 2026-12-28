@@ -15,7 +15,7 @@ from gate_tier import negative_controls
 from a4_clock_update_test import BACK, CONFIRM, OPEN_UPDATE, settings_row
 from a4_touch_journey_test import panel_tap
 
-POWER = 6
+NEXT, POWER = 3, 6
 OPEN_BOOK = (panel_tap(110, 660), panel_tap(390, 250))
 RESTORE = ("home_startup.rs",
            "        #[cfg(feature = \"a4\")]\n        self.light.restore(&mut NvsBlobBackend::new(&mut self.nvs), &mut self.bus.board);\n",
@@ -25,19 +25,19 @@ POLL = ("app_runtime/run_loop.rs",
         "            home.light.poll(home.bus.board.millis(), &mut home.bus.board);\n        }\n",
         "")
 DARKEN = ("app_runtime/run_loop.rs",
-          "            if action == Action::Sleep { home.light.darken(&mut home.bus.board); }\n", "            {}\n")
-DARKEN_LATE = ("app_runtime/run_loop.rs", "    let entered = task.with_suspended(|suspended, input| newt_c3_board",
+          "        home.light.darken(&mut home.bus.board);\n", "        let _ = home;\n")
+DARKEN_LATE = ("app_runtime/run_loop.rs", "    task.with_suspended(|suspended, input| newt_c3_board",
                "    home.light.darken(&mut home.bus.board);\n"
-               "    let entered = task.with_suspended(|suspended, input| newt_c3_board")
-RELIGHT = ("app_runtime/run_loop.rs",
-           "            #[cfg(feature = \"a4\")]\n            home.light.cancel(&mut home.bus.board);\n", "")
+               "    task.with_suspended(|suspended, input| newt_c3_board")
+DARKEN_ALWAYS = ("app_runtime/run_loop.rs", "(action == Action::Sleep).then(|| SleepAttempt::begin(",
+                 "true.then(|| SleepAttempt::begin(")
+RELIGHT = ("app_runtime/run_loop.rs", "        self.abandon(home);\n", "        let _ = self;\n")
 # No scripted card fault reaches the reader's failed exit from a settled page, so this build forces it.
 FAILED_EXIT = ("reader_image_action.rs",
                "match self.operate_action_image(home, ui, logical, events, action, cache_first) {",
                "match if action == Action::Sleep { Err(crate::reader_book::BookFailure::Source) }\n"
                "                else { self.operate_action_image(home, ui, logical, events, action, cache_first) } {")
-STAY_DARK = ("app_runtime/run_loop.rs", "if action == Action::Sleep && ui.app.screen != Screen::Sleeping {",
-             "if false && action == Action::Sleep && ui.app.screen != Screen::Sleeping {")
+STAY_DARK = ("app_runtime/run_loop.rs", "{ attempt.abandon(home); }", "{ let _ = attempt; }")
 SLEEP_TRACE = {"a4.frontlight.trace": 1, "card.trace": "/newt-sd", "card.trace.panel": 1, "card.trace.calls": 1,
                "card.trace.time": 1}
 # The sample book's title record. Refusing its first save leaves the retry to the reader's exit.
@@ -139,17 +139,17 @@ def check_update(firmware, world):
     assert (world / "nvs/newt_light/slot0").read_bytes() == on
 
 
-def press_power(firmware, world, fault):
-    """Open a book from Home, then press Power; returns the trace from that press on."""
+def press(firmware, world, keys, fault):
+    """Open a book from Home, then press `keys`; returns the trace from the first press on."""
     folder = prepare(world, [LIT])
     preview_driver.write_conf(world, {"a4.frontlight": "present", **SLEEP_TRACE,
                                       "store.refuse": f"card-write:{TITLE}", **fault})
     (world / "touch.txt").write_text("".join("%d %d %d\n" % tap for tap in OPEN_BOOK))
     (world / "card-trace.txt").unlink(missing_ok=True)
-    rust_preview.run(firmware, world, (10, 11, POWER))
-    assert [p.read_bytes() for p in sorted(folder.glob("slot*"))] == [LIT], "sleep changed the newt_light record"
+    rust_preview.run(firmware, world, (10, 11, *keys))
+    assert [p.read_bytes() for p in sorted(folder.glob("slot*"))] == [LIT], "a press changed the newt_light record"
     rows = [line.split()[1:] for line in (world / "card-trace.txt").read_text().splitlines()]
-    return rows[max(at for at, row in enumerate(rows) if row[0] == "physical") + 1:]
+    return rows[next(at for at, row in enumerate(rows) if row[0] == "physical") + 1:]
 
 
 def add_sample_book(firmware, world):
@@ -163,7 +163,7 @@ def check_sleep(firmware, world):
     """Power puts the light out before any card write or paint, and it comes back if sleep is refused."""
     add_sample_book(firmware, world)
     for fault in ({}, {"sleep.refuse_wake": "1"}):
-        rows = press_power(firmware, world, fault)
+        rows = press(firmware, world, (POWER,), fault)
         steps = [row[0] for row in rows]
         painted = next(at for at, step in enumerate(steps) if step.startswith(("binary-", "gray-")))
         off = steps.index("light-off") if "light-off" in steps else len(steps)
@@ -177,6 +177,12 @@ def check_sleep(firmware, world):
             assert light(world)[0] is None, "sleep left the light on"
         elif light(world)[0] != WARM_80:
             return "a refused sleep left the light off"
+        else:
+            assert steps.count("light-on") == 1, "a refused sleep relit the light more than once"
+    rows = press(firmware, world, (NEXT, BACK), {})
+    assert sum(row[0].startswith("binary-") for row in rows) > 1, "the page turn and Back never painted"
+    if any(row[0].startswith("light-") for row in rows):
+        return "a press other than Power switched the light"
     return None
 
 
@@ -235,11 +241,12 @@ def main():
     with host_common.native_fixture_root() as world:
         failure = check_sleep(firmware, world)
         assert failure is None, failure
-    print("PASS Virtual A4 sleep darkens the light before its paint and card writes; a refused sleep relights it")
+    print("PASS Virtual A4 sleep darkens the light before its paint and card writes; a refused sleep relights it once; other presses leave it alone")
     if negative_controls(__file__):
         for edits, expected in (([DARKEN], "the sleep picture painted under a running light"),
                                 ([DARKEN, DARKEN_LATE], "Power wrote to the card under a running light"),
-                                ([RELIGHT], "a refused sleep left the light off")):
+                                ([RELIGHT], "a refused sleep left the light off"),
+                                ([DARKEN_ALWAYS], "a press other than Power switched the light")):
             control = rust_preview.build(edits, a4=True)
             with host_common.native_fixture_root() as world:
                 assert check_sleep(control, world) == expected, expected
@@ -248,9 +255,10 @@ def main():
             control = rust_preview.build(edits, a4=True)
             with host_common.native_fixture_root() as world:
                 add_sample_book(control, world)
-                steps = [row[0] for row in press_power(control, world, {})]
+                steps = [row[0] for row in press(control, world, (POWER,), {})]
                 assert "light-off" in steps and "sleep" not in steps, "the failed exit still slept"
                 assert light(world)[0] == left, "a failed exit's light"
+                assert steps.count("light-on") == (left is not None), "a failed exit's relights"
         print("PASS a reader exit that fails instead of sleeping relights the frontlight, with its negative control")
 
 
