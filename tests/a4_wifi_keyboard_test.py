@@ -342,94 +342,110 @@ def usb_keyboard(firmware):
     print("PASS USB A4 separate Wi-Fi boot accepts keyboard taps and keeps FRAME private")
 
 
-def main():
+CONTROL_PARTS = ("1/2", "2/2")
+
+
+def run_controls(part=None):
+    if part in (None, "1/2"):
+        # Without coalescing, a 5-tap queued burst paints every tap separately instead of once.
+        no_coalesce = rust_preview.control([("update_mode.rs",
+            "&& intent == UpdateIntent::Repaint && owed < 16 && events.queue.panel_pending()",
+            "&& intent == UpdateIntent::Repaint && owed < 16 && false && events.queue.panel_pending()")], a4=True)
+        expect_failure("password tap coalescing", lambda: burst_coalescing(no_coalesce),
+                       "5-tap burst did not coalesce into one repaint")
+        # Without the None-arm flush, a trailing blank tap drops the owed coalesced repaint.
+        no_blank_flush = rust_preview.control([("update_mode.rs",
+            "None if coalesced != 0 => {",
+            "None if false && coalesced != 0 => {")], a4=True)
+        expect_failure("coalesced blank-tail flush", lambda: burst_flushes_owed_repaint_on_noop_tail(no_blank_flush),
+                       "owed repaint lost after blank tap")
+        # Without promoting UpdateIntent::None when owed != 0, an early Save drops the owed repaint.
+        no_noop_flush = rust_preview.control([("update_mode.rs",
+            "if intent == UpdateIntent::None && (modality_changed || owed != 0) { intent = UpdateIntent::Repaint; }",
+            "if intent == UpdateIntent::None && modality_changed { intent = UpdateIntent::Repaint; }")], a4=True)
+        expect_failure("coalesced noop-tail flush", lambda: burst_flushes_owed_repaint_on_noop_tail(no_noop_flush),
+                       "owed repaint lost after early Save")
+        # Without Preserve, every in-place repaint expires the taps made during its refresh.
+        expire = rust_preview.control([("update_mode.rs",
+            "let continuity = if same_page { TouchContinuity::Preserve } else { TouchContinuity::Retire };",
+            "let continuity = TouchContinuity::Retire;")], a4=True)
+        expect_failure("held keys", lambda: fast_typing(expire), "a fast tap was dropped")
+        expect_failure("Update List refusal continuity", lambda: update_list_continuity(expire),
+                       "dropped follow-up Back tap")
+        expect_failure("Networks focus continuity", lambda: networks_focus_continuity(expire),
+                       "dropped follow-up Back tap")
+        # Without defer_cleanup, 11 typed characters trigger a mid-typing full refresh.
+        no_defer = rust_preview.control([("update_mode.rs",
+            "let defer_cleanup = same_page && view.page == update::UpdatePage::Password;",
+            "let defer_cleanup = false;")], a4=True)
+        expect_failure("password defer_cleanup", lambda: fast_typing(no_defer),
+                       "unexpected password refresh sequence")
+    if part in (None, "2/2"):
+        # Without password erasure on exit, leaving Password after 1 digit stays binary-fast.
+        no_erase = rust_preview.control([("update_ui.rs",
+            "let erase = view.password_on_panel && !password;",
+            "let erase = false;")], a4=True)
+        expect_failure("leave password full clear", lambda: leave_password_clears_full(no_erase),
+                       "did not clear full")
+        # Without Retire on page/layout transitions, a stale tap during ?123, #+= or List->Confirm lands.
+        no_retire = rust_preview.control([("update_mode.rs",
+            "let continuity = if same_page { TouchContinuity::Preserve } else { TouchContinuity::Retire };",
+            "let continuity = TouchContinuity::Preserve;")], a4=True)
+        expect_failure("layout flip retire", lambda: layout_flip_retires(no_retire), "reached the new keyboard layout")
+        expect_failure("symbols shift retire", lambda: letters_shift_preserves_and_symbols_shift_retires(no_retire),
+                       "reached the new layout")
+        expect_failure("List -> Confirm retire", lambda: update_list_continuity(no_retire), "dismissed Confirm unseen")
+        controls = (
+            ("key targets", "device-ui/src/update/paint.rs",
+             "page.record_target(Card { x: hit_left, y: top - 2, width: hit_right - hit_left, height: 54 }, Action::Activate, Some(keyboard::target(r, k)));",
+             "let _ = (hit_left, hit_right, keyboard::target(r, k));", "no Save reached"),
+            ("8-character Save", "device-ui/src/update/dispatch.rs",
+             "if view.password.size() >= PASSWORD_MINIMUM {", "if true {", "the typed password was not saved"),
+        )
+        with rust_preview.dependency_control_batch(a4=True) as build:
+            for name, path, old, new, expected in controls:
+                firmware = build([], dependencies=[(path, old, new)])
+                expect_failure(name, lambda: save_password(firmware), expected)
+            no_shift_preserve = build([], dependencies=[("device-ui/src/update/dispatch.rs",
+                "UpdatePage::Password if !view.symbols => Some(UpdatePageKey::PasswordLetters),",
+                "UpdatePage::Password if false => Some(UpdatePageKey::PasswordLetters),")])
+            expect_failure("letters shift preserve", lambda: letters_shift_preserves_and_symbols_shift_retires(no_shift_preserve),
+                           "was dropped or stayed lowercase")
+            no_edge_extend = build([], dependencies=[("device-ui/src/update/paint.rs",
+                "let hit_left = if k == 0 { PAGE_CLIP.x } else { x };\n            let hit_right = if k + 1 == count { PAGE_CLIP.x + PAGE_CLIP.width } else { x + width };",
+                "let hit_left = x;\n            let hit_right = x + width;")])
+            expect_failure("outer edge targets", lambda: outer_edge_taps(no_edge_extend),
+                           "outer horizontal strip taps did not resolve to the outer keys")
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--negative-controls", action="store_true")
-    args = parser.parse_args()
-    firmware = rust_preview.build(a4=True)
-    save_password(firmware)
-    usb_keyboard(firmware)
-    fast_typing(firmware)
-    burst_coalescing(firmware)
-    burst_flushes_owed_repaint_on_noop_tail(firmware)
-    burst_stops_on_save_and_layout_flip(firmware)
-    burst_stops_on_exit_and_power(firmware)
-    letters_shift_preserves_and_symbols_shift_retires(firmware)
-    outer_edge_taps(firmware)
-    leave_password_clears_full(firmware)
-    layout_flip_retires(firmware)
-    update_list_continuity(firmware)
-    networks_focus_continuity(firmware)
-    if not args.negative_controls:
-        return
-    # Without coalescing, a 5-tap queued burst paints every tap separately instead of once.
-    no_coalesce = rust_preview.control([("update_mode.rs",
-        "&& intent == UpdateIntent::Repaint && owed < 16 && events.queue.panel_pending()",
-        "&& intent == UpdateIntent::Repaint && owed < 16 && false && events.queue.panel_pending()")], a4=True)
-    expect_failure("password tap coalescing", lambda: burst_coalescing(no_coalesce),
-                   "5-tap burst did not coalesce into one repaint")
-    # Without the None-arm flush, a trailing blank tap drops the owed coalesced repaint.
-    no_blank_flush = rust_preview.control([("update_mode.rs",
-        "None if coalesced != 0 => {",
-        "None if false && coalesced != 0 => {")], a4=True)
-    expect_failure("coalesced blank-tail flush", lambda: burst_flushes_owed_repaint_on_noop_tail(no_blank_flush),
-                   "owed repaint lost after blank tap")
-    # Without promoting UpdateIntent::None when owed != 0, an early Save drops the owed repaint.
-    no_noop_flush = rust_preview.control([("update_mode.rs",
-        "if intent == UpdateIntent::None && (modality_changed || owed != 0) { intent = UpdateIntent::Repaint; }",
-        "if intent == UpdateIntent::None && modality_changed { intent = UpdateIntent::Repaint; }")], a4=True)
-    expect_failure("coalesced noop-tail flush", lambda: burst_flushes_owed_repaint_on_noop_tail(no_noop_flush),
-                   "owed repaint lost after early Save")
-    # Without Preserve, every in-place repaint expires the taps made during its refresh.
-    expire = rust_preview.control([("update_mode.rs",
-        "let continuity = if same_page { TouchContinuity::Preserve } else { TouchContinuity::Retire };",
-        "let continuity = TouchContinuity::Retire;")], a4=True)
-    expect_failure("held keys", lambda: fast_typing(expire), "a fast tap was dropped")
-    expect_failure("Update List refusal continuity", lambda: update_list_continuity(expire),
-                   "dropped follow-up Back tap")
-    expect_failure("Networks focus continuity", lambda: networks_focus_continuity(expire),
-                   "dropped follow-up Back tap")
-    # Without defer_cleanup, 11 typed characters trigger a mid-typing full refresh.
-    no_defer = rust_preview.control([("update_mode.rs",
-        "let defer_cleanup = same_page && view.page == update::UpdatePage::Password;",
-        "let defer_cleanup = false;")], a4=True)
-    expect_failure("password defer_cleanup", lambda: fast_typing(no_defer),
-                   "unexpected password refresh sequence")
-    # Without password erasure on exit, leaving Password after 1 digit stays binary-fast.
-    no_erase = rust_preview.control([("update_ui.rs",
-        "let erase = view.password_on_panel && !password;",
-        "let erase = false;")], a4=True)
-    expect_failure("leave password full clear", lambda: leave_password_clears_full(no_erase),
-                   "did not clear full")
-    # Without Retire on page/layout transitions, a stale tap during ?123, #+= or List->Confirm lands.
-    no_retire = rust_preview.control([("update_mode.rs",
-        "let continuity = if same_page { TouchContinuity::Preserve } else { TouchContinuity::Retire };",
-        "let continuity = TouchContinuity::Preserve;")], a4=True)
-    expect_failure("layout flip retire", lambda: layout_flip_retires(no_retire), "reached the new keyboard layout")
-    expect_failure("symbols shift retire", lambda: letters_shift_preserves_and_symbols_shift_retires(no_retire),
-                   "reached the new layout")
-    expect_failure("List -> Confirm retire", lambda: update_list_continuity(no_retire), "dismissed Confirm unseen")
-    controls = (
-        ("key targets", "device-ui/src/update/paint.rs",
-         "page.record_target(Card { x: hit_left, y: top - 2, width: hit_right - hit_left, height: 54 }, Action::Activate, Some(keyboard::target(r, k)));",
-         "let _ = (hit_left, hit_right, keyboard::target(r, k));", "no Save reached"),
-        ("8-character Save", "device-ui/src/update/dispatch.rs",
-         "if view.password.size() >= PASSWORD_MINIMUM {", "if true {", "the typed password was not saved"),
-    )
-    with rust_preview.dependency_control_batch(a4=True) as build:
-        for name, path, old, new, expected in controls:
-            firmware = build([], dependencies=[(path, old, new)])
-            expect_failure(name, lambda: save_password(firmware), expected)
-        no_shift_preserve = build([], dependencies=[("device-ui/src/update/dispatch.rs",
-            "UpdatePage::Password if !view.symbols => Some(UpdatePageKey::PasswordLetters),",
-            "UpdatePage::Password if false => Some(UpdatePageKey::PasswordLetters),")])
-        expect_failure("letters shift preserve", lambda: letters_shift_preserves_and_symbols_shift_retires(no_shift_preserve),
-                       "was dropped or stayed lowercase")
-        no_edge_extend = build([], dependencies=[("device-ui/src/update/paint.rs",
-            "let hit_left = if k == 0 { PAGE_CLIP.x } else { x };\n            let hit_right = if k + 1 == count { PAGE_CLIP.x + PAGE_CLIP.width } else { x + width };",
-            "let hit_left = x;\n            let hit_right = x + width;")])
-        expect_failure("outer edge targets", lambda: outer_edge_taps(no_edge_extend),
-                       "outer horizontal strip taps did not resolve to the outer keys")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--negative-controls", action="store_true")
+    mode.add_argument("--cases-only", action="store_true")
+    mode.add_argument("--controls-only", action="store_true")
+    parser.add_argument("--part", choices=CONTROL_PARTS, action="append")
+    args = parser.parse_args(argv)
+    if args.part and (not args.controls_only or len(args.part) != 1):
+        parser.error("--part requires a single value with --controls-only")
+    part = args.part[0] if args.part else None
+    if not args.controls_only:
+        firmware = rust_preview.build(a4=True)
+        save_password(firmware)
+        usb_keyboard(firmware)
+        fast_typing(firmware)
+        burst_coalescing(firmware)
+        burst_flushes_owed_repaint_on_noop_tail(firmware)
+        burst_stops_on_save_and_layout_flip(firmware)
+        burst_stops_on_exit_and_power(firmware)
+        letters_shift_preserves_and_symbols_shift_retires(firmware)
+        outer_edge_taps(firmware)
+        leave_password_clears_full(firmware)
+        layout_flip_retires(firmware)
+        update_list_continuity(firmware)
+        networks_focus_continuity(firmware)
+    if args.negative_controls or args.controls_only:
+        run_controls(part)
 
 
 def expect_failure(name, check, expected):
