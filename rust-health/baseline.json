@@ -363,7 +363,6 @@
       "lines": 700,
       "unwrap": 4
     },
-    "rust/library-ui/src/lib.rs": {},
     "rust/native-storage/src/chapter_cache.rs": {
       "lines": 884
     },
@@ -704,10 +703,6 @@
     "rust/target-probe/src/lib.rs": {
       "unsafe_attr": 7,
       "unsafe_undocumented": 7
-    },
-    "rust/target-probe/src/library_ui_borrowed.rs": {
-      "unsafe_attr": 1,
-      "unsafe_undocumented": 1
     },
     "rust/target-probe/src/package_parsers_probe.rs": {
       "unsafe_attr": 3,

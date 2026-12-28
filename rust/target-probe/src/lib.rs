@@ -350,8 +350,6 @@ mod ui_canvas_borrowed;
 mod system_ui_borrowed;
 mod stage_home_borrowed;
 
-mod library_ui_borrowed;
-
 mod device_ui_borrowed;
 mod home_clock_borrowed;
 

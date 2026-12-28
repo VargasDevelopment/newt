@@ -14,7 +14,6 @@ dependencies = [
  "newt-input-policy",
  "newt-library-current",
  "newt-library-current-ui",
- "newt-library-ui",
  "newt-native-input-owner",
  "newt-native-io",
  "newt-native-storage",
@@ -95,15 +94,6 @@ version = "0.0.0"
 dependencies = [
  "newt-core",
  "newt-library-current",
- "newt-system-ui",
- "newt-ui-canvas",
-]
-
-[[package]]
-name = "newt-library-ui"
-version = "0.0.0"
-dependencies = [
- "newt-core",
  "newt-system-ui",
  "newt-ui-canvas",
 ]
@@ -236,7 +226,6 @@ version = "0.0.0"
 dependencies = [
  "newt-core",
  "newt-device-ui",
- "newt-library-ui",
  "newt-reader-atlas",
  "newt-reader-navigation",
  "newt-stage-home",
