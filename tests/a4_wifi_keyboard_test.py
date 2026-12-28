@@ -346,6 +346,7 @@ CONTROL_PARTS = ("1/2", "2/2")
 
 
 def run_controls(part=None):
+    rust_preview.build(a4=True)
     if part in (None, "1/2"):
         # Without coalescing, a 5-tap queued burst paints every tap separately instead of once.
         no_coalesce = rust_preview.control([("update_mode.rs",
