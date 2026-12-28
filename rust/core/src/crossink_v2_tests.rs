@@ -269,13 +269,17 @@ fn interrupted_migration_includes_owner_legacy_recovery_slots_for_global_and_boo
     card.source(b"b_2", b"stats_v7_crossink-001122334455.bin", &corrupt);
     card.source(b"b_2", b"stats_v7.bin.bak", &slot(volume(7, 330), 11));
     card.source(b"b_2", b"stats_v7_crossink-000000000001.bin", &slot(volume(7, 10), 99));
+    // Book c_3: corrupt qualified primary + valid legacy temp only (no legacy backup).
+    card.source(b"c_3", b"stats_v7_crossink-001122334455.bin", &corrupt);
+    card.source(b"c_3", b"stats_v7.bin.tmp", &volume(7, 440));
 
     let mut store = Medium::default();
     let report = run(&mut store, &mut card, &mut Factory::default());
-    assert_eq!((report.result, report.sources), (ImportResult::Done, 2));
+    assert_eq!((report.result, report.sources), (ImportResult::Done, 3));
     assert_eq!(history(&mut store).seconds, 220);
     assert_eq!(get32(&store.source(b"a_1").copy.bytes, 3), 250);
     assert_eq!(get32(&store.source(b"b_2").copy.bytes, 3), 330);
+    assert_eq!(get32(&store.source(b"c_3").copy.bytes, 3), 440);
 }
 
 #[test]
