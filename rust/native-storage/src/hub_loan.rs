@@ -59,6 +59,9 @@ pub struct Network<'a> {
     pub verified: &'a mut Option<VerifiedRoster>,
     pub body: &'a mut [u8; RECORD_BODY],
     pub reply: &'a mut [u8; REPLY],
+    /// The rest of the frame, for one step to take and put back. Empty where
+    /// the caller of [`network_with`] holds it.
+    pub spare: &'a mut [u8],
 }
 
 /// HTTP uses the body between turns. While the card is open it holds the
@@ -75,10 +78,18 @@ impl SittingStorage for SittingBody<'_> {
 
 /// None: they do not fit, and nothing ran.
 pub fn network<R>(loan: &mut [u8], pass: impl FnOnce(&mut Network<'_>) -> R) -> Option<R> {
-    network_with(loan, |room, _| pass(room))
+    lend(loan, |mut room, rest| {
+        room.spare = rest;
+        pass(&mut room)
+    })
 }
 
 pub fn network_with<R>(loan: &mut [u8], pass: impl FnOnce(&mut Network<'_>, &mut [u8]) -> R) -> Option<R> {
+    lend(loan, |mut room, rest| pass(&mut room, rest))
+}
+
+#[inline(always)]
+fn lend<R>(loan: &mut [u8], pass: impl for<'a> FnOnce(Network<'a>, &'a mut [u8]) -> R) -> Option<R> {
     let loan = Loan(loan);
     let (prefix, rest) = loan.0.split_first_chunk_mut()?;
     let (sector, rest) = rest.split_first_chunk_mut()?;
@@ -90,12 +101,13 @@ pub fn network_with<R>(loan: &mut [u8], pass: impl FnOnce(&mut Network<'_>, &mut
     let (envelope, rest) = rest.split_first_chunk_mut()?;
     let (reply, rest) = rest.split_first_chunk_mut()?;
     with_lent(verified, |verified| {
-        pass(&mut Network {
+        pass(Network {
             turn: TurnRoom::new(BookRoom { prefix, sector }, bucket, envelope),
             roster: Work { part, sector: roster_sector },
             verified,
             body,
             reply,
+            spare: &mut [],
         }, rest)
     })
 }

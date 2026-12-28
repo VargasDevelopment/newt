@@ -7,13 +7,14 @@ use newt_core::{
     durable::{Backend, BlobRead, DurableWrite, Load, StorageOpen},
     external_progress_store::ExternalProgressStore,
     progress::Progress,
-    reading_stats::{CrossInkHistory, StatsFold, StatsState, fold_ledger, stats_counters},
+    reading_stats::{CrossInkHistory, StatsFold, StatsMonth, StatsState, fold_ledger, stats_counters},
     reading_stats_store::{StatsLoad, StatsSave, StatsStore},
     reading_stats_sync::{Creator, Origin, lineage::{self, Lineage, Mount}},
 };
 use newt_hub_protocol::crypto::sha256;
 
 pub(crate) mod pack;
+pub mod months;
 mod view;
 pub use view::{View, display, load_view};
 pub(crate) use view::cache;
@@ -58,7 +59,7 @@ pub fn origin(creator: Creator, prior: Option<Origin>, random: [u8; 16]) -> Opti
 // file name survives, but its interval is unknown. Treat unknown as wholly
 // shared, including a missing pinned pack or failed lookup.
 #[inline(never)]
-pub(crate) fn overlap(native: &mut impl Native, lineage: &Lineage, id: Origin, fence: Counts) -> Option<Counts> {
+pub(crate) fn overlap(native: &mut impl Native, lineage: &Lineage, id: Origin, fence: pack::Fence) -> Option<Counts> {
     if let Some(pair) = lineage.handoffs().find(|pair| pair.from.origin() == id) {
         let start = pack::read(native, &pair.from)?;
         let end = pack::read(native, &pair.to)?;
@@ -73,7 +74,7 @@ pub(crate) fn overlap(native: &mut impl Native, lineage: &Lineage, id: Origin, f
         return Some([0; 2]);
     }
     for pair in lineage.handoffs() {
-        if let Some(start) = pack::read(native, &pair.from)
+        if let Some(start) = pack::read_fence(native, &pair.from)
             && pack::matches(native, id, start) == Some(true)
         {
             return Some([0; 2]);
@@ -136,11 +137,12 @@ fn fold_leased<N: Native>(
 }
 
 const LEDGER_BYTES: usize = newt_core::reading_stats::LEDGER_BYTES;
-const LEDGER_SCRATCH: usize = newt_sdk_heap::lent_size::<StatsState>() + 2 * LEDGER_BYTES;
+pub(crate) const LEDGER_SCRATCH: usize = newt_sdk_heap::lent_size::<StatsState>() + 2 * LEDGER_BYTES;
 const _: () = assert!(LEDGER_SCRATCH <= 3 * lineage::BYTES);
 
+/// The saved ledger. Reading still in a lease has no month yet.
 #[inline(never)]
-fn load_seeded_ledger<N: Native>(
+pub(crate) fn load_seeded_ledger<N: Native>(
     native: &mut N, facts: &mut StateFacts, scratch: &mut [u8],
     out: &mut Option<newt_core::reading_stats::StatsLedger>,
 ) {
@@ -167,7 +169,7 @@ fn load_seeded_ledger<N: Native>(
 }
 
 #[inline(never)]
-pub(crate) fn local_in<N: Native>(native: &mut N, facts: &mut StateFacts, scratch: &mut [u8]) -> Option<Counts> {
+pub(crate) fn local_fence_in<N: Native>(native: &mut N, facts: &mut StateFacts, scratch: &mut [u8]) -> Option<pack::Fence> {
     let mut ledger = None;
     load_seeded_ledger(native, facts, scratch, &mut ledger);
     let ledger = ledger.as_mut()?;
@@ -176,7 +178,16 @@ pub(crate) fn local_in<N: Native>(native: &mut N, facts: &mut StateFacts, scratc
     if ledger.leased() {
         fold_leased(native, facts, ledger)?;
     }
-    Some([ledger.total_seconds(), ledger.total_pages()])
+    Some(pack::Fence {
+        counts: [ledger.total_seconds(), ledger.total_pages()],
+        month: ledger.month().month,
+        buckets: ledger.month().bucket_seconds,
+    })
+}
+
+#[inline(never)]
+pub(crate) fn local_in<N: Native>(native: &mut N, facts: &mut StateFacts, scratch: &mut [u8]) -> Option<Counts> {
+    local_fence_in(native, facts, scratch).map(|fence| fence.counts)
 }
 
 #[inline(never)]
@@ -186,12 +197,27 @@ pub(crate) fn local<N: Native>(native: &mut N, facts: &mut StateFacts) -> Option
 }
 
 pub(crate) fn imports<N: Native>(native: &mut N, facts: &mut StateFacts) -> Counts {
+    let mut history = CrossInkHistory::default();
+    load_imports(native, facts, &mut history);
+    [history.seconds, history.pages]
+}
+
+#[inline(never)]
+pub(crate) fn load_imports<N: Native>(native: &mut N, facts: &mut StateFacts, history: &mut CrossInkHistory) {
     let mut mounted = Mounted;
     let mut router = ReadingStateRouter::new(Mounted, facts, &mut mounted, native);
-    let mut history = CrossInkHistory::default();
     // Match All time even when only one of the two imports is readable.
-    newt_core::crosspoint_import::load_imported(&mut router, &mut history, None);
-    [history.seconds, history.pages]
+    newt_core::crosspoint_import::load_imported(&mut router, history, None);
+}
+
+#[inline(never)]
+pub(crate) fn load_month<N: Native>(
+    native: &mut N, facts: &mut StateFacts, month: u16, scratch: &mut [u8], out: &mut StatsMonth,
+) -> StatsLoad {
+    let Some(buffers) = scratch.as_chunks_mut().0.first_chunk_mut() else { return StatsLoad::Unavailable; };
+    let mut mounted = Mounted;
+    let mut router = ReadingStateRouter::new(Mounted, facts, &mut mounted, native);
+    StatsStore::new(&mut router).load_month_in(month, buffers, out)
 }
 
 // A cut can leave an empty NRS container, and a second cut can remove
@@ -235,11 +261,11 @@ fn mount_with<N: Native + Directory>(
         }
     }
     let origin = fresh(prior.as_ref().map(Lineage::origin))?;
-    let now = local_in(native, facts, scratch)?;
+    let now = local_fence_in(native, facts, scratch)?;
     if prior.is_none() && pack::any(native)? { return None; }
     let pin = pack::stage(native, facts, origin, now)?;
     let built = match prior.as_ref() {
-        Some(old) if pack::read(native, old.fence())? == now => old.replace_into(creator, pin, next),
+        Some(old) if pack::read(native, old.fence())? == now.counts => old.replace_into(creator, pin, next),
         _ => Lineage::start_into(prior.as_ref(), creator, pin, next),
     };
     if !built { return None; }

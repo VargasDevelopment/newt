@@ -1,0 +1,533 @@
+// SPDX-License-Identifier: MIT
+//! Reading history in opaque end-to-end encrypted records (NEWT-362), after
+//! the All-time directory of the same Sync.
+//!
+//! `NWM1` holds five months of one origin, and only that origin's Newt writes
+//! it: its reading since its history began (`OWN`), or what the card already
+//! held then (`BEFORE`). `NWS2` is one shared record with a row for each
+//! directory row: sessions, books finished, and which months that origin has
+//! published. Its digests change only with the months, so a Sync after
+//! ordinary page turns reads no unchanged month again.
+//!
+//! Own reading adds up. Copied cards share their `BEFORE`, so there the
+//! largest counts once, less the reading of any origin the card had held.
+//! What this card itself held comes off last: it is on screen already.
+use super::{Card, Link, Network, Outcome, P256Port, Place, Signer, Stored, TryCryptoRng, Version, Absence};
+use super::{MIN_CLIENT, ROW as DIRECTORY_ROW, FIRST as DIRECTORY_FIRST, cas, fetch, record_id};
+use crate::{Native, hub_stats::{self, months, pack}};
+use newt_core::{
+    reading_stats::{
+        CrossInkHistory, MONTH_NONE, StatsLedger, StatsMonth, empty_stats_month,
+        peer::{self, CHUNKS, Chunk, IMPORT, MONTH_WIRE, Since, chain, chunk_of, combine, first_month, seconds},
+    },
+    reading_stats_store::StatsLoad,
+    reading_stats_sync::{Origin, lineage::Lineage},
+    wire::{crc32, get32, put32},
+};
+use newt_hub_protocol::{roster::Checkpoint, wire::RECORD_BUCKET};
+use newt_sdk_heap::{lent_size, with_lent};
+
+type Bucket = [u8; RECORD_BUCKET];
+
+pub(super) const ORIGINS: usize = (RECORD_BUCKET - DIRECTORY_FIRST) / DIRECTORY_ROW;
+// NWS2: magic, format, minimum client, reserved, the largest import, rows.
+const SUMMARY: [u8; 8] = *b"NWS2\x01\x01\0\0";
+const ROWS: usize = 128;
+const ROW: usize = 20;
+const U24: u32 = 0xff_ffff;
+/// Beside `inside`: the row is an origin's own, even with nothing read yet.
+const PUBLISHED: u32 = 1 << 23;
+const _: () = assert!(ORIGINS <= 23 && 8 + IMPORT <= ROWS && ROWS + ORIGINS * ROW <= RECORD_BUCKET);
+// NWM1: magic, format, minimum client, kind and chunk, reserved.
+const MAGIC: [u8; 6] = *b"NWM1\x01\x01";
+const MONTHS: usize = 40;
+const CHUNK_WIRE: usize = peer::CHUNK_MONTHS * MONTH_WIRE;
+const _: () = assert!(MONTHS + CHUNK_WIRE <= RECORD_BUCKET);
+const _: () = assert!(MAGIC[5] == MIN_CLIENT && SUMMARY[5] == MIN_CLIENT);
+
+type Kind = u16;
+const OWN: Kind = 0;
+const BEFORE: Kind = 0x8000;
+
+/// What one origin has published.
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+struct Row {
+    /// Directory rows whose reading `BEFORE` also holds, one bit each.
+    inside: u32,
+    /// How many chunks have a `BEFORE`. `OWN` begins with the last of them,
+    /// since a history can begin inside a chunk.
+    cut: u8,
+    /// How many chunks reach the newest month.
+    end: u8,
+    sessions: u32,
+    before_sessions: u32,
+    /// Digests of the card's months: all but the last chunk, and that chunk.
+    closed: u16,
+    open: u16,
+    /// Below zero when books finished before were marked unread since.
+    finished: i16,
+    before_finished: u16,
+}
+
+impl Row {
+    fn holds(&self, index: usize) -> bool { self.inside & 1 << index != 0 }
+
+    fn covers(&self, kind: Kind, chunk: u8) -> bool {
+        if kind == OWN { chunk < self.end && chunk + 1 >= self.cut } else { chunk < self.cut }
+    }
+
+    fn digest(&self, chunk: u8) -> u16 { if chunk + 1 == self.end { self.open } else { self.closed } }
+}
+
+/// Places in [`Work::months`].
+const SUM: usize = 0;
+const SHARED: usize = 1;
+const REST: usize = 2;
+const ONE: usize = 3;
+
+struct Work {
+    directory: Bucket,
+    summary: Bucket,
+    ledger: Option<StatsLedger>,
+    imports: CrossInkHistory,
+    months: [Chunk; 4],
+}
+
+// Both displays leave this much of the lent frame free beside `Network`.
+const _: () = assert!(lent_size::<Work>() <= newt_core::frame::FRAME_BYTES - crate::hub_loan::NETWORK);
+const _: () = assert!(hub_stats::LEDGER_SCRATCH <= crate::hub_loan::REPLY);
+
+impl Work {
+    // Out of line, so the new value leaves the stack before any request.
+    #[inline(never)]
+    fn start<'w>(slot: &'w mut Option<Self>, directory: &Bucket) -> &'w mut Self {
+        slot.insert(Self {
+            directory: *directory, summary: [0; RECORD_BUCKET], ledger: None,
+            imports: CrossInkHistory::default(), months: [[StatsMonth::default(); peer::CHUNK_MONTHS]; 4],
+        })
+    }
+
+    fn origin(&self, index: usize) -> &[u8] {
+        &self.directory[DIRECTORY_FIRST + index * DIRECTORY_ROW..][..16]
+    }
+
+    /// None: this origin has published nothing that can be found. The two
+    /// chunk counts share a word with the 24-bit value before them.
+    #[inline(never)]
+    fn row(&self, index: usize) -> Option<Row> {
+        let row = &self.summary[ROWS + index * ROW..][..ROW];
+        let (inside, digests, finished) = (get32(row, 0) & U24, get32(row, 12), get32(row, 16));
+        // The rows are read after the directory. A newer one can belong to an
+        // origin that is not known yet, so its months cannot be found.
+        if inside & PUBLISHED == 0 || self.origin(index) == [0; 16] { return None; }
+        Some(Row {
+            inside: inside & !PUBLISHED, cut: row[3].min(CHUNKS), sessions: get32(row, 4) & U24, end: row[7].min(CHUNKS),
+            before_sessions: get32(row, 8), closed: digests as u16, open: (digests >> 16) as u16,
+            finished: finished as i16, before_finished: (finished >> 16) as u16,
+        })
+    }
+
+    fn set_row(&mut self, index: usize, row: Row) {
+        let bytes = &mut self.summary[ROWS + index * ROW..][..ROW];
+        put32(bytes, 0, row.inside | PUBLISHED);
+        bytes[3] = row.cut;
+        put32(bytes, 4, row.sessions.min(U24));
+        bytes[7] = row.end;
+        put32(bytes, 8, row.before_sessions);
+        put32(bytes, 12, u32::from(row.closed) | u32::from(row.open) << 16);
+        put32(bytes, 16, u32::from(row.finished as u16) | u32::from(row.before_finished) << 16);
+    }
+
+    #[inline(never)]
+    fn apply(&mut self, into: usize, from: usize, op: fn(u32, u32) -> u32) {
+        for i in 0..peer::CHUNK_MONTHS {
+            let month = self.months[from][i];
+            combine(&mut self.months[into][i], &month, op);
+        }
+    }
+}
+
+/// Read a chunk written by [`peer::put_months`].
+#[inline(never)]
+fn get_months(bytes: &[u8], chunk: u8, out: &mut Chunk) -> bool {
+    (first_month(chunk)..).zip(out).all(|(number, month)| peer::get_month(bytes, number, month))
+}
+
+/// Runs after the directory in `room.turn.bucket` was confirmed.
+#[inline(never)]
+pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
+    link: &mut L, card: &mut Card<'_, N>, stored: &Stored, sign: &mut Signer<'_, P, R>,
+    head: &Checkpoint, lineage: &Lineage, place: Place, room: &mut Network<'_>,
+) -> Result<(), Outcome<L::Failure>> {
+    let fence = pack::read_fence(card.native, lineage.fence()).ok_or(Outcome::Unsaved)?;
+    let spare = core::mem::take(&mut room.spare);
+    let done = with_lent::<Work, _>(spare, |slot| {
+        let work = Work::start(slot, room.turn.bucket);
+        let mut pass = Pass { link, card, stored, sign, head, origin: lineage.origin(), place, room, work };
+        if pass.publish(fence)? { pass.refresh()?; }
+        Ok(())
+    });
+    room.spare = spare;
+    done.unwrap_or(Err(Outcome::Unavailable))
+}
+
+struct Pass<'p, 'c, 's, 'r, L, N: Native, P, R> {
+    link: &'p mut L,
+    card: &'p mut Card<'c, N>,
+    stored: &'p Stored,
+    sign: &'p mut Signer<'s, P, R>,
+    head: &'p Checkpoint,
+    origin: Origin,
+    place: Place,
+    room: &'p mut Network<'r>,
+    work: &'p mut Work,
+}
+
+impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N, P, R> {
+    #[inline(never)]
+    fn id(&self, parts: &[&[u8]]) -> Result<[u8; 16], Outcome<L::Failure>> {
+        let keys = self.sign.credentials.keys.as_ref().ok_or(Outcome::Keyless)?;
+        Ok(record_id(&keys.id, parts))
+    }
+
+    #[inline(never)]
+    fn fetch(&mut self, id: &[u8; 16], absence: Absence) -> Result<Option<Version>, Outcome<L::Failure>> {
+        if (self.card.lost)() { return Err(Outcome::CardLost); }
+        fetch(self.link, self.card, self.stored, self.sign, self.head, id, absence, self.room)
+    }
+
+    /// Send `room.turn.bucket`. The Hub refuses a write over any other
+    /// version, so success needs no second read. A lost reply fails this
+    /// Sync, and the next one compares and repairs.
+    #[inline(never)]
+    fn send(&mut self, id: &[u8; 16], base: Option<&Version>) -> Result<(), Outcome<L::Failure>> {
+        cas(self.link, self.sign, self.head, id, base, self.room).map(|_| ())
+    }
+
+    /// Read one record into `work.months[out]`. Its id names the origin and
+    /// chunk, and the seal binds the id. A missing record is empty: its
+    /// writer had nothing to say. Only the chunk a history divides must exist,
+    /// since without it all of the card's reading would count as its own.
+    #[inline(never)]
+    fn months(&mut self, index: usize, kind: Kind, chunk: u8, out: usize,
+    ) -> Result<([u8; 16], Option<Version>), Outcome<L::Failure>> {
+        let code = (kind | u16::from(chunk)).to_le_bytes();
+        let id = self.id(&[b"newt-stats-month-1\0", &self.head.collection, self.work.origin(index), &code])?;
+        let version = self.fetch(&id, Absence::ReadOnly)?;
+        let divides = kind == BEFORE && self.work.row(index).is_some_and(|row| chunk + 1 == row.cut);
+        if version.is_none() && divides { return Err(Outcome::Refused); }
+        let out = &mut self.work.months[out];
+        peer::clear(out, chunk);
+        let bytes = &*self.room.turn.bucket;
+        if version.is_some() && !(bytes[..6] == MAGIC && get_months(&bytes[MONTHS..], chunk, out)) {
+            return Err(Outcome::Refused);
+        }
+        Ok((id, version))
+    }
+
+    /// Raise one of this origin's records to the months in `SUM`. A restored
+    /// older card never lowers what the Hub has.
+    #[inline(never)]
+    fn raise(&mut self, me: usize, kind: Kind, chunk: u8) -> Result<(), Outcome<L::Failure>> {
+        peer::clear(&mut self.work.months[ONE], chunk);
+        if self.work.months[SUM] == self.work.months[ONE] { return Ok(()); }
+        let (id, base) = self.months(me, kind, chunk, ONE)?;
+        self.work.apply(SUM, ONE, u32::max);
+        if self.work.months[SUM] == self.work.months[ONE] { return Ok(()); }
+        self.write(&id, base.as_ref(), kind, chunk)
+    }
+
+    /// Write the months in `SUM` as one record.
+    #[inline(never)]
+    fn write(&mut self, id: &[u8; 16], base: Option<&Version>, kind: Kind, chunk: u8) -> Result<(), Outcome<L::Failure>> {
+        let bytes = &mut *self.room.turn.bucket;
+        bytes.fill(0);
+        bytes[..6].copy_from_slice(&MAGIC);
+        bytes[6..8].copy_from_slice(&(kind | u16::from(chunk)).to_le_bytes());
+        peer::put_months(&mut bytes[MONTHS..], &self.work.months[SUM]);
+        self.send(id, base)
+    }
+
+    /// Read one chunk of the card's own archives into `SUM`. A damaged or
+    /// missing month has nothing to publish. False: the card cannot say now.
+    #[inline(never)]
+    fn local(&mut self, chunk: u8) -> bool {
+        let Work { ledger, months, .. } = &mut *self.work;
+        let Some(ledger) = ledger else { return false; };
+        peer::clear(&mut months[SUM], chunk);
+        for month in &mut months[SUM] {
+            let number = month.month;
+            if number == ledger.month().month {
+                *month = *ledger.month();
+            } else if (ledger.oldest_month()..=ledger.newest_month()).contains(&number) {
+                match hub_stats::load_month(self.card.native, self.card.facts, number, &mut self.room.reply[..], month) {
+                    StatsLoad::Loaded => {}
+                    StatsLoad::Absent | StatsLoad::Corrupt => *month = empty_stats_month(number),
+                    StatsLoad::Unsupported | StatsLoad::Unavailable => return false,
+                }
+            }
+        }
+        true
+    }
+
+    /// Months go first and the shared record last, so after a cut the next
+    /// Sync compares them again. False: this card's part of the history is
+    /// not known yet, and peer months beside it could count twice.
+    #[inline(never)]
+    fn publish(&mut self, fence: pack::Fence) -> Result<bool, Outcome<L::Failure>> {
+        let id = self.id(&[b"newt-stats-sum-1", &self.head.collection])?;
+        let base = self.fetch(&id, Absence::Prove)?;
+        let bytes = &mut *self.room.turn.bucket;
+        if base.is_none() {
+            bytes.fill(0);
+            bytes[..8].copy_from_slice(&SUMMARY);
+        }
+        if bytes[..8] != SUMMARY { return Err(Outcome::Refused); }
+        let work = &mut *self.work;
+        work.summary = *bytes;
+        let was = crc32(bytes);
+        hub_stats::load_imports(self.card.native, self.card.facts, &mut work.imports);
+        peer::keep_larger_import(&mut work.summary[8..], &work.imports);
+
+        let known = if let Some(me) = self.place.me {
+            self.publish_months(me, fence)? || self.work.row(me).is_some()
+        } else {
+            fence.counts == [0; 2]
+        };
+        if crc32(&self.work.summary) != was {
+            *self.room.turn.bucket = self.work.summary;
+            self.send(&id, base.as_ref())?;
+        }
+        Ok(known)
+    }
+
+    /// False: the ledger or an archive cannot say now. Nothing changed.
+    #[inline(never)]
+    fn publish_months(&mut self, me: usize, fence: pack::Fence) -> Result<bool, Outcome<L::Failure>> {
+        let ledger = &mut self.work.ledger;
+        hub_stats::load_seeded_ledger(self.card.native, self.card.facts, &mut self.room.reply[..], ledger);
+        // A lease still open can hold part of what the fence counted. Its
+        // reading has no month before the next fold.
+        let Some(ledger) = ledger.as_ref().filter(|l| l.total_seconds() >= fence.counts[0]) else { return Ok(false); };
+        let (sessions, finished) = (ledger.total_sessions(), ledger.books_finished());
+        // A wrong date past the last chunk must not hide the months before it.
+        let end = match ledger.newest_month() { MONTH_NONE => 0, month => chunk_of(month).map_or(CHUNKS, |chunk| chunk + 1) };
+        let oldest = chunk_of(ledger.oldest_month()).unwrap_or(CHUNKS);
+
+        let published = self.work.row(me);
+        let mut row = published.unwrap_or_default();
+        // A restored older card can end before the months already published.
+        let last = row.end.max(end);
+
+        let (mut dated, mut dated_pages, mut closed, mut open) = (0u32, 0u32, 0, 0);
+        for chunk in oldest..end {
+            if !self.local(chunk) { return Ok(false); }
+            let months = &self.work.months[SUM];
+            peer::put_months(&mut self.room.turn.bucket[..], months);
+            let digest = crc32(&self.room.turn.bucket[..CHUNK_WIRE]);
+            if chunk + 1 == last { open = digest; } else { closed = chain(closed, digest); }
+            for month in months {
+                dated = dated.saturating_add(seconds(month));
+                dated_pages = dated_pages.saturating_add(month.pages);
+            }
+        }
+        let (closed, open) = (closed as u16, open as u16);
+        let from = if row.end != last || row.closed != closed { oldest }
+            else if row.open != open { last - 1 }
+            else { end };
+
+        // A published row without months says that no reading had a date when
+        // this history began, so all that has one now is its own.
+        if published.is_none() && fence.counts != [0; 2] {
+            // No date says which came before this history. Counting all of
+            // them there can leave some out on copied cards, but never twice.
+            row.before_sessions = sessions;
+            row.before_finished = finished;
+            if end != 0 {
+                let since = Since {
+                    seconds: dated.saturating_sub(fence.counts[0]),
+                    pages: dated_pages.saturating_sub(fence.counts[1]),
+                    month: fence.month,
+                    buckets: fence.buckets,
+                };
+                let Some(cut) = self.split(me, since, oldest, end)? else { return Ok(false); };
+                row.cut = cut;
+            }
+        }
+        for chunk in from..end {
+            if !self.local(chunk) { return Ok(false); }
+            // A clock set back can still date reading before the history began.
+            if chunk + 1 < row.cut {
+                self.raise(me, BEFORE, chunk)?;
+                continue;
+            }
+            if chunk < row.cut {
+                self.months(me, BEFORE, chunk, ONE)?;
+                self.work.apply(SUM, ONE, u32::saturating_sub);
+            }
+            self.raise(me, OWN, chunk)?;
+        }
+        let read_since = i32::from(finished) - i32::from(row.before_finished);
+        self.work.set_row(me, Row {
+            inside: self.place.inside, end: last, closed, open,
+            sessions: row.sessions.max(sessions.saturating_sub(row.before_sessions)),
+            finished: read_since.clamp(i16::MIN.into(), i16::MAX.into()) as i16,
+            ..row
+        });
+        Ok(true)
+    }
+
+    /// Find where this history begins and publish the chunk it divides,
+    /// before any other. Returns [`Row::cut`]. After a cut, more reading
+    /// would move the place, so the chunk already published decides.
+    #[inline(never)]
+    fn split(&mut self, me: usize, mut since: Since, oldest: u8, end: u8) -> Result<Option<u8>, Outcome<L::Failure>> {
+        let mut cut = end;
+        loop {
+            let (id, base) = self.months(me, BEFORE, cut - 1, ONE)?;
+            if base.is_some() { return Ok(Some(cut)); }
+            if !self.local(cut - 1) { return Ok(None); }
+            for month in self.work.months[SUM].iter_mut().rev() { since.take_from(month); }
+            if since.seconds == 0 || cut - 1 <= oldest {
+                // Written even when empty, so that a retry finds it.
+                self.write(&id, None, BEFORE, cut - 1)?;
+                return Ok(Some(cut));
+            }
+            cut -= 1;
+        }
+    }
+
+    /// Bring the card's copy of the other Newts' months up to the rows.
+    #[inline(never)]
+    fn refresh(&mut self) -> Result<(), Outcome<L::Failure>> {
+        let mut chunks = 0;
+        for index in 0..ORIGINS {
+            if Some(index) == self.place.me { continue; }
+            if let Some(row) = self.work.row(index) { chunks = chunks.max(row.end).max(row.cut); }
+        }
+        let mut whole = 0;
+        for chunk in 0..chunks {
+            let made_from = self.signature(chunk);
+            whole = chain(whole, made_from);
+            if self.holds(chunk + 1, made_from) { continue; }
+            self.others(Some(chunk))?;
+            let sum = &mut self.work.months[SUM];
+            sum.iter_mut().for_each(peer::balance);
+            peer::put_chunk(self.room.turn.bucket, sum);
+            self.store(chunk + 1, made_from)?;
+        }
+        self.others(None)?;
+        let counts = &self.work.months[SUM][0];
+        let finished = counts.bucket_seconds[0].wrapping_sub(counts.bucket_seconds[1]) as i32;
+        let made_from = peer::put_counts(self.room.turn.bucket, &self.head.collection, self.origin, chunks, whole,
+            counts.pages, finished, &self.work.summary[8..][..IMPORT]);
+        if self.holds(0, made_from) { return Ok(()); }
+        self.store(0, made_from)
+    }
+
+    fn holds(&mut self, page: u8, made_from: u32) -> bool {
+        months::holds(self.card.native, self.card.facts, page, made_from, self.room.roster.sector)
+    }
+
+    #[inline(never)]
+    fn store(&mut self, page: u8, made_from: u32) -> Result<(), Outcome<L::Failure>> {
+        months::store(self.card.native, self.card.facts, page, made_from, self.room.turn.bucket, self.room.roster.sector)
+            .ok_or(Outcome::Unconfirmed)
+    }
+
+    /// The origins whose reading the `BEFORE` of any row also holds, one bit
+    /// each: in one chunk, or with None in the counts without a date.
+    #[inline(never)]
+    fn held(&self, chunk: Option<u8>) -> u32 {
+        (0..ORIGINS).filter_map(|index| self.work.row(index))
+            .filter(|row| chunk.is_none_or(|chunk| row.covers(BEFORE, chunk)))
+            .fold(0, |held, row| held | row.inside)
+    }
+
+    /// Everything that decides the merged chunk. This card's own reading does
+    /// only where another card's `BEFORE` holds it.
+    #[inline(never)]
+    fn signature(&self, chunk: u8) -> u32 {
+        let mut all = chunk.into();
+        let held = self.held(Some(chunk));
+        for index in 0..ORIGINS {
+            let Some(row) = self.work.row(index) else { continue; };
+            let me = Some(index) == self.place.me;
+            let digest = row.digest(chunk).into();
+            if (!me || held & 1 << index != 0) && row.covers(OWN, chunk) { all = chain(chain(all, index as u32), digest); }
+            if row.covers(BEFORE, chunk) {
+                all = chain(all, u32::from(BEFORE) | index as u32 | u32::from(me) << 8);
+                all = chain(all, row.inside);
+                if chunk + 1 < row.cut { all = chain(all, digest); }
+            }
+        }
+        all
+    }
+
+    /// Everything the card does not hold, into `SUM`: one chunk, or with None
+    /// the counts without a date.
+    #[inline(never)]
+    fn others(&mut self, chunk: Option<u8>) -> Result<(), Outcome<L::Failure>> {
+        for part in [SUM, SHARED] { peer::clear(&mut self.work.months[part], chunk.unwrap_or(0)); }
+        // Several cards can have held one origin. The book is done, so its
+        // buffer keeps the first of those origins' `OWN` from a second read.
+        let held = self.held(chunk);
+        let slot = |index: usize| (held & ((1 << index) - 1)).count_ones() as usize;
+        for index in 0..ORIGINS {
+            let (me, kept) = (Some(index) == self.place.me, held & 1 << index != 0);
+            if me && !kept { continue; }
+            let any = self.part(index, OWN, chunk, ONE)?;
+            if any && !me { self.work.apply(SUM, ONE, u32::saturating_add); }
+            let buffer = self.room.turn.book.prefix.as_chunks_mut::<CHUNK_WIRE>().0;
+            if kept && let Some(own) = buffer.get_mut(slot(index)) { peer::put_months(own, &self.work.months[ONE]); }
+        }
+        for index in 0..ORIGINS {
+            if !self.part(index, BEFORE, chunk, REST)? { continue; }
+            let row = self.work.row(index).unwrap_or_default();
+            for held in (0..ORIGINS).filter(|&held| row.holds(held)) {
+                let own = self.room.turn.book.prefix.as_chunks::<CHUNK_WIRE>().0.get(slot(held));
+                let one = &mut self.work.months[ONE];
+                if !own.is_some_and(|own| get_months(own, chunk.unwrap_or(0), one)) {
+                    self.part(held, OWN, chunk, ONE)?;
+                }
+                self.work.apply(REST, ONE, u32::saturating_sub);
+            }
+            self.work.apply(SHARED, REST, u32::max);
+        }
+        if let Some(me) = self.place.me && self.part(me, BEFORE, chunk, REST)? {
+            // Cancel `me.BEFORE` against `SHARED` first so `SUM + SHARED` cannot
+            // saturate `day_seconds` at u16::MAX before subtracting `me.BEFORE`.
+            let [sum, shared, rest, one] = &mut self.work.months;
+            *one = *shared;
+            for ((s, r), o) in shared.iter_mut().zip(rest.iter_mut()).zip(one.iter()) {
+                combine(s, r, u32::saturating_sub);
+                combine(r, o, u32::saturating_sub);
+            }
+            for (s, r) in sum.iter_mut().zip(rest.iter()) {
+                combine(s, r, u32::saturating_sub);
+            }
+        }
+        self.work.apply(SUM, SHARED, u32::saturating_add);
+        Ok(())
+    }
+
+    /// One origin's part, if it has any. The counts without a date come as
+    /// one month, so that [`Self::others`] merges both alike: sessions as its
+    /// pages, then books finished and books marked unread again as seconds.
+    #[inline(never)]
+    fn part(&mut self, index: usize, kind: Kind, chunk: Option<u8>, out: usize) -> Result<bool, Outcome<L::Failure>> {
+        let row = self.work.row(index).unwrap_or_default();
+        if let Some(chunk) = chunk && row.covers(kind, chunk) {
+            return self.months(index, kind, chunk, out).map(|_| true);
+        }
+        let out = &mut self.work.months[out];
+        peer::clear(out, chunk.unwrap_or(0));
+        if chunk.is_some() { return Ok(false); }
+        let (sessions, finished) = if kind == OWN { (row.sessions, i32::from(row.finished)) }
+            else { (row.before_sessions, row.before_finished.into()) };
+        out[0].pages = sessions;
+        out[0].bucket_seconds[0] = finished.max(0) as u32;
+        out[0].bucket_seconds[1] = finished.min(0).unsigned_abs();
+        Ok(true)
+    }
+}

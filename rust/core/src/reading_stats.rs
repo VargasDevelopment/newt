@@ -162,6 +162,9 @@ pub struct StatsLease {
 #[path = "reading_stats_recovery.rs"]
 mod recovery;
 pub use recovery::{RecoveredArchives, seed_ledger_with_archives};
+#[cfg(feature = "hub")]
+#[path = "reading_stats_peer.rs"]
+pub mod peer;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StatsSeed {

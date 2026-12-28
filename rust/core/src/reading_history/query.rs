@@ -23,6 +23,9 @@ pub enum HistoryOverview {
 pub struct HistorySummary {
     #[cfg(feature = "hub")]
     pub synced: bool,
+    /// Every count includes the other Newts, not only time and page turns.
+    #[cfg(feature = "hub")]
+    pub all_readers: bool,
     #[cfg(feature = "hub")]
     pub imported_pages: u32,
     pub summary: StatsSummary,
