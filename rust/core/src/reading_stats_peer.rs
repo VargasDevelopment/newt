@@ -128,6 +128,8 @@ impl Since {
             for (bucket, &base) in month.bucket_seconds.iter_mut().zip(&self.buckets) {
                 *bucket = (*bucket).min(base);
             }
+        } else if took > 0 && month.day_seconds.contains(&u16::MAX) {
+            trim(month, took);
         }
         balance(month);
         let pages = month.pages.min(self.pages);
@@ -136,19 +138,30 @@ impl Since {
     }
 }
 
-/// Make the buckets add up to the days again, which counting shared reading
-/// once cell by cell can undo. The days carry streaks and totals.
+/// Subtract `excess` seconds from the largest buckets without underflowing.
+fn trim(month: &mut StatsMonth, mut excess: u32) {
+    while excess > 0 {
+        let Some(largest) = month.bucket_seconds.iter_mut().max() else { return; };
+        if *largest == 0 { return; }
+        let take = (*largest).min(excess);
+        *largest -= take;
+        excess -= take;
+    }
+}
+
+/// Make the buckets match `month_is_consistent` after cell-wise merges.
+/// When any day saturates at `u16::MAX`, buckets may exceed the capped day sum.
 #[inline(never)]
 pub fn balance(month: &mut StatsMonth) {
     let days = month.day_seconds.iter().map(|&s| u32::from(s)).sum::<u32>();
-    loop {
-        let total = seconds(month);
-        let Some(largest) = month.bucket_seconds.iter_mut().max() else { return; };
-        if total <= days {
+    let capped = month.day_seconds.contains(&u16::MAX);
+    let total = seconds(month);
+    if total < days {
+        if let Some(largest) = month.bucket_seconds.iter_mut().max() {
             *largest += days - total;
-            return;
         }
-        *largest = largest.saturating_sub(total - days);
+    } else if !capped && total > days {
+        trim(month, total - days);
     }
 }
 
@@ -275,10 +288,14 @@ impl<'a> Overlay<'a> {
         let Some(page) = chunk_of(number).and_then(|chunk| self.pages.get(usize::from(chunk))) else { return false; };
         if !get_month(&page[BODY..], number, out) { return false; }
         if today.trusted() && number == today.month {
+            let future: u32 = out.day_seconds[usize::from(today.day_of_month)..].iter().map(|&s| u32::from(s)).sum();
             out.day_seconds[usize::from(today.day_of_month)..].fill(0);
-            balance(out);
-            // Turns carry no day. Keep them only beside kept reading.
-            if seconds(out) == 0 { out.pages = 0; }
+            if future > 0 {
+                trim(out, future);
+                balance(out);
+                // Turns carry no day. Keep them only beside kept reading.
+                if seconds(out) == 0 { out.pages = 0; }
+            }
         }
         out.pages != 0 || seconds(out) != 0
     }

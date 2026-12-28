@@ -220,6 +220,25 @@ fn balance_follows_the_days() {
     below.bucket_seconds = [0, 0, 60, 0];
     balance(&mut below);
     assert_eq!(below.bucket_seconds, [0, 0, 100, 0]);
+    // A saturated day (u16::MAX) retains its uncapped bucket total.
+    let mut saturated = month(DECEMBER, &[(1, u16::MAX)], [0, 0, 0, u16::MAX.into()]);
+    saturated.bucket_seconds = [0, 0, 0, 72_000];
+    balance(&mut saturated);
+    assert_eq!(saturated.bucket_seconds, [0, 0, 0, 72_000]);
+}
+
+#[test]
+fn current_month_page_turns_without_timed_seconds_survive_when_no_future_days_removed() {
+    let mut turns_only = empty_stats_month(DECEMBER);
+    turns_only.pages = 7;
+    let clean = seed_ledger(&StatsSeed::default());
+    let all = overlay(&copy(&[turns_only], 0, 0), christmas()).ledger(&clean);
+    assert_eq!((all.newest_month(), all.total_pages(), all.total_seconds()), (DECEMBER, 7, 0));
+    // When future reading IS stripped and leaves zero kept seconds, turns are dropped.
+    let mut future_only = month(DECEMBER, &[(26, 60)], [60, 0, 0, 0]);
+    future_only.pages = 5;
+    let stripped = overlay(&copy(&[future_only], 0, 0), christmas()).ledger(&clean);
+    assert_eq!((stripped.total_pages(), stripped.total_seconds()), (0, 0));
 }
 
 #[test]
