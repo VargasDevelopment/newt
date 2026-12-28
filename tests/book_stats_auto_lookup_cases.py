@@ -10,7 +10,7 @@ import time
 from book_stats_test_helpers import (
     BACK, CONFIRM, HOLD_OPEN, HOME, LIBRARY, OPEN_STATS, POWER, READING, RIGHT,
     boot, build_read_fixture, epub_read_bytes, fnv1a64, make_world,
-    non_cache_hint_writes, parse_trace_segments, preview_driver,
+    non_cache_hint_writes, parse_trace_segments, patch_nrs_payload, preview_driver,
     snapshot_tree_hashes, trace_stats, write_large_epub,
 )
 
@@ -64,7 +64,7 @@ def run_crossink_unopened_cases(firmware, empty_frame, unavail_frame, newer_fram
         # and Home does not re-import over the injected corruption below.
         shutil.rmtree(world / "card/.crosspoint")
 
-        # Corrupt newt_import marker OR sole corrupt ci* frozen source must show Unavailable, NEVER Empty!
+        # A corrupt import marker still blocks lookup.
         marker = stats_dir / "newt-import.nrs"
         marker_orig = marker.read_bytes()
         marker.write_bytes(bytes(b ^ 0xff for b in marker_orig))
@@ -75,17 +75,27 @@ def run_crossink_unopened_cases(firmware, empty_frame, unavail_frame, newer_fram
 
         ci_files = sorted(p for p in stats_dir.iterdir() if p.name.startswith("ci"))
         assert len(ci_files) == 1
-        ci_orig = ci_files[0].read_bytes()
-        ci_files[0].write_bytes(bytes(b ^ 0xff for b in ci_orig))
+        source = ci_files[0]
+        original = source.read_bytes()
+        damaged = bytes(b ^ 0xff for b in original)
+        neighbor = stats_dir / "ci0000000000000.nrs"
+        assert neighbor != source
+        neighbor.write_bytes(damaged)
         boot(firmware, world, OPEN_STATS)
-        assert (world / "frame.pbm").read_bytes() == unavail_frame, \
-            "Sole corrupt frozen ci* source must show 'Statistics unavailable', not Empty"
-        # Deleting the sole ci* while retaining newt-import.nrs (sources=1) must ALSO show Unavailable, never Empty!
-        ci_files[0].unlink()
+        assert (world / "frame.pbm").read_bytes() == ci_alltime, "Damaged neighbor hid valid stats"
+        neighbor.unlink()
+
+        # No usable contribution is the same as an empty import on reader open.
+        source.write_bytes(damaged)
         boot(firmware, world, OPEN_STATS)
-        assert (world / "frame.pbm").read_bytes() == unavail_frame, \
-            "Missing frozen ci* source with newt-import.nrs present must show 'Statistics unavailable', not Empty"
-        ci_files[0].write_bytes(ci_orig)
+        assert (world / "frame.pbm").read_bytes() == empty_frame, "Corrupt source blocked Book stats"
+        source.write_bytes(original)
+        patch_nrs_payload(source, lambda payload: struct.pack_into("<I", payload, 4, 2))
+        boot(firmware, world, OPEN_STATS)
+        assert (world / "frame.pbm").read_bytes() == empty_frame, "Newer source blocked Book stats"
+        source.unlink()
+        boot(firmware, world, OPEN_STATS)
+        assert (world / "frame.pbm").read_bytes() == empty_frame, "Missing source blocked Book stats"
 
     # Identical CrossInk counters with completed=0 must render a DIFFERENT All time frame ("Not yet")
     # than completed=1 (ci_alltime, "Unknown"), proving the cross_ink_completed rendering branch is active!

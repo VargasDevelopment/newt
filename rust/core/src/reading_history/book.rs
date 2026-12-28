@@ -9,7 +9,7 @@ use super::{
     ArchiveStatus, CivilDate, DayEvidence, DaysWindow, HistoryDays, HistoryHabits, HistoryVisit,
 };
 use crate::{
-    book_days::{BOOK_BLOCK_DAYS, BOOK_IMPORT_CHECKED, BookDayBlock, BookDays, BookImported, book_block, book_window_end},
+    book_days::{BOOK_BLOCK_DAYS, BOOK_IMPORT_CHECKED, BookDayBlock, BookDays, book_block, book_window_end},
     book_days_store::load_book_days,
     book_stats_import::{CrossInkLookup, load_cross_ink_import_marker, sum_book_cross_ink},
     durable::Load,
@@ -318,8 +318,7 @@ pub fn load_book_stats_with_cross_ink_into<B: NamespaceBackend>(
         if cancelled() {
             return BookStatsLoad::Cancelled;
         }
-        let mut import_record = crate::crossink_stats::ImportRecord::default();
-        let marker = load_cross_ink_import_marker(store, &mut import_record);
+        let marker = load_cross_ink_import_marker(store);
         if let Some(err) = stats_err(marker) {
             return err;
         }
@@ -327,18 +326,8 @@ pub fn load_book_stats_with_cross_ink_into<B: NamespaceBackend>(
             if cancelled() {
                 return BookStatsLoad::Cancelled;
             }
-            let mut imported = BookImported::default();
-            let mut completed = false;
-            match sum_book_cross_ink(
-                store,
-                &out.digest,
-                import_record.sources,
-                cancelled,
-                sha256,
-                &mut imported,
-                &mut completed,
-            ) {
-                CrossInkLookup::Loaded => {
+            match sum_book_cross_ink(store, &out.digest, cancelled, sha256) {
+                CrossInkLookup::Loaded { imported, completed } => {
                     out.days.imported = imported;
                     out.total_seconds = out.total_seconds.saturating_add(imported.seconds);
                     out.total_pages = out.total_pages.saturating_add(imported.pages);
@@ -347,11 +336,8 @@ pub fn load_book_stats_with_cross_ink_into<B: NamespaceBackend>(
                         out.cross_ink_completed = true;
                     }
                 }
-                CrossInkLookup::Unsupported => return BookStatsLoad::Newer,
                 CrossInkLookup::Cancelled => return BookStatsLoad::Cancelled,
-                CrossInkLookup::Corrupt | CrossInkLookup::Unavailable => {
-                    return BookStatsLoad::Unavailable;
-                }
+                CrossInkLookup::Unavailable => return BookStatsLoad::Unavailable,
             }
         }
     }
