@@ -494,10 +494,20 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
             }
             self.work.apply(SHARED, REST, u32::max);
         }
-        self.work.apply(SUM, SHARED, u32::saturating_add);
         if let Some(me) = self.place.me && self.part(me, BEFORE, chunk, REST)? {
-            self.work.apply(SUM, REST, u32::saturating_sub);
+            // Cancel `me.BEFORE` against `SHARED` first so `SUM + SHARED` cannot
+            // saturate `day_seconds` at u16::MAX before subtracting `me.BEFORE`.
+            let [sum, shared, rest, one] = &mut self.work.months;
+            *one = *shared;
+            for ((s, r), o) in shared.iter_mut().zip(rest.iter_mut()).zip(one.iter()) {
+                combine(s, r, u32::saturating_sub);
+                combine(r, o, u32::saturating_sub);
+            }
+            for (s, r) in sum.iter_mut().zip(rest.iter()) {
+                combine(s, r, u32::saturating_sub);
+            }
         }
+        self.work.apply(SUM, SHARED, u32::saturating_add);
         Ok(())
     }
 

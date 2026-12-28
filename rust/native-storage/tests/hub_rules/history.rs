@@ -813,3 +813,28 @@ fn copied_cards_reading_in_another_bucket_before_first_sync_keep_exact_buckets_a
         assert_eq!(shown(reader).habit, ReadingHabit::Night, "merged habit must stay Night");
     }
 }
+
+#[test]
+fn heavy_shared_day_does_not_lose_peer_seconds_to_intermediate_u16_saturation() {
+    let mut hub = hub_of_two();
+    let (mut a, mut b, mut c) = (Newt::new(&hub, 1), Newt::new(&hub, 2), Newt::new(&hub, 2));
+    let shared = months(&[(DECEMBER, 10, 40_000)], NIGHT);
+    read(&mut a, &shared, 4, 0);
+    copy_card(&a, &mut b);
+    copy_card(&a, &mut c);
+    for (i, reader) in [&mut a, &mut b, &mut c].into_iter().enumerate() {
+        mount(reader, (i + 1) as u8).unwrap();
+    }
+    // Two copies independently add 20,000 s on the same day while `c` is unchanged.
+    for reader in [&mut a, &mut b] {
+        let mut local = shared[0];
+        local.day_seconds[9] = 60_000;
+        local.bucket_seconds[NIGHT] = 60_000;
+        read(reader, &[local], 5, 0);
+    }
+    for _ in 0..2 {
+        for reader in [&mut a, &mut b, &mut c] { sync(reader, &mut hub); }
+    }
+    // Unchanged copy `c` must see 40,000 (local) + 40,000 (peers) = 80,000 s.
+    assert_eq!(shown(&c).months[0].bucket_seconds[NIGHT], 80_000, "no seconds lost to intermediate saturation");
+}

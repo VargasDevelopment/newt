@@ -1075,7 +1075,7 @@ def history_controls(rust):
         (exchange, "self.work.apply(SHARED, REST, u32::max);", "self.work.apply(SHARED, REST, u32::saturating_add);",
          copied, "copied reading, synced first"),
         (exchange, "self.work.apply(REST, ONE, u32::saturating_sub);", "", copied, "copied reading, synced first"),
-        (exchange, "self.work.apply(SUM, REST, u32::saturating_sub);", "", copied, "copied reading, synced first"),
+        (exchange, "if let Some(me) = self.place.me && self.part(me, BEFORE, chunk, REST)? {", "if false && let Some(me) = self.place.me && self.part(me, BEFORE, chunk, REST)? {", copied, "copied reading, synced first"),
         (exchange, "self.raise(me, BEFORE, chunk)?;", "",
          of("reading_dated_before_the_history_began_still_arrives"), "left == right` failed: None"),
         (exchange, "if base.is_some() { return Ok(Some(cut)); }", "",
