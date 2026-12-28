@@ -11,7 +11,7 @@ use super::{
 use crate::{
     book_days::{BOOK_BLOCK_DAYS, BOOK_IMPORT_CHECKED, BookDayBlock, BookDays, book_block, book_window_end},
     book_days_store::load_book_days,
-    book_stats_import::{CrossInkLookup, load_cross_ink_import_marker, sum_book_cross_ink},
+    book_stats_import::{load_cross_ink_import_marker, sum_book_cross_ink},
     durable::Load,
     external_progress_store::{self, ExternalProgressStore},
     progress::Progress,
@@ -29,40 +29,30 @@ use crate::{
 /// Weekday bars read at most the newest six archived 62-day blocks (~12 months).
 pub const BOOK_WEEKDAY_MAX_ARCHIVE_BLOCKS: usize = 6;
 
-/// Outcome of loading one archived 62-day block (`NWTE`) for a book.
+/// Reason a read-only per-book statistics load or query stopped before finishing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BookArchiveLoad {
-    Loaded,
-    Absent,
+pub enum BookStop {
     Newer,
     Unavailable,
     Cancelled,
     MountChanged,
 }
 
-/// Reason a bounded per-book view query stopped before finishing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BookQueryStop {
-    Newer,
-    Unavailable,
-    Cancelled,
-    MountChanged,
-}
-
-impl BookArchiveLoad {
-    pub(super) fn stop(self) -> Option<BookQueryStop> {
-        match self {
-            Self::Loaded | Self::Absent => None,
-            Self::Newer => Some(BookQueryStop::Newer),
-            Self::Unavailable => Some(BookQueryStop::Unavailable),
-            Self::Cancelled => Some(BookQueryStop::Cancelled),
-            Self::MountChanged => Some(BookQueryStop::MountChanged),
+impl BookStop {
+    /// Map a durable `StatsLoad` outcome: `Loaded` and `Absent` succeed;
+    /// `Unsupported` stops as `Newer`; `Corrupt` and `Unavailable` stop as `Unavailable`.
+    pub const fn check_load(load: StatsLoad) -> Result<(), Self> {
+        match load {
+            StatsLoad::Loaded | StatsLoad::Absent => Ok(()),
+            StatsLoad::Unsupported => Err(Self::Newer),
+            StatsLoad::Corrupt | StatsLoad::Unavailable => Err(Self::Unavailable),
         }
     }
 }
 
 /// Dynamic archive block loader shared by Days, Month/Year, and Time of day without monomorphization.
-pub type BookBlockLoader<'a> = dyn FnMut(u16, &mut BookDayBlock) -> BookArchiveLoad + 'a;
+/// Caller zeroes `out` before each call; an absent archive block leaves `out` untouched and returns `Ok(())`.
+pub type BookBlockLoader<'a> = dyn FnMut(u16, &mut BookDayBlock) -> Result<(), BookStop> + 'a;
 
 /// Single-slot cached reader over a book's current block and lazy `NWTE` archive blocks.
 /// When `max_reads != 0`, stops before exceeding `max_reads` distinct archive block reads.
@@ -82,7 +72,7 @@ impl<'a> BookDayReader<'a> {
     }
 
     #[inline(never)]
-    pub(super) fn seconds(&mut self, day: u16) -> Result<Option<u16>, BookQueryStop> {
+    pub(super) fn seconds(&mut self, day: u16) -> Result<Option<u16>, BookStop> {
         let block = book_block(day);
         let slot = usize::from(day) % BOOK_BLOCK_DAYS;
         if block == self.days.current.block {
@@ -95,10 +85,7 @@ impl<'a> BookDayReader<'a> {
             self.reads = self.reads.saturating_add(1);
             self.held.block = block;
             self.held.seconds.fill(0);
-            let res = (self.load)(block, &mut self.held);
-            if let Some(stop) = res.stop() {
-                return Err(stop);
-            }
+            (self.load)(block, &mut self.held)?;
             self.held_loaded = true;
         }
         Ok(Some(self.held.seconds[slot]))
@@ -133,16 +120,6 @@ impl Default for BookStatsSnapshot {
             cross_ink_completed: false,
         }
     }
-}
-
-/// Result of loading one book's cached snapshot on Book stats entry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BookStatsLoad {
-    Ready,
-    Empty,
-    Newer,
-    Unavailable,
-    Cancelled,
 }
 
 /// Per-book Time of day payload combining lifetime time-of-save ring and recent weekday bars.
@@ -223,38 +200,30 @@ impl BookStatsSnapshot {
     }
 }
 
-fn stats_err(load: StatsLoad) -> Option<BookStatsLoad> {
-    match load {
-        StatsLoad::Loaded | StatsLoad::Absent => None,
-        StatsLoad::Unsupported => Some(BookStatsLoad::Newer),
-        _ => Some(BookStatsLoad::Unavailable),
-    }
-}
-
 /// Read-only O(1) entry load for one book: ledger, facts (only when not leased),
 /// progress (`nb*`) and book days head (`sd*`). Writes directly into `out`.
 /// When `nb*` returns `Load::Empty`, `progress_absent` distinguishes a genuinely
-/// absent file from a damaged `nb*` envelope (which returns `Unavailable`).
+/// absent file from a damaged `nb*` envelope (which returns `Err(BookStop::Unavailable)`).
 #[inline(never)]
 pub fn load_book_stats_snapshot_into<B: StatsBackend>(
     store: &mut B,
     digest: &StatsDigest,
     progress_absent: fn(&mut B, &str) -> bool,
     out: &mut BookStatsSnapshot,
-) -> BookStatsLoad {
+) -> Result<(), BookStop> {
     *out = BookStatsSnapshot::default();
     out.digest = *digest;
     let mut stats = StatsStore::new(store);
     let mut state = StatsState::default();
     let ledger = stats.load_ledger(&mut state);
-    if let Some(err) = stats_err(ledger) { return err; }
+    BookStop::check_load(ledger)?;
     let leased = ledger == StatsLoad::Loaded && state.seeded().is_some_and(|l| {
         let hit = l.leases(digest);
         if hit { out.facts = *l.lease_facts(); }
         hit
     });
-    if !leased && let Some(err) = stats_err(stats.load_book(digest, &mut out.facts)) {
-        return err;
+    if !leased {
+        BookStop::check_load(stats.load_book(digest, &mut out.facts))?;
     }
     let mut progress = Progress::default();
     let (prog_load, prog_status, prog_newer) = {
@@ -262,7 +231,7 @@ pub fn load_book_stats_snapshot_into<B: StatsBackend>(
         (ps.load(&mut progress), ps.status(), ps.saw_newer_schema())
     };
     if prog_newer && (prog_load == Load::Loaded(()) || prog_status == external_progress_store::Status::InvalidRecord) {
-        return BookStatsLoad::Newer;
+        return Err(BookStop::Newer);
     }
     if prog_load != Load::Loaded(()) {
         if prog_load == Load::Empty {
@@ -270,28 +239,26 @@ pub fn load_book_stats_snapshot_into<B: StatsBackend>(
             name[0] = b'n';
             let ns = crate::reading_stats_store::namespace_from_book_bytes(name);
             if !progress_absent(stats.store(), ns.as_str()) {
-                return BookStatsLoad::Unavailable;
+                return Err(BookStop::Unavailable);
             }
         } else {
-            return BookStatsLoad::Unavailable;
+            return Err(BookStop::Unavailable);
         }
     }
-    if let Some(err) = stats_err(load_book_days(&mut stats, digest, &mut out.days)) {
-        return err;
-    }
+    BookStop::check_load(load_book_days(&mut stats, digest, &mut out.days))?;
     if prog_load == Load::Empty
         && (out.days.watermark != 0
             || (out.days.period_seconds[0] | out.days.period_seconds[1]
                 | out.days.period_seconds[2] | out.days.period_seconds[3]) != 0
             || out.days.current.seconds.iter().fold(0, |a, &b| a | b) != 0)
     {
-        return BookStatsLoad::Unavailable;
+        return Err(BookStop::Unavailable);
     }
     let newt_seconds = (progress.active_milliseconds / 1000).min(u64::from(u32::MAX)) as u32;
     out.total_seconds = newt_seconds.saturating_add(out.days.imported.seconds);
     out.total_pages = progress.forward_pages.saturating_add(out.days.imported.pages);
     out.total_sessions = progress.qualified_sessions.saturating_add(out.days.imported.sessions);
-    if out.is_empty() { BookStatsLoad::Empty } else { BookStatsLoad::Ready }
+    Ok(())
 }
 
 /// Read-only complete Book stats entry load: O(1) snapshot load plus optional
@@ -307,41 +274,31 @@ pub fn load_book_stats_with_cross_ink_into<B: NamespaceBackend>(
     cancelled: &mut dyn FnMut() -> bool,
     sha256: Sha256<'_>,
     out: &mut BookStatsSnapshot,
-) -> BookStatsLoad {
-    let loaded = load_book_stats_snapshot_into(store, digest, progress_absent, out);
-    if !matches!(loaded, BookStatsLoad::Ready | BookStatsLoad::Empty) {
-        return loaded;
-    }
+) -> Result<(), BookStop> {
+    load_book_stats_snapshot_into(store, digest, progress_absent, out)?;
     // Keeping BOOK_IMPORT_CHECKED as the O(1) cutover avoids walking /Stats on
     // every opened book (NWTD v1 flags only define BOOK_IMPORT_CHECKED).
     if out.days.flags & BOOK_IMPORT_CHECKED == 0 && !out.has_cross_ink() {
         if cancelled() {
-            return BookStatsLoad::Cancelled;
+            return Err(BookStop::Cancelled);
         }
         let marker = load_cross_ink_import_marker(store);
-        if let Some(err) = stats_err(marker) {
-            return err;
-        }
+        BookStop::check_load(marker)?;
         if marker == StatsLoad::Loaded {
             if cancelled() {
-                return BookStatsLoad::Cancelled;
+                return Err(BookStop::Cancelled);
             }
-            match sum_book_cross_ink(store, &out.digest, cancelled, sha256) {
-                CrossInkLookup::Loaded { imported, completed } => {
-                    out.days.imported = imported;
-                    out.total_seconds = out.total_seconds.saturating_add(imported.seconds);
-                    out.total_pages = out.total_pages.saturating_add(imported.pages);
-                    out.total_sessions = out.total_sessions.saturating_add(imported.sessions);
-                    if completed && !finished(&out.facts) && out.facts.flags & CROSS_INK_FINISHED == 0 {
-                        out.cross_ink_completed = true;
-                    }
-                }
-                CrossInkLookup::Cancelled => return BookStatsLoad::Cancelled,
-                CrossInkLookup::Unavailable => return BookStatsLoad::Unavailable,
+            let (imported, completed) = sum_book_cross_ink(store, &out.digest, cancelled, sha256)?;
+            out.days.imported = imported;
+            out.total_seconds = out.total_seconds.saturating_add(imported.seconds);
+            out.total_pages = out.total_pages.saturating_add(imported.pages);
+            out.total_sessions = out.total_sessions.saturating_add(imported.sessions);
+            if completed && !finished(&out.facts) && out.facts.flags & CROSS_INK_FINISHED == 0 {
+                out.cross_ink_completed = true;
             }
         }
     }
-    if out.is_empty() { BookStatsLoad::Empty } else { BookStatsLoad::Ready }
+    Ok(())
 }
 
 /// Build `HistoryDays` in place for one book's resolved window, reading at most 2 archive blocks.
@@ -352,7 +309,7 @@ pub fn query_book_days_into(
     window: DaysWindow,
     load: &mut BookBlockLoader<'_>,
     out: &mut HistoryDays,
-) -> Result<(), BookQueryStop> {
+) -> Result<(), BookStop> {
     let today = CivilDate::from_clock(clock).map_or(0, CivilDate::day);
     let newest = snap.newest_day().map_or(0, CivilDate::day);
     // When the clock is unset, never invent verified zeros past the newest observed day.
@@ -425,7 +382,7 @@ pub fn query_book_time_of_day_into(
     clock: StatsClock,
     load: &mut BookBlockLoader<'_>,
     out: &mut BookTimeOfDay,
-) -> Result<(), BookQueryStop> {
+) -> Result<(), BookStop> {
     let today = CivilDate::from_clock(clock).map_or(0, CivilDate::day);
     out.habits.status = ArchiveStatus::Loaded;
     out.habits.clock_trusted = today != 0;
@@ -507,7 +464,7 @@ mod tests {
         let today = CivilDate::from_ymd(2026, 9, 20).unwrap();
         let snap = make_snap(start, today, start.day(), 0);
         assert_eq!(snap.known_start(), Some(start));
-        let mut absent = |_: u16, _: &mut BookDayBlock| BookArchiveLoad::Absent;
+        let mut absent = |_: u16, _: &mut BookDayBlock| Ok(());
         let mut cal = HistoryCalendar::empty_book(today, false, Some(today));
         HistoryCalendar::book_into(&snap, &mut absent, &mut cal).unwrap();
         assert_eq!(cal.scope, CalendarScope::Book { start: Some(start) });
@@ -545,7 +502,7 @@ mod tests {
             loaded += 1;
             out.block = block;
             out.seconds[0] = 600;
-            BookArchiveLoad::Loaded
+            Ok(())
         }, &mut tod).unwrap();
         assert_eq!(loaded, BOOK_WEEKDAY_MAX_ARCHIVE_BLOCKS);
         assert!(tod.truncated_to_year);
@@ -553,9 +510,9 @@ mod tests {
         let mut seen = 0usize;
         let stopped = query_book_time_of_day_into(&snap, clock, &mut |_, _| {
             seen += 1;
-            if seen == 2 { BookArchiveLoad::Cancelled } else { BookArchiveLoad::Loaded }
+            if seen == 2 { Err(BookStop::Cancelled) } else { Ok(()) }
         }, &mut tod);
-        assert_eq!(stopped, Err(BookQueryStop::Cancelled));
+        assert_eq!(stopped, Err(BookStop::Cancelled));
         assert_eq!(seen, 2);
     }
 
@@ -575,7 +532,7 @@ mod tests {
         assert_eq!(x3_visit.oldest(), a4_visit.oldest());
 
         // Overlapping 28 days match byte-for-byte between X3 (35-day) and A4 (28-day) windows.
-        let mut absent = |_: u16, _: &mut BookDayBlock| BookArchiveLoad::Absent;
+        let mut absent = |_: u16, _: &mut BookDayBlock| Ok(());
         let x3_win = x3_visit.anchor.resolve(x3_visit.oldest(), super::super::X3_SYSTEM_DAYS).unwrap();
         let a4_win = a4_visit.anchor.resolve(a4_visit.oldest(), super::super::A4_SYSTEM_DAYS).unwrap();
         let (mut x3_days, mut a4_days) = (HistoryDays::default(), HistoryDays::default());
@@ -664,8 +621,9 @@ mod tests {
         let derived_nb = crate::reading_stats_store::namespace_from_book_bytes(nb_bytes);
         assert_eq!(derived_nb.as_str(), ExternalProgressStore::new(&mut empty_store, Some(&digest)).storage_namespace());
 
-        // Absent records -> Empty (hint matched, no records yet).
-        assert_eq!(load_book_stats_snapshot_into(&mut empty_store, &digest, always_absent, &mut snap), BookStatsLoad::Empty);
+        // Absent records -> Ok with empty snapshot (hint matched, no records yet).
+        assert_eq!(load_book_stats_snapshot_into(&mut empty_store, &digest, always_absent, &mut snap), Ok(()));
+        assert!(snap.is_empty());
 
         // Leased facts come from ledger without opening sb*.
         let mut leased_store = MemStore::new();
@@ -684,7 +642,8 @@ mod tests {
         days.imported.seconds = 600;
         let days_bytes = encode_book_days(&digest, &days, 1);
         leased_store.put(book_days_namespace(&digest).as_str(), "slot0", &days_bytes);
-        assert_eq!(load_book_stats_snapshot_into(&mut leased_store, &digest, always_absent, &mut snap), BookStatsLoad::Ready);
+        assert_eq!(load_book_stats_snapshot_into(&mut leased_store, &digest, always_absent, &mut snap), Ok(()));
+        assert!(!snap.is_empty());
         assert_eq!(snap.facts.first_day, d_first);
         assert_eq!(snap.facts.last_day, d_last);
         assert_eq!(snap.total_seconds, 600);
@@ -699,12 +658,12 @@ mod tests {
         native_days.current.seconds[usize::from(d_last) % BOOK_BLOCK_DAYS] = 180;
         let native_days_bytes = encode_book_days(&digest, &native_days, 1);
         missing_nb.put(book_days_namespace(&digest).as_str(), "slot0", &native_days_bytes);
-        assert_eq!(load_book_stats_snapshot_into(&mut missing_nb, &digest, always_absent, &mut snap), BookStatsLoad::Unavailable);
+        assert_eq!(load_book_stats_snapshot_into(&mut missing_nb, &digest, always_absent, &mut snap), Err(BookStop::Unavailable));
 
         // Damaged nb* envelope (Load::Empty with file still present -> progress_absent=false) -> Unavailable!
         assert_eq!(
             load_book_stats_snapshot_into(&mut leased_store, &digest, damaged_nb_absent, &mut snap),
-            BookStatsLoad::Unavailable
+            Err(BookStop::Unavailable)
         );
 
         // Newer version in book days -> Newer.
@@ -715,14 +674,14 @@ mod tests {
         let end = newer_days.len();
         newer_days[end - 4..end].copy_from_slice(&sum.to_le_bytes());
         newer_store.put(book_days_namespace(&digest).as_str(), "slot0", &newer_days);
-        assert_eq!(load_book_stats_snapshot_into(&mut newer_store, &digest, always_absent, &mut snap), BookStatsLoad::Newer);
+        assert_eq!(load_book_stats_snapshot_into(&mut newer_store, &digest, always_absent, &mut snap), Err(BookStop::Newer));
 
         // Corrupt sb* record -> Unavailable (never silently empty).
         let mut corrupt_store = MemStore::new();
         let mut bad_facts = encode_book_facts(&digest, &lease.facts, 1);
         bad_facts[20] ^= 0xff;
         corrupt_store.put(stats_book_namespace(&digest).as_str(), "slot0", &bad_facts);
-        assert_eq!(load_book_stats_snapshot_into(&mut corrupt_store, &digest, always_absent, &mut snap), BookStatsLoad::Unavailable);
+        assert_eq!(load_book_stats_snapshot_into(&mut corrupt_store, &digest, always_absent, &mut snap), Err(BookStop::Unavailable));
 
         // Newer NWTR v2 progress record (all-v2, mixed v1+v2, and oversized) -> Newer; corrupt v1 -> Unavailable.
         let mut newer_nb = MemStore::new();
@@ -739,19 +698,19 @@ mod tests {
         let sum = crate::wire::crc32(&v2_prog[..48]);
         v2_prog[48..52].copy_from_slice(&sum.to_le_bytes());
         newer_nb.put(nb_ns.as_str(), "slot0", &v2_prog);
-        assert_eq!(load_book_stats_snapshot_into(&mut newer_nb, &digest, always_absent, &mut snap), BookStatsLoad::Newer);
+        assert_eq!(load_book_stats_snapshot_into(&mut newer_nb, &digest, always_absent, &mut snap), Err(BookStop::Newer));
 
         // Mixed v1 (slot0) + v2 (slot1) must report Newer instead of showing stale v1 totals!
         let mut mixed_nb = MemStore::new();
         mixed_nb.put(nb_ns.as_str(), "digest", &digest);
         mixed_nb.put(nb_ns.as_str(), "slot0", &v1_prog);
         mixed_nb.put(nb_ns.as_str(), "slot1", &v2_prog);
-        assert_eq!(load_book_stats_snapshot_into(&mut mixed_nb, &digest, always_absent, &mut snap), BookStatsLoad::Newer);
+        assert_eq!(load_book_stats_snapshot_into(&mut mixed_nb, &digest, always_absent, &mut snap), Err(BookStop::Newer));
 
         let mut larger_nb = MemStore::new();
         larger_nb.put(nb_ns.as_str(), "digest", &digest);
         larger_nb.put(nb_ns.as_str(), "slot0", &[0x55u8; crate::progress::BYTES + 12]);
-        assert_eq!(load_book_stats_snapshot_into(&mut larger_nb, &digest, always_absent, &mut snap), BookStatsLoad::Newer);
+        assert_eq!(load_book_stats_snapshot_into(&mut larger_nb, &digest, always_absent, &mut snap), Err(BookStop::Newer));
 
         let mut corrupt_nb = MemStore::new();
         corrupt_nb.put(nb_ns.as_str(), "digest", &digest);
@@ -762,7 +721,7 @@ mod tests {
         }.encode().unwrap();
         bad_v1[20] ^= 0xff;
         corrupt_nb.put(nb_ns.as_str(), "slot0", &bad_v1);
-        assert_eq!(load_book_stats_snapshot_into(&mut corrupt_nb, &digest, always_absent, &mut snap), BookStatsLoad::Unavailable);
+        assert_eq!(load_book_stats_snapshot_into(&mut corrupt_nb, &digest, always_absent, &mut snap), Err(BookStop::Unavailable));
     }
 
     #[test]
@@ -771,7 +730,7 @@ mod tests {
         let start = CivilDate::from_ymd(2026, 10, 20).unwrap();
         let today = CivilDate::from_ymd(2026, 11, 3).unwrap();
         let clock = crate::stats_clock::stats_clock_for_day(today.day(), 12);
-        let mut absent = |_: u16, _: &mut BookDayBlock| BookArchiveLoad::Absent;
+        let mut absent = |_: u16, _: &mut BookDayBlock| Ok(());
 
         let fresh = make_snap(start, today, start.day(), 0);
         let win = super::super::DaysWindowAnchor::new(Some(today)).resolve(fresh.oldest_day(), 28).unwrap();
@@ -852,10 +811,8 @@ mod tests {
             seen_blocks += 1;
             if blk == may_archived.block {
                 *out = may_archived;
-                BookArchiveLoad::Loaded
-            } else {
-                BookArchiveLoad::Absent
             }
+            Ok(())
         }, &mut tod).unwrap();
         assert!(seen_blocks <= BOOK_WEEKDAY_MAX_ARCHIVE_BLOCKS);
         assert_eq!(tod.habits.weekday_seconds[stats_weekday(may10.day())], 1800);
@@ -894,7 +851,8 @@ mod tests {
         let mut rb_long_tod = BookTimeOfDay::default();
         query_book_time_of_day_into(&rb_long_snap, crate::stats_clock::stats_clock_for_day(nov26.day(), 12), &mut |blk, out| {
             rb_long_reads += 1;
-            if blk == oct26_blk.block { *out = oct26_blk; BookArchiveLoad::Loaded } else { BookArchiveLoad::Absent }
+            if blk == oct26_blk.block { *out = oct26_blk; }
+            Ok(())
         }, &mut rb_long_tod).unwrap();
         assert!(rb_long_reads <= BOOK_WEEKDAY_MAX_ARCHIVE_BLOCKS);
         assert!(rb_long_tod.truncated_to_year);
@@ -910,7 +868,7 @@ mod tests {
         query_book_time_of_day_into(&long_snap, crate::stats_clock::stats_clock_for_day(far_end.day(), 12), &mut |blk, out| {
             long_reads += 1;
             out.block = blk;
-            BookArchiveLoad::Loaded
+            Ok(())
         }, &mut long_tod).unwrap();
         assert!(long_tod.truncated_to_year);
         assert!(long_reads <= BOOK_WEEKDAY_MAX_ARCHIVE_BLOCKS);

@@ -43,7 +43,7 @@ def run_crossink_unopened_cases(firmware, empty_frame, unavail_frame, newer_fram
         assert snapshot_tree_hashes(world / "card/Newt/State") == state_before
         assert snapshot_tree_hashes(world / "card/Newt/Stats") == stats_before
 
-        # Verify Time of day renders a distinct loaded view (proving BookStatsStatus::Loaded, not a fault).
+        # Verify Time of day renders a distinct loaded view (proving loaded state, not a fault).
         boot(firmware, world, OPEN_STATS + [RIGHT])
         ci_tod = (world / "frame.pbm").read_bytes()
         assert ci_tod not in (ci_alltime, empty_frame, unavail_frame, newer_frame), \
