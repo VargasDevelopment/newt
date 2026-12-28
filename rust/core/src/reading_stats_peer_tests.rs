@@ -189,7 +189,7 @@ fn days_after_today_stay_out() {
 #[test]
 fn a_history_takes_its_newest_reading_first() {
     let mut months = origin();
-    let mut since = Since { seconds: 4800 + 3500, pages: 35 };
+    let mut since = Since { seconds: 4800 + 3500, pages: 35, month: MONTH_NONE, buckets: [0; 4] };
     for month in months.iter_mut().rev() { since.take_from(month); }
     assert_eq!((since.seconds, since.pages), (0, 0));
     assert_eq!((seconds(&months[2]), months[2].pages), (0, 0));
@@ -198,6 +198,16 @@ fn a_history_takes_its_newest_reading_first() {
     assert_eq!(seconds(&months[1]), 700);
     assert_eq!(months[1].pages, 15);
     assert_eq!(months[0], origin()[0]);
+}
+
+#[test]
+fn fenced_buckets_keep_copied_history_time_of_day_exact() {
+    let mut m = month(DECEMBER, &[(10, 3000), (20, 2000)], [3000, 0, 0, 2000]);
+    let mut since = Since { seconds: 2000, pages: 20, month: DECEMBER, buckets: [3000, 0, 0, 0] };
+    since.take_from(&mut m);
+    assert_eq!(m.day_seconds[9], 3000);
+    assert_eq!(m.day_seconds[19], 0);
+    assert_eq!(m.bucket_seconds, [3000, 0, 0, 0], "baseline morning bucket preserved, night stripped");
 }
 
 #[test]

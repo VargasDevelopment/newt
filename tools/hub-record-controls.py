@@ -1108,6 +1108,9 @@ def history_controls(rust):
         (overlay, "let all = self.ledger(local);", "let all = *local;", clean, "clean Newt after one Sync"),
         (overlay, "if !self.present() || !self.today.trusted() { return None; }", "",
          of("sleep_asks_for_the_shared_habit_only_when_peers_can_change_it"), "no peers"),
+        (overlay, "if took > 0 && self.month != MONTH_NONE && month.month == self.month {", "if false {",
+         of("copied_cards_reading_in_another_bucket_before_first_sync_keep_exact_buckets_and_habit"),
+         "baseline morning and both night sessions preserved"),
     ]
 
 

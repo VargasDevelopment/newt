@@ -288,8 +288,8 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
         if confirmed.digest != expected { return Err(Outcome::Unconfirmed); }
     }
     if let Some(lineage) = &lineage {
-        let fence = pack::read(card.native, lineage.fence()).ok_or(Outcome::Unsaved)?;
-        let (view, place) = project(room.turn.bucket, lineage.origin(), fence, |id| {
+        let fence = pack::read_fence(card.native, lineage.fence()).ok_or(Outcome::Unsaved)?;
+        let (view, place) = project(room.turn.bucket, lineage.origin(), fence.counts, |id| {
             hub_stats::overlap(card.native, lineage, id, fence)
         });
         hub_stats::cache(card.native, card.facts, &head.head, lineage, view, room.roster.sector)

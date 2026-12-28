@@ -101,20 +101,33 @@ pub fn combine(into: &mut StatsMonth, from: &StatsMonth, op: fn(u32, u32) -> u32
 
 /// Library seconds and forward turns read since a card history began, not yet
 /// matched to months. Reading is dated in order, so the newest months hold it.
+/// `month` and `buckets` hold the card's active-month time-of-day baseline from
+/// the fence pack when present (`month != MONTH_NONE`), so splitting a copied
+/// history preserves exact pre-fence buckets instead of trimming the largest.
 pub struct Since {
     pub seconds: u32,
     pub pages: u32,
+    pub month: u16,
+    pub buckets: [u32; 4],
 }
 
 impl Since {
     /// Take this history's own reading out of `month`. Newer months go first.
-    /// Days are exact, and the buckets follow them.
+    /// Days are exact; the fenced month uses its saved baseline buckets before
+    /// `balance` reconciles any residual mismatch.
     #[inline(never)]
     pub fn take_from(&mut self, month: &mut StatsMonth) {
+        let mut took = 0u32;
         for day in month.day_seconds.iter_mut().rev() {
             let taken = self.seconds.min((*day).into());
             *day -= taken as u16;
             self.seconds -= taken;
+            took += taken;
+        }
+        if took > 0 && self.month != MONTH_NONE && month.month == self.month {
+            for (bucket, &base) in month.bucket_seconds.iter_mut().zip(&self.buckets) {
+                *bucket = (*bucket).min(base);
+            }
         }
         balance(month);
         let pages = month.pages.min(self.pages);

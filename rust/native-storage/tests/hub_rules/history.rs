@@ -782,3 +782,34 @@ fn undated_pages_before_the_first_sync_stay_out_of_the_months() {
     for reader in [&main, &copy] { assert_eq!(shown(reader).months, before, "undated pages"); }
     assert_eq!(shown(&main).ledger.total_pages(), 70, "undated pages");
 }
+
+#[test]
+fn copied_cards_reading_in_another_bucket_before_first_sync_keep_exact_buckets_and_habit() {
+    let mut hub = hub_of_two();
+    let (mut a, mut b) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+    // Shared morning history before the card is copied and fenced on each reader.
+    let shared = months(&[(DECEMBER, 10, 3000)], 0);
+    read(&mut a, &shared, 3, 0);
+    copy_card(&a, &mut b);
+    mount(&mut a, 1).unwrap();
+    mount(&mut b, 2).unwrap();
+    // Both copies read independently at night before their first Sync.
+    let mut a_local = shared[0];
+    a_local.day_seconds[19] = 2000;
+    a_local.pages += 20;
+    a_local.bucket_seconds[3] = 2000;
+    read(&mut a, &[a_local], 4, 0);
+    let mut b_local = shared[0];
+    b_local.day_seconds[20] = 1500;
+    b_local.pages += 15;
+    b_local.bucket_seconds[3] = 1500;
+    read(&mut b, &[b_local], 4, 0);
+    for _ in 0..2 {
+        for reader in [&mut a, &mut b] { sync(reader, &mut hub); }
+    }
+    for reader in [&a, &b] {
+        let m = &shown(reader).months[0];
+        assert_eq!(m.bucket_seconds, [3000, 0, 0, 3500], "baseline morning and both night sessions preserved");
+        assert_eq!(shown(reader).habit, ReadingHabit::Night, "merged habit must stay Night");
+    }
+}

@@ -14,7 +14,7 @@
 //! What this card itself held comes off last: it is on screen already.
 use super::{Card, Link, Network, Outcome, P256Port, Place, Signer, Stored, TryCryptoRng, Version, Absence};
 use super::{MIN_CLIENT, ROW as DIRECTORY_ROW, FIRST as DIRECTORY_FIRST, cas, fetch, record_id};
-use crate::{Native, hub_stats::{self, Counts, months, pack}};
+use crate::{Native, hub_stats::{self, months, pack}};
 use newt_core::{
     reading_stats::{
         CrossInkHistory, MONTH_NONE, StatsLedger, StatsMonth, empty_stats_month,
@@ -159,7 +159,7 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     link: &mut L, card: &mut Card<'_, N>, stored: &Stored, sign: &mut Signer<'_, P, R>,
     head: &Checkpoint, lineage: &Lineage, place: Place, room: &mut Network<'_>,
 ) -> Result<(), Outcome<L::Failure>> {
-    let fence = pack::read(card.native, lineage.fence()).ok_or(Outcome::Unsaved)?;
+    let fence = pack::read_fence(card.native, lineage.fence()).ok_or(Outcome::Unsaved)?;
     let spare = core::mem::take(&mut room.spare);
     let done = with_lent::<Work, _>(spare, |slot| {
         let work = Work::start(slot, room.turn.bucket);
@@ -274,7 +274,7 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
     /// Sync compares them again. False: this card's part of the history is
     /// not known yet, and peer months beside it could count twice.
     #[inline(never)]
-    fn publish(&mut self, fence: Counts) -> Result<bool, Outcome<L::Failure>> {
+    fn publish(&mut self, fence: pack::Fence) -> Result<bool, Outcome<L::Failure>> {
         let id = self.id(&[b"newt-stats-sum-1", &self.head.collection])?;
         let base = self.fetch(&id, Absence::Prove)?;
         let bytes = &mut *self.room.turn.bucket;
@@ -292,7 +292,7 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
         let known = if let Some(me) = self.place.me {
             self.publish_months(me, fence)? || self.work.row(me).is_some()
         } else {
-            fence == [0; 2]
+            fence.counts == [0; 2]
         };
         if crc32(&self.work.summary) != was {
             *self.room.turn.bucket = self.work.summary;
@@ -303,12 +303,12 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
 
     /// False: the ledger or an archive cannot say now. Nothing changed.
     #[inline(never)]
-    fn publish_months(&mut self, me: usize, fence: Counts) -> Result<bool, Outcome<L::Failure>> {
+    fn publish_months(&mut self, me: usize, fence: pack::Fence) -> Result<bool, Outcome<L::Failure>> {
         let ledger = &mut self.work.ledger;
         hub_stats::load_seeded_ledger(self.card.native, self.card.facts, &mut self.room.reply[..], ledger);
         // A lease still open can hold part of what the fence counted. Its
         // reading has no month before the next fold.
-        let Some(ledger) = ledger.as_ref().filter(|l| l.total_seconds() >= fence[0]) else { return Ok(false); };
+        let Some(ledger) = ledger.as_ref().filter(|l| l.total_seconds() >= fence.counts[0]) else { return Ok(false); };
         let (sessions, finished) = (ledger.total_sessions(), ledger.books_finished());
         // A wrong date past the last chunk must not hide the months before it.
         let end = match ledger.newest_month() { MONTH_NONE => 0, month => chunk_of(month).map_or(CHUNKS, |chunk| chunk + 1) };
@@ -338,13 +338,18 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
 
         // A published row without months says that no reading had a date when
         // this history began, so all that has one now is its own.
-        if published.is_none() && fence != [0; 2] {
+        if published.is_none() && fence.counts != [0; 2] {
             // No date says which came before this history. Counting all of
             // them there can leave some out on copied cards, but never twice.
             row.before_sessions = sessions;
             row.before_finished = finished;
             if end != 0 {
-                let since = Since { seconds: dated.saturating_sub(fence[0]), pages: dated_pages.saturating_sub(fence[1]) };
+                let since = Since {
+                    seconds: dated.saturating_sub(fence.counts[0]),
+                    pages: dated_pages.saturating_sub(fence.counts[1]),
+                    month: fence.month,
+                    buckets: fence.buckets,
+                };
                 let Some(cut) = self.split(me, since, oldest, end)? else { return Ok(false); };
                 row.cut = cut;
             }

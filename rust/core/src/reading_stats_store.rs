@@ -402,7 +402,7 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
             MONTH_MAGIC,
             |b| valid_month(b, month),
             buffers,
-            |b| *out = decode_month(b).expect("validated month"),
+            |b| if let Some(decoded) = decode_month(b) { *out = decoded; },
         )
     }
     pub fn load_book(&mut self, digest: &StatsDigest, out: &mut BookFacts) -> StatsLoad {
