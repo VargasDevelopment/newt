@@ -230,7 +230,8 @@ def main():
         (output / 'logs').mkdir()
         run = support.Run(output / 'logs', support.verify_tools(), time.monotonic() + 300)
         # Both firmware-only features stay disabled in this X3 bridge harness.
-        run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1 --check-cfg=cfg(feature,values("touch-ui","hub-adoption-bench"))'
+        check_cfg = '--check-cfg=cfg(feature,values("touch-ui","hub-adoption-bench"))'
+        run.env['RUSTFLAGS'] = f'-Dwarnings -Ccodegen-units=1 {check_cfg}'
         target = output / 'target'
         try:
             result = run.run([test_binary(run, workspace, target)], workspace)
@@ -239,7 +240,7 @@ def main():
             print('PASS DEV USB live capture flushes 64-byte HWCDC tail boundaries without stalls or lease expiry',
                   flush=True)
             if negative_controls(__file__):
-                run.env['RUSTFLAGS'] = flags
+                run.env['RUSTFLAGS'] = f'-Ccodegen-units=1 {check_cfg}'
                 for row in CONTROLS:
                     control(run, workspace, target, support, *row)
             run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'
