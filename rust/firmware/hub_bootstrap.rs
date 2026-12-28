@@ -4,11 +4,11 @@
 #![forbid(unsafe_code)]
 
 use crate::{app_image::Events, app_power, hub_buttons::HubButtons, hub_entropy, hub_p256::SdkP256,
-    update_boot::UpdateModeRequest, update_https::{self, Https, hub::HubFailure}, update_mode,
+    update_boot::UpdateModeRequest, update_https::{self, Https, HubDuty, hub::HubFailure}, update_mode,
     update_native::Sdk, update_radio::{JoinDuty, JoinPorts}, update_runtime::{FlashFence, UpdateView},
     update_state::{State, BootstrapWrite}, update_ui::ModeUi};
 use newt_c3_board::{Board, MonotonicClock};
-use newt_core::{app::Action, frame::Frame, hub_roster_state::MAX_GENESIS_V2, hub_time::Floor,
+use newt_core::{app::Action, frame::Frame, hub_roster_state::MAX_GENESIS_V2,
     update_online::{Clock, Http}, wifi_network_store::workflow::WifiChoice};
 use newt_hub_protocol::{Encoder, client::{self, Body, Challenge, Request, Service},
     crypto::{NetworkEntropy, RadioEntropy, TryCryptoRng, TryRng, hmac_sha256, sha256, wrap_public, xwing},
@@ -203,8 +203,8 @@ fn finish_stats(
     let (credentials, suite) = saved_credentials_with_suite(state, &mut ui.bus.board, pending)?;
     if suite < Suite::V2 { return Ok(success); }
     let mut confirmed = false;
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, floor, facts| {
-        let result = cutover::online(board, frame, joined, floor, &credentials, |link, io, room, _, entropy| {
+    network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, duty, facts| {
+        let result = cutover::online(board, frame, joined, duty, &credentials, |link, io, room, _, entropy| {
             let mut native = io.port();
             let mut card = Card {
                 native: &mut native, facts, state: FIRMWARE_STATE, lost: newt_native_io::close_lost,
@@ -351,10 +351,10 @@ fn setup_first(
         enrollment = None;
     }
     let mut claimed = Err(WIFI_FAILED);
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Contact(&credentials.origin), &mut |board, frame, joined, _, floor, _| {
+    network(ui, state, view, frame, sdk, events, NetworkScreen::Contact(&credentials.origin), &mut |board, frame, joined, _, duty, _| {
         let req = enrollment.as_ref().zip(request_len).map(|(buf, len)| &buf.as_ref()[..len]);
         let genesis = genesis_buf.as_ref().map_or(&[][..], |b| &b.as_ref()[..genesis_len]);
-        claimed = claim(board, frame, joined, floor, credentials, genesis,
+        claimed = claim(board, frame, joined, duty, credentials, genesis,
             delivery, status == Status::Bootstrap, req);
     })?;
     drop(enrollment);
@@ -419,8 +419,8 @@ fn compare_pair(
     } else {
         NetworkScreen::KeepCancellable(CONTACTING_HUB)
     };
-    network(ui, state, view, frame, sdk, events, screen, &mut |board, frame, joined, cancelled, floor, _| {
-        comparison = exchange::compare(board, frame, joined, floor, identity, collection, side, attempt, cancelled);
+    network(ui, state, view, frame, sdk, events, screen, &mut |board, frame, joined, cancelled, duty, _| {
+        comparison = exchange::compare(board, frame, joined, duty, identity, collection, side, attempt, cancelled);
     })?;
     let mut compared = comparison?;
     if let Err(reason) = choose_same(ui, view, frame, events, compared.confirmation.digits(), compared.began) {
@@ -431,8 +431,8 @@ fn compare_pair(
             // The picker must not stay up while Wi-Fi rejoins to cancel. A
             // failed paint must not stop the cancel the other Newt waits on.
             let _ = ui.with_parts(|board, parts| parts.paint_hub_progress(board, frame, CANCELLING, false));
-            network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, floor, _| {
-                let _ = exchange::cancel(board, frame, joined, floor, identity, collection, &compared.attempt);
+            network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, duty, _| {
+                let _ = exchange::cancel(board, frame, joined, duty, identity, collection, &compared.attempt);
             })?;
         }
         return Err(reason);
@@ -443,9 +443,9 @@ fn compare_pair(
     };
     let mut proofs = Err(WIFI_FAILED);
     // The confirmed comparison stays up while this waits on the other reader.
-    network(ui, state, view, frame, sdk, events, NetworkScreen::KeepCancellable(FINISHING), &mut |board, frame, joined, cancelled, floor, _| {
+    network(ui, state, view, frame, sdk, events, NetworkScreen::KeepCancellable(FINISHING), &mut |board, frame, joined, cancelled, duty, _| {
         proofs = (|| {
-            let proofs = exchange::confirm(board, frame, joined, floor, identity, &mut compared, role, cancelled)?;
+            let proofs = exchange::confirm(board, frame, joined, duty, identity, &mut compared, role, cancelled)?;
             let mut entropy = hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
             Ok((proofs, Reserve::sample(&mut entropy)?))
         })();
@@ -516,10 +516,10 @@ enum NetworkScreen<'a> {
 fn network(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, screen: NetworkScreen<'_>,
-    work: &mut dyn FnMut(&mut Board<'_>, &mut Frame, &mut dyn OnlinePorts, &dyn Fn() -> Option<Interruption>, Option<&Floor>, &mut newt_native_storage::reading_state::StateFacts),
+    work: &mut dyn FnMut(&mut Board<'_>, &mut Frame, &mut dyn OnlinePorts, &dyn Fn() -> Option<Interruption>, &HubDuty<'_>, &mut newt_native_storage::reading_state::StateFacts),
 ) -> SetupResult<()> {
-    network_ui(ui, state, view, frame, sdk, events, screen, &mut |board, _, frame, joined, cancelled, floor, facts| {
-        work(board, frame, joined, cancelled, floor, facts);
+    network_ui(ui, state, view, frame, sdk, events, screen, &mut |board, _, frame, joined, cancelled, duty, facts| {
+        work(board, frame, joined, cancelled, duty, facts);
     })
 }
 
@@ -527,7 +527,7 @@ fn network(
 fn network_ui(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, screen: NetworkScreen<'_>,
-    work: &mut dyn FnMut(&mut Board<'_>, &mut crate::update_ui::Parts<'_, '_>, &mut Frame, &mut dyn OnlinePorts, &dyn Fn() -> Option<Interruption>, Option<&Floor>, &mut newt_native_storage::reading_state::StateFacts),
+    work: &mut dyn FnMut(&mut Board<'_>, &mut crate::update_ui::Parts<'_, '_>, &mut Frame, &mut dyn OnlinePorts, &dyn Fn() -> Option<Interruption>, &HubDuty<'_>, &mut newt_native_storage::reading_state::StateFacts),
 ) -> SetupResult<()> {
     let mut network = WifiChoice::default();
     state.restore(&mut ui.bus.board, &mut network, Some(&mut view.password), sdk);
@@ -552,6 +552,7 @@ fn network_ui(
             .map_err(|_| NOT_READY)?;
     }
     let floor = state.hub_floor();
+    let hub_duty = HubDuty::new(floor.as_ref());
     let private = newt_device_ui::update::update_frame_private(view);
     let report = ui.with_parts(|board, parts| sdk.with_join(|ports| {
         hub_entropy::join(&network, &mut view.password, ports, &mut |joined, duty| match duty {
@@ -603,7 +604,7 @@ fn network_ui(
                     };
                     Some(if button == Button::Power as u8 { Interruption::Power } else { Interruption::Back })
                 };
-                work(board, parts, frame, joined, &cancelled, floor.as_ref(), state.hub_facts());
+                work(board, parts, frame, joined, &cancelled, &hub_duty, state.hub_facts());
                 parts.restore_hub_touch(touch.into_inner());
                 #[cfg(feature = "hub-adoption-bench")]
                 parts.trace_hub_bench("setup-duty");
@@ -613,6 +614,10 @@ fn network_ui(
     #[cfg(feature = "hub-adoption-bench")]
     ui.with_parts(|_, parts| parts.trace_hub_bench("setup-stopped"));
     if !report.run.off || sdk.flash_fenced_for_wifi() { return Err(UNCONFIRMED); }
+    crate::update_network_clock::apply_hub(
+        &mut ui.bus.board, &mut ui.bus.log, hub_duty.network_time(),
+        report.run.off, sdk.flash_fenced_for_wifi(),
+    );
     if !state.save_hub_floor(floor.as_ref()) { return Err(UNCONFIRMED); }
     Ok(())
 }
@@ -621,7 +626,7 @@ pub(crate) trait OnlinePorts: JoinPorts + hub_entropy::PowerSave {}
 impl<T: JoinPorts + hub_entropy::PowerSave> OnlinePorts for T {}
 
 #[inline(never)]
-fn claim(board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,
+fn claim(board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<'_>,
     credentials: &DeviceCredentials, genesis: &[u8], delivery: Option<&Setup<'_>>, resumed: bool,
     enrollment: Option<&[u8]>,
 ) -> SetupResult<(Hash, Option<Hash>, NetworkEntropy<Reserve>)> {
@@ -635,7 +640,7 @@ fn claim(board: &mut Board<'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts,
         .filter(|setup| grant_from_file(&credentials.device, setup.invite()) == credentials.grant)
         .map(|setup| sha256(setup.invite()));
     let mut clock = HubClock(board.monotonic_clock());
-    update_https::with_hub_https(frame, floor, |http| {
+    update_https::with_hub_https(frame, duty, |http| {
         if let Some(request) = enrollment {
             return public::enroll(http, &mut clock, credentials, request, entropy)
                 .map(|found| (found, None, reserved));

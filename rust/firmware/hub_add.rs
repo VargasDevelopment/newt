@@ -79,8 +79,8 @@ fn pair(
     let began = ui.bus.board.millis();
     let mut opened = Err(WIFI_FAILED);
     if let Some(reason) = discard(ui, view, frame, events) { return Err(reason); }
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Cancellable(CONTACTING_HUB), &mut |board, frame, joined, cancelled, floor, _| {
-        opened = exchange::open(board, frame, joined, floor, identity, &checkpoint.collection, cancelled);
+    network(ui, state, view, frame, sdk, events, NetworkScreen::Cancellable(CONTACTING_HUB), &mut |board, frame, joined, cancelled, duty, _| {
+        opened = exchange::open(board, frame, joined, duty, identity, &checkpoint.collection, cancelled);
     })?;
     let attempt = if let Some(opened) = opened? {
         pair_code::show(ui, frame, events.control, opened.code)?;
@@ -112,9 +112,9 @@ fn commit(
     };
     let mut publication = Some(exchange::Publication { compared, proofs, core });
     let mut committed = Err(WIFI_FAILED);
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, floor, facts| {
+    network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, duty, facts| {
         if let Some(publication) = publication.take() {
-            committed = exchange::publish(board, frame, joined, floor, facts, identity, publication);
+            committed = exchange::publish(board, frame, joined, duty, facts, identity, publication);
         }
     }).map_err(staged_notice)?;
     if committed.map_err(staged_notice)? != head { return Err(exchange::ADD_UNCONFIRMED); }
@@ -166,8 +166,8 @@ pub(super) fn ensure_kept(
     min_suite: Suite, checkpoint: &Checkpoint,
 ) -> SetupResult<bool> {
     let mut confirmed = Err(WIFI_FAILED);
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, floor, facts| {
-        confirmed = exchange::confirm_kept(board, frame, joined, floor, facts, identity, min_suite, checkpoint);
+    network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, duty, facts| {
+        confirmed = exchange::confirm_kept(board, frame, joined, duty, facts, identity, min_suite, checkpoint);
     }).map_err(staged_notice)?;
     confirmed.map_err(staged_notice)
 }
@@ -179,8 +179,8 @@ fn recover(
     checkpoint: &Checkpoint,
 ) -> SetupResult<MembershipNotice> {
     let mut recovered = Err(WIFI_FAILED);
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Status(FINISHING), &mut |board, frame, joined, _, floor, facts| {
-        recovered = exchange::recover_add(board, frame, joined, floor, facts, identity, min_suite, checkpoint);
+    network(ui, state, view, frame, sdk, events, NetworkScreen::Status(FINISHING), &mut |board, frame, joined, _, duty, facts| {
+        recovered = exchange::recover_add(board, frame, joined, duty, facts, identity, min_suite, checkpoint);
     }).map_err(staged_notice)?;
     let head = recovered.map_err(staged_notice)?;
     adopt_staged(ui, state, frame, checkpoint, head)?;

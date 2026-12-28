@@ -6,6 +6,7 @@
 //! unknown outcome by reading first.
 #![forbid(unsafe_code)]
 use core::fmt::Write;
+use crate::network_clock::{NetworkTime, parse_http_date_bytes};
 
 const MAX_PATH: usize = 64;
 const MAX_HEAD: usize = 16 * 1024;
@@ -31,6 +32,8 @@ pub enum Step {
 pub trait Wire {
     /// Milliseconds before the pass's deadline.
     fn left(&mut self) -> u32;
+    /// Monotonic clock in milliseconds for timestamping HTTP `Date:` arrival.
+    fn now(&mut self) -> u32;
     /// Open the pass's only connection; the first call begins it.
     fn connect(&mut self, left: u32) -> Step;
     /// The handshake accepted the endpoint.
@@ -81,17 +84,20 @@ pub struct Pass<'a, W: Wire> {
     open: bool,
     ended: Option<Failure>,
     requests: u32,
+    network_time: NetworkTime,
 }
 
 impl<'a, W: Wire> Pass<'a, W> {
     /// `authority` is the origin's host and port.
     pub fn new(wire: W, authority: &'a str) -> Self {
-        Self { wire, authority, open: false, ended: None, requests: 0 }
+        Self { wire, authority, open: false, ended: None, requests: 0, network_time: NetworkTime { seconds: 0, at_ms: 0 } }
     }
     pub fn remaining_ms(&mut self) -> u32 { self.wire.left() }
     pub fn wire(&self) -> &W { &self.wire }
     /// Requests of which at least one byte was offered.
     pub fn requests(&self) -> u32 { self.requests }
+    /// Latest valid HTTP `Date:` from a completed reply on this verified pass.
+    pub fn network_time(&self) -> NetworkTime { self.network_time }
 
     /// Authenticate the endpoint before entering a caller's larger work frame.
     /// The first POST still checks that the connected peer is quiet.
@@ -242,11 +248,16 @@ impl<'a, W: Wire> Pass<'a, W> {
     fn reply(&mut self, reply: &mut [u8], read_refusal: bool) -> Result<(u16, usize, bool), Failure> {
         let mut chunk = [0; 256];
         let mut head = Head::new();
+        let mut arrived = 0;
         let (start, end) = loop {
             let end = self.read(&mut chunk)?;
             let mut at = 0;
             while at < end && !head.done {
+                let prev_date = head.date;
                 head.byte(chunk[at]).ok_or(Failure::Transport)?;
+                if head.date != prev_date && head.date != 0 {
+                    arrived = self.wire.now();
+                }
                 at += 1;
             }
             if head.done { break (at, end); }
@@ -265,6 +276,9 @@ impl<'a, W: Wire> Pass<'a, W> {
         now.copy_from_slice(&extra[..now.len()]);
         let mut got = 0;
         while got < later.len() { got += self.read(&mut later[got..])?; }
+        if head.date != 0 {
+            self.network_time = NetworkTime { seconds: head.date, at_ms: arrived };
+        }
         Ok((head.status, length, head.keep && extra.len() <= length))
     }
 }
@@ -304,11 +318,13 @@ struct Head {
     status: u16,
     length: Option<usize>,
     keep: bool,
+    date: u32,
+    date_seen: bool,
 }
 
 impl Head {
     fn new() -> Self {
-        Self { line: [0; 48], size: 0, total: 0, cr: false, named: false, done: false, status: 0, length: None, keep: true }
+        Self { line: [0; 48], size: 0, total: 0, cr: false, named: false, done: false, status: 0, length: None, keep: true, date: 0, date_seen: false }
     }
 
     fn byte(&mut self, byte: u8) -> Option<()> {
@@ -364,6 +380,14 @@ impl Head {
         if name.eq_ignore_ascii_case(b"connection") && (long || !value.eq_ignore_ascii_case(b"keep-alive")) {
             self.keep = false;
         }
+        if name.eq_ignore_ascii_case(b"date") {
+            // IMF-fixdate is 29 bytes (`Date: ` + 29 = 35 <= 48). Missing,
+            // malformed, truncated or duplicate Date headers fail closed to 0
+            // without ever breaking reply framing.
+            let parsed = if long { 0 } else { parse_http_date_bytes(value) };
+            self.date = if self.date_seen { 0 } else { parsed };
+            self.date_seen = true;
+        }
         Some(())
     }
 }
@@ -373,4 +397,58 @@ fn token(byte: u8) -> bool { byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".
 fn digits(text: &[u8]) -> Option<usize> {
     if text.is_empty() || text.len() > 9 { return None; }
     text.iter().try_fold(0, |sum, b| b.is_ascii_digit().then(|| sum * 10 + usize::from(b - b'0')))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_head(raw: &[u8]) -> Option<Head> {
+        let mut head = Head::new();
+        for &byte in raw {
+            head.byte(byte)?;
+            if head.done { return Some(head); }
+        }
+        None
+    }
+
+    #[test]
+    fn head_captures_valid_and_case_insensitive_date() {
+        let expected = parse_http_date_bytes(b"Mon, 28 Dec 2026 15:42:00 GMT");
+        assert_ne!(expected, 0);
+        for raw in [
+            b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT\r\nContent-Length: 2\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\ndate: Mon, 28 Dec 2026 15:42:00 GMT\r\nContent-Length: 2\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nDATE:\t  Mon, 28 Dec 2026 15:42:00 GMT  \r\nContent-Length: 2\r\n\r\n",
+        ] {
+            let head = parse_head(raw).expect("valid head");
+            assert_eq!((head.status, head.length, head.keep, head.date), (200, Some(2), true, expected));
+        }
+    }
+
+    #[test]
+    fn head_ignores_missing_malformed_oversized_and_duplicate_date() {
+        for raw in [
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nDate: \r\nContent-Length: 1\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nDate: not-a-date\r\nContent-Length: 1\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nDate: Tue, 28 Dec 2026 15:42:00 GMT\r\nContent-Length: 1\r\n\r\n",
+            // Exceeds Head's 48-byte line buffer: ignored without breaking framing.
+            b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT                  extra\r\nContent-Length: 1\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nDate:                    Mon, 28 Dec 2026 15:42:00 GMT\r\nContent-Length: 1\r\n\r\n",
+            // Duplicate Date headers fail closed to 0 without rejecting the reply.
+            b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT\r\nDate: Mon, 28 Dec 2026 15:42:01 GMT\r\nContent-Length: 1\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT\r\nDate: invalid\r\nContent-Length: 1\r\n\r\n",
+        ] {
+            let head = parse_head(raw).expect("reply framing stays intact");
+            assert_eq!((head.status, head.length, head.keep, head.date), (200, Some(1), true, 0));
+        }
+        // Strict framing refusals remain enforced even when a valid Date is present.
+        for bad in [
+            b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n",
+        ] {
+            assert!(parse_head(bad).is_none());
+        }
+    }
 }

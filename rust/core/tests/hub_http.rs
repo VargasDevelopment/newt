@@ -73,6 +73,9 @@ impl Wire for Fake {
     fn left(&mut self) -> u32 {
         LIMIT.saturating_sub(self.0.borrow().now)
     }
+    fn now(&mut self) -> u32 {
+        self.0.borrow().now
+    }
     fn connect(&mut self, left: u32) -> Step {
         let world = &mut *self.0.borrow_mut();
         if world.live.is_none() {
@@ -567,4 +570,94 @@ fn response_call_closes_after_trailing_bytes_or_connection_close() {
         assert_eq!(run.pass.post_response("/v1/setup/public-first", b"retry", &mut bytes), Err(Failure::Closed));
         assert_eq!((run.connects(), run.sends(b"retry")), (1, 0));
     }
+}
+
+#[test]
+fn valid_date_is_captured_with_head_arrival_time_and_latest_valid_wins() {
+    use newt_core::network_clock::parse_http_date;
+    let first = parse_http_date(Some(c"Mon, 28 Dec 2026 15:42:00 GMT"));
+    let second = parse_http_date(Some(c"Mon, 28 Dec 2026 15:42:05 GMT"));
+    let third = parse_http_date(Some(c"Mon, 28 Dec 2026 15:42:10 GMT"));
+    assert!(first != 0 && second == first + 5 && third == first + 10);
+
+    // Delayed trailing headers and body after Date: at_ms records when the Date
+    // header line completed, not when later headers or the body finished.
+    let date_head = b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT\r\n".to_vec();
+    let tail_head = b"Content-Length: 3\r\n\r\n".to_vec();
+    let req1 = vec![Request, Send(120, date_head), Send(500, tail_head), Send(800, b"one".to_vec())];
+    // Lowercase `date:` advances the captured time.
+    let req2 = reply(b"HTTP/1.1 200 OK\r\ndate: Mon, 28 Dec 2026 15:42:05 GMT\r\nContent-Length: 3\r\n\r\ntwo");
+    // Missing Date preserves the earlier valid timestamp.
+    let req3 = reply(ok("ok3"));
+    // Complete refusal reply (403) with Date also captures the latest authenticated time.
+    let req4 = reply(b"HTTP/1.1 403 Forbidden\r\nDATE: Mon, 28 Dec 2026 15:42:10 GMT\r\nContent-Length: 0\r\n\r\n");
+
+    let mut run = Run::new(world([[req1, req2, req3, req4].concat()]));
+    assert_eq!(run.post(b"a"), Ok(b"one".to_vec()));
+    assert_eq!((run.pass.network_time().seconds, run.pass.network_time().at_ms), (first, 120));
+    assert_eq!(run.post(b"b"), Ok(b"two".to_vec()));
+    assert_eq!((run.pass.network_time().seconds, run.pass.network_time().at_ms), (second, 1420));
+    assert_eq!(run.post(b"c"), Ok(b"ok3".to_vec()));
+    assert_eq!((run.pass.network_time().seconds, run.pass.network_time().at_ms), (second, 1420));
+    assert_eq!(run.post(b"d"), Err(Failure::Status(403, true)));
+    assert_eq!((run.pass.network_time().seconds, run.pass.network_time().at_ms), (third, 1420));
+}
+
+#[test]
+fn malformed_truncated_duplicate_or_incomplete_dates_are_ignored() {
+    for bytes in [
+        b"HTTP/1.1 200 OK\r\nDate: garbage\r\nContent-Length: 1\r\n\r\na".to_vec(),
+        b"HTTP/1.1 200 OK\r\nDate: Tue, 28 Dec 2026 15:42:00 GMT\r\nContent-Length: 1\r\n\r\na".to_vec(),
+        b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT                  long\r\nContent-Length: 1\r\n\r\na".to_vec(),
+        b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT\r\nDate: Mon, 28 Dec 2026 15:42:01 GMT\r\nContent-Length: 1\r\n\r\na".to_vec(),
+    ] {
+        let mut run = Run::new(world([[reply(bytes), reply(ok("ok"))].concat()]));
+        assert_eq!(run.post(b"one"), Ok(b"a".to_vec()));
+        assert_eq!(run.pass.network_time().seconds, 0);
+        // Connection stays kept and usable for the next request.
+        assert_eq!(run.post(b"two"), Ok(b"ok".to_vec()));
+    }
+
+    // Partial, oversize, unframed, or unverified replies never commit Date.
+    let partial = vec![Request, Send(0, b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT\r\nContent-Length: 5\r\n\r\nab".to_vec()), Close];
+    let mut run = Run::new(world([partial]));
+    assert_eq!(run.post(b"one"), Err(Failure::Transport));
+    assert_eq!(run.pass.network_time().seconds, 0);
+
+    let oversize = reply(b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT\r\nContent-Length: 100\r\n\r\n");
+    let mut run = Run::new(world([oversize]));
+    assert_eq!(run.post(b"one"), Err(Failure::Oversize));
+    assert_eq!(run.pass.network_time().seconds, 0);
+
+    let fake = world([reply(b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT\r\nContent-Length: 1\r\n\r\na")]);
+    fake.0.borrow_mut().scripts[0].0 = false;
+    let mut run = Run::new(fake);
+    assert_eq!(run.post(b"one"), Err(Failure::Unverified));
+    assert_eq!(run.pass.network_time().seconds, 0);
+
+    // Ordinary `post()` skips refusal bodies and closes without confirming them;
+    // those unconfirmed replies must neither set nor overwrite a prior Date.
+    let first = newt_core::network_clock::parse_http_date(Some(c"Mon, 28 Dec 2026 15:42:00 GMT"));
+    let second = newt_core::network_clock::parse_http_date(Some(c"Mon, 28 Dec 2026 15:42:10 GMT"));
+    for refusal in [
+        b"HTTP/1.1 503 Busy\r\nDate: Mon, 28 Dec 2026 15:42:10 GMT\r\nContent-Length: 4\r\n\r\n".as_slice(),
+        b"HTTP/1.1 503 Busy\r\nDate: Mon, 28 Dec 2026 15:42:10 GMT\r\n\r\n",
+    ] {
+        let mut run = Run::new(world([reply(refusal)]));
+        assert_eq!(run.post(b"one"), Err(Failure::Status(503, false)));
+        assert_eq!(run.pass.network_time().seconds, 0);
+
+        let good = b"HTTP/1.1 200 OK\r\nDate: Mon, 28 Dec 2026 15:42:00 GMT\r\nContent-Length: 1\r\n\r\na";
+        let mut run = Run::new(world([[reply(good), reply(refusal)].concat()]));
+        assert_eq!(run.post(b"one"), Ok(b"a".to_vec()));
+        assert_eq!(run.post(b"two"), Err(Failure::Status(503, false)));
+        assert_eq!(run.pass.network_time().seconds, first);
+    }
+
+    // Explicit `post_response()` reads the full framed refusal body and DOES commit Date.
+    let mut bytes = [0; 2];
+    let mut run = Run::new(world([reply(b"HTTP/1.1 503 Busy\r\nDate: Mon, 28 Dec 2026 15:42:10 GMT\r\nContent-Length: 2\r\n\r\n\x81\x01")]));
+    assert_eq!(run.pass.post_response("/v1/setup/public-first", b"claim", &mut bytes),
+        Ok(newt_core::hub_http::Response { status: 503, length: 2 }));
+    assert_eq!(run.pass.network_time().seconds, second);
 }

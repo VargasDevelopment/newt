@@ -126,7 +126,8 @@ fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
     #[cfg(feature = "sim-trace")]
     ui.trace_stack();
     let floor = state.hub_floor();
-    update_https::with_hub_https(logical, floor.as_ref(), |http| {
+    let duty = update_https::HubDuty::new(floor.as_ref());
+    update_https::with_hub_https(logical, &duty, |http| {
         let facts = state.hub_facts();
         let mut outcome: Option<Synced> = None;
         let mut pass_report = PassReport::default();
@@ -218,6 +219,12 @@ fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
         }
         let saved_floor = floor.as_ref().and_then(newt_core::hub_time::Floor::pending).is_none()
             || (report.run.off && !sdk.flash_fenced_for_wifi() && state.save_hub_floor(floor.as_ref()));
+        if !http.kept() {
+            crate::update_network_clock::apply_hub(
+                &mut ui.bus.board, &mut ui.bus.log, duty.network_time(),
+                report.run.off, sdk.flash_fenced_for_wifi(),
+            );
+        }
         let result = match (epoch, &outcome) {
             (Some((keys, mut reserve, next_suite)), _) if report.run.off => {
                 let saved = http.with_frame(|frame| frame.map(|frame| {
