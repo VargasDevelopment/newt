@@ -88,8 +88,13 @@ impl Published<'_, '_> {
         };
         crate::app_dev::poll(self.bridge, &mut channel, &mut publication, crate::app_dev::build_id(),
             update_confirm::image_confirmed(self.facts.first_screen));
-        if let Put::Granted(session) = publication.put {
+        let put = publication.put;
+        if let Put::Granted(session) = put {
             super::card_write::lease(self.bridge, self.link, home, events, session);
+        }
+        #[cfg(feature = "dev-usb-sd-maint")]
+        if let Put::GrantedSdMaint(session) = put {
+            super::card_write::sd_maint_lease(self.bridge, self.link, home, events, session);
         }
         Ok(())
     }

@@ -37,7 +37,7 @@ impl Request {
     }
 }
 
-pub(super) fn number(text: &str) -> Option<u32> { wide_number(text)?.try_into().ok() }
+pub(crate) fn number(text: &str) -> Option<u32> { wide_number(text)?.try_into().ok() }
 pub(super) fn wide_number(text: &str) -> Option<u64> {
     if text.is_empty() || (text.starts_with('0') && text.len() != 1) { return None; }
     text.bytes().try_fold(0u64, |value, byte| {
@@ -46,10 +46,10 @@ pub(super) fn wide_number(text: &str) -> Option<u64> {
     })
 }
 
-pub(super) const HEX: &[u8; 16] = b"0123456789abcdef";
+pub(crate) const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// Exactly 64 lowercase hexadecimal characters.
-pub(super) fn digest_hex(text: &str) -> Option<[u8; 32]> {
+pub(crate) fn digest_hex(text: &str) -> Option<[u8; 32]> {
     let text = text.as_bytes();
     if text.len() != 64 { return None; }
     let nibble = |b: u8| HEX.iter().position(|&h| h == b).map(|v| v as u8);
@@ -60,7 +60,7 @@ pub(super) fn digest_hex(text: &str) -> Option<[u8; 32]> {
     Some(digest)
 }
 
-pub(super) struct Cursor<'a> { pub bytes: &'a mut [u8], pub used: usize }
+pub(crate) struct Cursor<'a> { pub bytes: &'a mut [u8], pub used: usize }
 impl fmt::Write for Cursor<'_> {
     fn write_str(&mut self, value: &str) -> fmt::Result {
         let end = self.used.checked_add(value.len()).filter(|&end| end <= self.bytes.len()).ok_or(fmt::Error)?;

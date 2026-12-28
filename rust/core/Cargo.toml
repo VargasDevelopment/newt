@@ -10,6 +10,8 @@ publish = false
 # The activity engine has no firmware consumer yet.
 activity-reporting = []
 dev-usb = []
+# Opt-in bench-only USB SD maintenance (SDLS, SDGET, SDRM); never in shipping images.
+dev-usb-sd-maint = ["dev-usb"]
 # The A4 settings rows need the A4 device profile.
 a4 = ["salamander-device/a4"]
 # Opt-in page-turn diagnostic trace; never enabled in shipping builds.
@@ -41,6 +43,14 @@ test = false
 name = "dev_put"
 path = "../tests/dev_put/lease.rs"
 test = false
+
+# Bench-only USB SD maintenance over a fake card; tests/dev_sd_maint_test.py
+# runs it with its negative controls.
+[[test]]
+name = "dev_sd_maint"
+path = "../tests/dev_sd_maint/maint.rs"
+test = false
+required-features = ["dev-usb-sd-maint"]
 
 # Live frame capture over HWCDC's 256-byte ring buffer and 64-byte EP1 IN FIFO;
 # tests/dev_usb_live_capture_test.py runs it with its negative controls.

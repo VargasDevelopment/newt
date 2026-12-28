@@ -88,4 +88,7 @@ pub trait Device {
     /// Grants one card-write lease to this PUT, or says why not. The lease
     /// itself runs after the poll, outside every observation.
     fn put(&mut self, session: newt_core::dev_put::Session) -> Result<(), newt_core::dev_put::Busy>;
+    #[cfg(feature = "dev-usb-sd-maint")]
+    /// Grants one bench-only SD maintenance lease (`SDMAINT`), or says why not.
+    fn sd_maint(&mut self, session: newt_core::dev_put::Session) -> Result<(), newt_core::dev_put::Busy>;
 }

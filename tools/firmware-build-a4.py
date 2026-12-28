@@ -151,10 +151,16 @@ def main():
                       help='build the private ESP32-S3 Hub Founder image')
     parser.add_argument('--wake-trace', action='store_true',
                         help='add the bench-only wake-to-read trace (never a shipping image)')
+    parser.add_argument('--dev-usb-sd-maint', action='store_true',
+                        help='add bench-only USB SD maintenance in a separate lane (never a shipping image)')
     args = parser.parse_args()
     profile = args.profile or A4_OFFLINE
     if args.wake_trace:
         profile = profile.with_wake_trace()
+    if args.dev_usb_sd_maint:
+        if profile.hub:
+            parser.error('--dev-usb-sd-maint requires DEV USB (incompatible with --hub-founder)')
+        profile = profile.with_sd_maint()
 
     os.chdir(ROOT)
     store_value = os.environ.get('A4_COMPILER_STORE')
@@ -194,13 +200,16 @@ def main():
         subprocess.run(command, env=env, check=True)
     source = source_identity(ROOT)
     build_id = source['git_revision'][:12] + ('-dirty' if source['dirty'] else '')
+    if profile.sd_maint:
+        build_id += '-sd-maint'
     date = git_output(ROOT, 'show', '-s', '--format=%cs', source['git_revision'])
     env.update(NEWT_DEV_BUILD_ID=build_id, NEWT_DEV_BUILD_DATE=date)
     run(sys.executable, '-B', 'tools/apply-freeink-patch.py', '--reader-lane', 'regional-dev-usb')
     crt_bundle = None
     if profile.wifi_update:
-        run(sys.executable, '-B', 'tools/crt_bundle.py')
-        crt_bundle = owned_file(ROOT, ROOT / '.build/regional-dev-usb/crt/x509_crt_bundle')
+        crt_lane = 'regional-dev-usb-sd-maint' if profile.sd_maint else 'regional-dev-usb'
+        run(sys.executable, '-B', 'tools/crt_bundle.py', '--lane', crt_lane)
+        crt_bundle = owned_file(ROOT, ROOT / '.build' / crt_lane / 'crt/x509_crt_bundle')
         if hashlib.sha256(crt_bundle.read_bytes()).hexdigest() != CRT_BUNDLE_SHA256:
             raise ValueError('Pinned existing TLS certificate bundle changed')
     run(store / 'rust/bin/cargo', 'build', '--offline', '--locked', '--ignore-rust-version',
@@ -221,9 +230,9 @@ def main():
     directory = ROOT / profile.build_directory
     bin_dir = store / 'gcc/xtensa-esp-elf/bin'
     verify(directory, bin_dir / 'xtensa-esp32s3-elf-nm',
-           source['firmware_version'], '' if source['dirty'] else build_id, PartitionTable,
+           source['firmware_version'], '' if (source['dirty'] or profile.sd_maint) else build_id, PartitionTable,
            ROOT / 'rust/firmware/a4_partitions.csv', wifi_update=profile.wifi_update,
-           wake_trace=profile.wake_trace, hub=profile.hub)
+           wake_trace=profile.wake_trace, hub=profile.hub, sd_maint=profile.sd_maint)
     firmware_bytes = (directory / 'firmware.bin').read_bytes()
     memory = elf_memory_usage(directory / 'firmware.elf', bin_dir / 'xtensa-esp32s3-elf-size')
     receipt = {**source, 'variant': profile.variant, 'image': IMAGE, 'features': list(profile.features),

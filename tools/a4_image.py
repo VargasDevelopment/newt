@@ -44,6 +44,8 @@ OFFLINE_FORBIDDEN_SYMBOLS = re.compile(r'\s(?:esp_wifi_init|esp_http_client_init
 STRONG_TIMER_TASK_SYMBOL = re.compile(r'^[0-9a-f]+\s+[Tt]\s+xTimerCreateTimerTask$', re.MULTILINE)
 # The bench-only wake trace's C++ namespace, Rust module and Rust-to-C entry.
 WAKE_TRACE_SYMBOL = re.compile(r'wake_trace::|\bnb_a4_wake_mark\b')
+# The bench-only USB SD maintenance module and firmware lease/dispatch entries.
+SD_MAINT_SYMBOL = re.compile(r'dev_sd_maint|sd_maint|sdmaint', re.IGNORECASE)
 
 
 def require_wire_free(symbols: str) -> None:
@@ -90,6 +92,14 @@ def require_wake_trace_boundary(symbols: str, *, wake_trace: bool) -> None:
         raise ValueError('A4 wake-trace ELF has no wake-trace symbols')
     if found and not wake_trace:
         raise ValueError('A4 ELF links bench-only wake-trace symbols:\n' + '\n'.join(found))
+
+
+def require_sd_maint_boundary(symbols: str, *, sd_maint: bool) -> None:
+    found = [line for line in symbols.splitlines() if SD_MAINT_SYMBOL.search(line)]
+    if sd_maint and not found:
+        raise ValueError('A4 dev-usb-sd-maint ELF has no dev_sd_maint symbols')
+    if found and not sd_maint:
+        raise ValueError('A4 ELF links bench-only dev-usb-sd-maint symbols:\n' + '\n'.join(found))
 
 
 EARLY_LATCH_CALLS = (
@@ -266,7 +276,7 @@ def require_partitions(binary_table, expected, image_bytes):
 
 def verify(directory: Path, nm: Path, version: str, build_id: str,
            partition_table, partition_csv: Path, *, wifi_update: bool = False,
-           wake_trace: bool = False, hub: bool = False) -> None:
+           wake_trace: bool = False, hub: bool = False, sd_maint: bool = False) -> None:
     from esptool.bin_image import LoadFirmwareImage
 
     elf = directory / 'firmware.elf'
@@ -282,6 +292,7 @@ def verify(directory: Path, nm: Path, version: str, build_id: str,
     start = marker['offset']
     require_hub_marks(elf_data[start:start + marker['size']], hub=hub)
     require_wake_trace_boundary(symbols, wake_trace=wake_trace)
+    require_sd_maint_boundary(symbols, sd_maint=sd_maint)
     latch = _early_power_latch_symbols(symbols)
     latch_record = read_elf32_vaddr(elf_data, latch['esp_system_init_fn_newt_a4_power_latch'], 8)
     latch_fn = latch['__esp_system_init_fn_newt_a4_power_latch()']

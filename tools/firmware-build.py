@@ -101,12 +101,12 @@ def build_command(executable: Path) -> list[str]:
     return [str(interpreter), "-I", "-B", str(executable), "run", "-e", "newt_x3", "--jobs", "2"]
 
 
-def generated_config_destination() -> Path:
-    return owned_file(ROOT, ROOT / ".build" / FIRMWARE_BUILD / "platformio.ini", create_parents=True)
+def generated_config_destination(lane: str = FIRMWARE_BUILD) -> Path:
+    return owned_file(ROOT, ROOT / ".build" / lane / "platformio.ini", create_parents=True)
 
 
-def require_native_output_directories(environment: dict[str, str]) -> None:
-    prefix = ROOT / OUTPUT
+def require_native_output_directories(environment: dict[str, str], lane: str = FIRMWARE_BUILD) -> None:
+    prefix = ROOT / ".pio" / lane
     owned_output_tree(ROOT, prefix / "build")
     for directory in (prefix / "build/newt_x3", prefix / "libdeps/newt_x3"):
         owned_directory(ROOT, directory, create=True)
@@ -115,21 +115,23 @@ def require_native_output_directories(environment: dict[str, str]) -> None:
         owned_directory(ROOT, Path(environment[key]), create=True)
 
 
-def prepare_daily_lane(environment: dict[str, str]) -> None:
+def prepare_daily_lane(environment: dict[str, str], lane: str = FIRMWARE_BUILD) -> None:
     """Reject output aliases before any tool or input generator is dispatched."""
     require_configuration(ROOT)
-    require_native_output_directories(environment)
-    generated_config_destination()
-    for directory in ('.build/rust-app/target', '.build/rust-app/ld',
+    require_native_output_directories(environment, lane)
+    generated_config_destination(lane)
+    rust_lane = 'rust-app-sd-maint' if lane != FIRMWARE_BUILD else 'rust-app'
+    for directory in (f'.build/{rust_lane}/target', f'.build/{rust_lane}/ld',
                       '.toolchain/rust/cargo-home'):
         owned_directory(ROOT, ROOT / directory, create=True)
     subprocess.run([sys.executable, '-B', str(ROOT / 'tools/apply-freeink-patch.py'),
                     '--reader-lane', FIRMWARE_BUILD], cwd=ROOT, env=environment, check=True)
-    subprocess.run([sys.executable, '-B', str(ROOT / 'tools/wifi-sections.py'), '--rust-app'],
+    subprocess.run([sys.executable, '-B', str(ROOT / 'tools/wifi-sections.py'), '--rust-app',
+                    '--rust-lane', rust_lane], cwd=ROOT, env=environment, check=True)
+    subprocess.run([sys.executable, '-B', str(ROOT / 'tools/crt_bundle.py'), '--lane', lane],
                    cwd=ROOT, env=environment, check=True)
-    for tool in ('crt_bundle.py', 'make-builtin-app.py', 'make-stage-backdrop.py'):
-        subprocess.run([sys.executable, '-B', str(ROOT / 'tools' / tool),
-                        *(['--check'] if tool.startswith('make-') else [])],
+    for tool in ('make-builtin-app.py', 'make-stage-backdrop.py'):
+        subprocess.run([sys.executable, '-B', str(ROOT / 'tools' / tool), '--check'],
                        cwd=ROOT, env=environment, check=True)
 
 
@@ -143,16 +145,24 @@ def main() -> None:
     profile.add_argument("--hub-founder", action="store_true", help="private founder-testing Hub image without DEV USB")
     profile.add_argument("--hub-adoption-bench", action="store_true",
                         help="private Hub fault-injection image with a mid-save roster marker")
+    parser.add_argument("--dev-usb-sd-maint", action="store_true",
+                        help="bench-only opt-in USB SD maintenance (SDLS/SDGET/SDRM); never enabled in shipping builds")
     parser.add_argument("--dev-usb", "--regional-home", dest="retired", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.retired:
         parser.error("there is one firmware build (regional DEV); drop --dev-usb and --regional-home")
     if args.check_config:
-        if args.clean or args.health_report or args.hub or args.hub_adoption_bench or args.hub_founder:
+        if args.clean or args.health_report or args.hub or args.hub_adoption_bench or args.hub_founder or args.dev_usb_sd_maint:
             parser.error("--check-config checks only the authored configuration")
         require_configuration(ROOT)
         print("PASS: pinned full Rust daily dependency and build configuration")
         return
+    if args.dev_usb_sd_maint and args.health_report:
+        parser.error("--dev-usb-sd-maint is bench-only and cannot write a shipping --health-report")
+    if args.dev_usb_sd_maint and args.hub_founder:
+        parser.error("--dev-usb-sd-maint requires DEV USB (incompatible with --hub-founder)")
+    if args.dev_usb_sd_maint and args.hub_adoption_bench:
+        parser.error("--dev-usb-sd-maint cannot be combined with --hub-adoption-bench")
     if args.health_report and not args.clean:
         parser.error("--health-report requires --clean so every compiler stack report is fresh")
     hub = args.hub or args.hub_adoption_bench or args.hub_founder
@@ -161,8 +171,11 @@ def main() -> None:
         features = (*features, "hub-adoption-bench")
     if args.hub_founder:
         features = HUB_FOUNDER_FEATURES
+    if args.dev_usb_sd_maint:
+        features = (*features, "dev-usb-sd-maint")
+    lane = f"{FIRMWARE_BUILD}-sd-maint" if args.dev_usb_sd_maint else FIRMWARE_BUILD
     env = build_environment()
-    prepare_daily_lane(env)
+    prepare_daily_lane(env, lane)
     executable = require_toolchain()
     rust_tools = verify_toolchain(ROOT)
     command = build_command(executable)
@@ -174,10 +187,13 @@ def main() -> None:
     identifier = checkpoint + ("-dirty" if dirty else "")
     if args.hub_adoption_bench:
         identifier += "-adoption-cut"
+    if args.dev_usb_sd_maint:
+        identifier += "-sd-maint"
     # About shows the captured revision's commit date, never the compile clock.
     date = git_output(ROOT, "show", "-s", "--format=%cs", release_source["git_revision"])
     config = generated_configuration(ROOT, identifier, date, hub=hub,
-                                     adoption_bench=args.hub_adoption_bench, founder=args.hub_founder)
+                                     adoption_bench=args.hub_adoption_bench, founder=args.hub_founder,
+                                     sd_maint=args.dev_usb_sd_maint)
     variant = FIRMWARE_BUILD
     hub_off = None
     if hub:
@@ -191,12 +207,13 @@ def main() -> None:
             with native_toolchain.quiescent(ROOT):
                 private_baseline = hub_inputs.with_private_limits(ROOT, read_baseline(ROOT))
                 hub_off = hub_inputs.off_evidence(ROOT, private_baseline)
-    effective_config = generated_config_destination()
+    effective_config = generated_config_destination(lane)
     stream = io.StringIO()
     config.write(stream)
     write_text(ROOT, effective_config, stream.getvalue())
     require_generated_configuration(ROOT, effective_config, hub=hub,
-                                    adoption_bench=args.hub_adoption_bench, founder=args.hub_founder)
+                                    adoption_bench=args.hub_adoption_bench, founder=args.hub_founder,
+                                    sd_maint=args.dev_usb_sd_maint)
     command += ["--project-conf", str(effective_config)]
     if args.health_report:
         from code_health import base_failures, read_baseline
@@ -224,6 +241,17 @@ def main() -> None:
     nvs_guard = [sys.executable, "-B", str(ROOT / "tools/verify-nvs-guard.py"), '--rust-app']
     wifi_link = [sys.executable, "-B", str(ROOT / "tools/verify-wifi-link.py"), '--rust-app', *(['--hub'] if hub else [])]
     next_boot = [sys.executable, "-B", str(ROOT / "tools/verify-next-boot.py")]
+    if args.dev_usb_sd_maint:
+        lane_build = Path(".pio") / lane / "build/newt_x3"
+        nvs_guard += ["--elf", str(lane_build / "firmware.elf"),
+                      "--output", str(Path(".build") / lane / "nvs-guard-link-verification.json"),
+                      "--sd-maint"]
+        wifi_link += ["--elf", str(lane_build / "firmware.elf"),
+                      "--map", str(lane_build / "firmware.map"),
+                      "--relocations", str(lane_build / "firmware.relocs.elf"),
+                      "--output", str(Path(".build") / lane / "wifi-link-verification.json")]
+        next_boot += ["--elf", str(lane_build / "firmware.elf"),
+                      "--image", str(lane_build / "firmware.bin")]
     # The build and its report hold the lock together: no other build's
     # framework edit falls between them.
     with native_toolchain.quiescent(ROOT):
@@ -232,9 +260,10 @@ def main() -> None:
             'NEWT_DEV_BUILD_DATE': date})
         cargo_config = ()
         manifest = None
+        rust_lane = 'rust-app-sd-maint' if args.dev_usb_sd_maint else 'rust-app'
         if hub:
             import hub_workspace
-            manifest = hub_workspace.prepare(ROOT, ROOT / ".build/rust-app", rust_env)
+            manifest = hub_workspace.prepare(ROOT, ROOT / ".build" / rust_lane, rust_env)
             # Fit pairing and the full reader image under the private flash ceiling.
             rust_env["CARGO_PROFILE_RELEASE_OPT_LEVEL"] = "z"
             cargo_config = (
@@ -248,7 +277,8 @@ def main() -> None:
             rust_env["RUSTFLAGS"] += hub_inputs.founder_remaps(ROOT)
         build_archive(ROOT, rust_tools, rust_env, clean=args.clean,
                       package='newt-app-image', features=','.join(features), cargo_config=cargo_config,
-                      default_features=not args.hub_founder, manifest=manifest)
+                      default_features=not args.hub_founder, manifest=manifest,
+                      target_dir=(ROOT / '.build/rust-app-sd-maint/target' if args.dev_usb_sd_maint else None))
         subprocess.run(command, cwd=ROOT, env=env, check=True)
         subprocess.run(nvs_guard, cwd=ROOT, env=env, check=True)
         subprocess.run(wifi_link, cwd=ROOT, env=env, check=True)

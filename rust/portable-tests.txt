@@ -114,6 +114,12 @@ core::lib::newt_core::crosspoint_import::tests::time_before_stats_begin_counts_b
 core::lib::newt_core::dev_link::tests::a_false_flag_with_the_host_present_is_up_and_counted_per_spell
 core::lib::newt_core::dev_link::tests::a_monitor_absent_for_the_window_loses_the_link_once
 core::lib::newt_core::dev_link::tests::one_absent_sample_keeps_the_link_and_counts_a_blip
+core::lib::newt_core::dev_sd_maint::tests::admission_enforces_home_ready_writes_and_no_physical_takeover
+core::lib::newt_core::dev_sd_maint::tests::hex_decoder_rejects_non_ascii_control_odd_and_overlong_inputs
+core::lib::newt_core::dev_sd_maint::tests::root_sdls_filter_keeps_only_epub_names
+core::lib::newt_core::dev_sd_maint::tests::sdget_enforces_allowlist_and_hard_secret_denylist
+core::lib::newt_core::dev_sd_maint::tests::sdls_allows_only_the_four_canonical_directories
+core::lib::newt_core::dev_sd_maint::tests::sdrm_enforces_narrow_allowlist_and_never_deletes_device_settings
 core::lib::newt_core::frontlight::first_breath::tests::each_segment_is_monotone_and_never_below_the_driver_floor
 core::lib::newt_core::frontlight::first_breath::tests::frames_change_gently
 core::lib::newt_core::frontlight::first_breath::tests::two_breaths_reach_their_peaks_and_end_dark

@@ -52,6 +52,8 @@ hub-reviewed-ca-date-exception = ["hub"]
 touch-ui = ["newt-input-policy/touch-ui"]
 a4 = ["touch-ui", "newt-input-policy/a4", "newt-c3-board/a4", "newt-device-ui/a4", "newt-tiny-app/a4"]
 dev-usb = ["newt-device-ui/dev-usb", "newt-core/dev-usb", "newt-native-storage/dev-usb", "newt-phased-reader/dev-usb", "newt-c3-board/dev-usb", "newt-native-input-owner/dev-usb"]
+# Opt-in bench-only USB SD maintenance (SDLS, SDGET, SDRM); never enabled in shipping images.
+dev-usb-sd-maint = ["dev-usb", "newt-core/dev-usb-sd-maint"]
 # Opt-in page-turn diagnostic trace; never enabled in shipping images.
 page-turn-trace = ["dev-usb", "newt-core/page-turn-trace", "newt-native-storage/page-turn-trace", "newt-phased-reader/page-turn-trace", "newt-c3-board/page-turn-trace"]
 # Bench-only A4 wake-to-read trace (tools/firmware-build-a4.py --wake-trace).

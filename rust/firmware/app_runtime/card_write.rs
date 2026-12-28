@@ -136,3 +136,131 @@ impl Card for DevCard<'_> {
     fn rename(&mut self, from: &CStr, to: &CStr) -> Result<(), i32> { self.0.rename_cstr(from, to).map_err(code) }
     fn free_bytes(&mut self) -> Result<u64, i32> { self.0.free_bytes_raw(MOUNT) }
 }
+
+/// Runs one granted bench-only SD maintenance lease (`SDMAINT`) reusing the
+/// same temporary heap block, mounted card, hardware SHA-256 and wire owner.
+#[cfg(feature = "dev-usb-sd-maint")]
+pub fn sd_maint_lease(
+    bridge: &mut Bridge,
+    link: &mut newt_core::dev_link::LinkWatch,
+    home: &mut Home<'_>,
+    events: &mut Events<'_, '_>,
+    session: Session,
+) {
+    let mut block = newt_sdk_heap::Bytes::try_new(MEMORY_BYTES);
+    let Some(memory) = block
+        .as_mut()
+        .and_then(|block| <&mut [u8; MEMORY_BYTES]>::try_from(block.as_mut()).ok())
+    else {
+        bridge.put_refused(session.request, b"ERROR no-memory");
+        return;
+    };
+    let mut ended = None;
+    let mounted = home.with_storage_io(|home, io| {
+        let BoardBus { board, log } = &mut home.bus;
+        let clock = board.monotonic_clock();
+        let mut card = DevMaintCard { native: io.port(), dir: None };
+        let _ = board.with_sha256(|hash| {
+            let Some(channel) = log.dev_channel(clock, link).receive_put() else { return; };
+            let mut wire = MaintWire(LeaseWire {
+                channel,
+                events,
+                tx_flush_pending: false,
+                counters: observation::Counters::default(),
+            });
+            let end = newt_core::dev_sd_maint::run(session, memory, &mut wire, &mut card, hash);
+            ended = Some((end, wire.0.counters.reason()));
+        });
+    });
+    let now = home.bus.board.monotonic_clock().millis();
+    match (mounted, ended) {
+        (_, Some((end, exit))) => bridge.put_ended(end, exit, crate::app_dev::build_id(), now),
+        (Ok(()), None) => bridge.put_refused(session.request, b"ERROR hash"),
+        (Err(_), None) => bridge.put_refused(session.request, b"ERROR no-card"),
+    }
+}
+
+/// Wraps `LeaseWire` so touch-panel activity on touch devices also cancels `SDMAINT`.
+#[cfg(feature = "dev-usb-sd-maint")]
+struct MaintWire<'a, 'events, 'task>(LeaseWire<'a, 'events, 'task>);
+
+#[cfg(feature = "dev-usb-sd-maint")]
+impl Wire for MaintWire<'_, '_, '_> {
+    fn connected(&mut self) -> bool { self.0.connected() }
+    fn read_byte(&mut self) -> i32 { self.0.read_byte() }
+    fn read(&mut self, out: &mut [u8]) -> usize { self.0.read(out) }
+    fn write(&mut self, bytes: &[u8]) -> usize { self.0.write(bytes) }
+    fn now(&mut self) -> u32 { self.0.now() }
+    fn physical_input(&mut self) -> bool {
+        #[cfg(feature = "touch-ui")]
+        if self.0.events.queue.manual_panel_input()
+            || self.0.events.queue.panel_pending()
+            || self.0.events.queue.physical_at_head()
+        {
+            return true;
+        }
+        self.0.physical_input()
+    }
+    fn pause(&mut self) { self.0.pause(); }
+    fn observe(&mut self, event: dev_put::Observation) { self.0.observe(event); }
+}
+
+#[cfg(feature = "dev-usb-sd-maint")]
+struct DevMaintCard<'ui> {
+    native: OsNative<'ui>,
+    dir: Option<newt_native_io::OsListing<'ui>>,
+}
+
+#[cfg(feature = "dev-usb-sd-maint")]
+impl Drop for DevMaintCard<'_> {
+    fn drop(&mut self) {
+        if let Some(listing) = self.dir.take() {
+            let _ = newt_native_storage::Directory::close_dir(&mut self.native, listing);
+        }
+    }
+}
+
+#[cfg(feature = "dev-usb-sd-maint")]
+impl newt_core::dev_sd_maint::MaintCard for DevMaintCard<'_> {
+    fn stat(&mut self, path: &CStr) -> Result<newt_core::dev_sd_maint::Stat, i32> {
+        use newt_core::dev_sd_maint::Stat;
+        match self.native.stat(text(path)?, true) {
+            Ok(stat) => Ok(match stat.kind {
+                Kind::Regular => Stat::File(u64::try_from(stat.size).map_err(|_| -1)?),
+                Kind::Directory => Stat::Folder,
+                Kind::Other => Stat::Other,
+            }),
+            Err(Error::Missing) => Ok(Stat::Missing),
+            Err(error) => Err(code(error)),
+        }
+    }
+    fn open_read(&mut self, path: &CStr) -> Result<i32, i32> {
+        self.native.open(text(path)?, Open::SourceReadOnly).map_err(code)
+    }
+    fn read(&mut self, fd: i32, out: &mut [u8]) -> Result<usize, i32> {
+        Native::read(&mut self.native, fd, out).map_err(code)
+    }
+    fn close(&mut self, fd: i32) -> Result<(), i32> {
+        self.native.close_raw(fd)
+    }
+    fn remove(&mut self, path: &CStr) -> Result<(), i32> {
+        self.native.unlink_raw(path)
+    }
+    fn open_dir(&mut self, path: &CStr) -> Result<(), i32> {
+        if let Some(prev) = self.dir.take() {
+            let _ = newt_native_storage::Directory::close_dir(&mut self.native, prev);
+        }
+        let listing = newt_native_storage::Directory::open_dir(&mut self.native, text(path)?)
+            .map_err(code)?;
+        self.dir = Some(listing);
+        Ok(())
+    }
+    fn read_dir(&mut self, out: &mut [u8]) -> Result<Option<usize>, i32> {
+        let Some(listing) = self.dir.as_mut() else { return Err(-1); };
+        newt_native_storage::Directory::read_dir(&mut self.native, listing, out).map_err(code)
+    }
+    fn close_dir(&mut self) -> Result<(), i32> {
+        let Some(listing) = self.dir.take() else { return Ok(()); };
+        newt_native_storage::Directory::close_dir(&mut self.native, listing).map_err(code)
+    }
+}

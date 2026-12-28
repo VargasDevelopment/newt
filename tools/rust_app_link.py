@@ -7,7 +7,10 @@ import sys
 
 Import('env')
 root = Path(env.subst('$PROJECT_DIR'))
-linker = root / '.build/rust-app/ld/rust_cfi.ld'
+rust_lane = ('rust-app-sd-maint'
+             if 'regional-dev-usb-sd-maint' in Path(env.subst('$BUILD_DIR')).parts
+             else 'rust-app')
+linker = root / '.build' / rust_lane / 'ld/rust_cfi.ld'
 linker.parent.mkdir(parents=True, exist_ok=True)
 # Rust aborts across the SDK boundary; keep its unwind rules offline in the ELF.
 linker.write_text('''SECTIONS {
@@ -24,7 +27,7 @@ INSERT BEFORE .flash.rodata;
 ASSERT(__newt_rust_debug_cfi_end > __newt_rust_debug_cfi_start,
        "Rust debugger CFI missing; rebuild Rust before linking")
 ''')
-env.Append(LIBS=[env.File('$PROJECT_DIR/.build/rust-app/target/riscv32imc-unknown-none-elf/release/libnewt_app_image.a')],
+env.Append(LIBS=[env.File(f'$PROJECT_DIR/.build/{rust_lane}/target/riscv32imc-unknown-none-elf/release/libnewt_app_image.a')],
            LINKFLAGS=['-Wl,-T,' + str(linker)])
 
 

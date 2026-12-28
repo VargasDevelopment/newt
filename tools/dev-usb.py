@@ -18,6 +18,9 @@ from dev_usb_panel_telemetry import (
     MAX_PRESS_TELEMETRY, collect_press_telemetry, decode_panel_ring)
 from dev_usb_firmware_rows import MAX_LISTEN_SECONDS, FirmwareRows, listen
 from dev_usb_put import card_target, plan, put_files
+from dev_usb_sd_maint import (
+    sd_get, sd_ls, sd_rm, validate_get_path, validate_ls_dir,
+    validate_rm_path, validate_sha256)
 
 RECORD = re.compile(rb'!N1 ([0-9]+) ([0-9]+) ([0-9]+) (.*) \*([0-9a-f]{8})\n\Z')
 MAX_AUDIT_RECORDS = 2048  # Covers both directions of 32 PRESSes and two full captures.
@@ -26,7 +29,8 @@ RESYNC_QUIET_SECONDS = 4.1  # PUT's 3 s receive bound, 1 s statistics output, an
 SESSION_REFRESH_SECONDS = 55
 FAILURE_TAIL_SECONDS = 1.1  # Includes the firmware's bounded best-effort PUT_STATS output.
 CAPS = ('press,status,frame', 'press,status,frame,diag', 'press,status,frame,diag2',
-        'press,status,frame,diag2,put', 'press,status,frame,diag2,put,touch')
+        'press,status,frame,diag2,put', 'press,status,frame,diag2,put,touch',
+        'press,status,frame,diag2,put,sdmaint', 'press,status,frame,diag2,put,touch,sdmaint')
 BUTTONS = ('previous', 'next', 'activate', 'back', 'sleep', 'sleep-timer', 'purge-cache')
 TOUCH = {'TAP': 2, 'HOLD': 2, 'SWIPE': 4}
 GEOMETRIES = {
@@ -500,6 +504,13 @@ def run_session(client, args):
         if args.mode == 'put':
             report['put'] = {'folder': args.folder, 'files': []}
             put_files(client, args.folder, args.files, args.timeout, report['put'])
+        if args.mode == 'sd-ls':
+            report['sd_ls'] = sd_ls(client, args.dir, args.timeout)
+        if args.mode == 'sd-get':
+            report['sd_get'] = sd_get(client, args.path, args.output, args.timeout)
+        if args.mode == 'sd-rm':
+            report['sd_rm'] = {'path': args.path, 'sha256': args.sha256, 'result': 'unchanged'}
+            sd_rm(client, args.path, args.sha256, args.timeout, report['sd_rm'])
         if args.mode == 'panel-ring':
             report['panel_ring'] = decode_panel_ring(client.request('PANEL')[0])
         if 'touch' not in client.capabilities and any(
@@ -525,7 +536,7 @@ def run_session(client, args):
             report['status'] = client.request('STATUS')[0]
             if args.diagnostics:
                 report['diagnostics'] = client.diagnostics()
-        if args.output:
+        if args.mode == 'live' and args.output:
             report.update(capture_file(client, args.output))
     except (ValueError, OSError, KeyboardInterrupt) as error:
         report['error'] = str(error) or 'Interrupted by operator'
@@ -556,7 +567,7 @@ def run_session(client, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['live', 'panel-ring', 'put'])
+    parser.add_argument('mode', choices=['live', 'panel-ring', 'put', 'sd-ls', 'sd-get', 'sd-rm'])
     parser.add_argument('--port', help='explicit Linux serial port; never discovered')
     parser.add_argument('--expect-build', help='exact reviewed HELLO build identity, required live')
     parser.add_argument('--timeout', type=float, default=8, help='per-command deadline in seconds (0.1–30)')
@@ -579,10 +590,13 @@ def main():
     parser.add_argument('--folder', help='put: any card-relative directory (e.g. Newt/Books; . for card root); apps/update/dev are aliases')
     parser.add_argument('--file', action='append', type=Path, default=[], help='put: local file, repeatable; 4 KiB raw blocks, limited by free card space')
     parser.add_argument('--name', help='put: the card name for a single --file (default: its own name)')
+    parser.add_argument('--dir', help='sd-ls: allowlisted card directory (., Newt/State, Newt/Stats, Newt/Sync)')
+    parser.add_argument('--path', help='sd-get/sd-rm: allowlisted card-relative file path')
+    parser.add_argument('--sha256', help='sd-rm: required 64-hex SHA-256 of the target file')
     args = parser.parse_args()
     if not 0.1 <= args.timeout <= 30 or len(args.actions) > 32 or not 0 <= args.listen <= MAX_LISTEN_SECONDS:
         parser.error('Use a 0.1–30 second deadline, at most 32 actions and 0–600 listening seconds')
-    if sum(isinstance(a, Path) for a in args.actions) + bool(args.output) > 2:
+    if sum(isinstance(a, Path) for a in args.actions) + bool(args.mode == 'live' and args.output) > 2:
         parser.error('At most two captures fit the protocol audit')
     if not args.port or '://' in args.port or not args.expect_build or not args.port.startswith('/dev/'):
         parser.error('Live mode requires an explicit Linux --port and --expect-build')
@@ -590,6 +604,12 @@ def main():
         parser.error('Panel ring read accepts no actions or capture')
     if (args.mode == 'put') != bool(args.folder or args.file or args.name):
         parser.error('--folder, --file and --name belong to put, which needs --folder and --file')
+    if (args.mode == 'sd-ls') != bool(args.dir):
+        parser.error('--dir belongs to sd-ls only')
+    if (args.mode in ('sd-get', 'sd-rm')) != bool(args.path):
+        parser.error('--path belongs to sd-get and sd-rm only')
+    if (args.mode == 'sd-rm') != bool(args.sha256):
+        parser.error('--sha256 belongs to sd-rm only')
     if args.mode == 'put':
         if not args.folder or args.actions or args.output or args.listen:
             parser.error('put needs --folder and takes no presses, capture or listening')
@@ -598,6 +618,28 @@ def main():
             for _, name, _ in args.files:
                 card_target(args.folder, name)
         except (ValueError, OSError) as error:
+            parser.error(str(error))
+    if args.mode == 'sd-ls':
+        if args.actions or args.output or args.diagnostics or args.listen:
+            parser.error('sd-ls takes only --port, --expect-build, --timeout and --dir')
+        try:
+            validate_ls_dir(args.dir)
+        except ValueError as error:
+            parser.error(str(error))
+    if args.mode == 'sd-get':
+        if not args.output or args.actions or args.diagnostics or args.listen:
+            parser.error('sd-get requires --path and --output and takes no presses, diagnostics or listening')
+        try:
+            validate_get_path(args.path)
+        except ValueError as error:
+            parser.error(str(error))
+    if args.mode == 'sd-rm':
+        if args.actions or args.output or args.diagnostics or args.listen:
+            parser.error('sd-rm takes only --port, --expect-build, --timeout, --path and --sha256')
+        try:
+            validate_rm_path(args.path)
+            validate_sha256(args.sha256)
+        except ValueError as error:
             parser.error(str(error))
     sleep_presses = [action for action in args.actions if action in ('PRESS sleep', 'PRESS sleep-timer')]
     if sleep_presses and (sleep_presses != args.actions[-1:] or args.output or args.diagnostics

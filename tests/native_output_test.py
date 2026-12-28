@@ -203,7 +203,7 @@ class NativeOutputTests(unittest.TestCase):
             driver.main()
         self.assertEqual(vendor_marker.read_bytes(), SENTINEL)
 
-    def run_guard(self, root, output, driver=guard):
+    def run_guard(self, root, output=None, driver=guard, *, sd_maint=False):
         elf = root / "fixture.elf"
         elf.write_bytes(b"fixture ELF")
         elf.with_name("firmware.map").write_text("fixture map")
@@ -212,6 +212,11 @@ class NativeOutputTests(unittest.TestCase):
                      "nvs::NVSPartition::write()": ["__wrap_esp_partition_write"],
                      "nvs::NVSPartition::write_raw()": ["__wrap_esp_partition_write_raw"],
                      "nvs::NVSPartition::erase_range()": ["__wrap_esp_partition_erase_range"]}
+        argv = ["verify-nvs-guard.py", "--elf", str(elf)]
+        if output is not None:
+            argv += ["--output", str(output)]
+        if sd_maint:
+            argv.append("--sd-maint")
         with ExitStack() as context:
             context.enter_context(patch.object(driver, "ROOT", root))
             context.enter_context(patch.object(driver.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="fixture")))
@@ -221,9 +226,10 @@ class NativeOutputTests(unittest.TestCase):
             context.enter_context(patch.object(driver, "validate_reader_stack", return_value={"result": "fixture"}))
             context.enter_context(patch.object(driver, "validate_rollback_hook", return_value=None))
             context.enter_context(patch.object(driver, "validate_no_timer_task", return_value=None))
+            context.enter_context(patch.object(driver, "validate_sd_maint_boundary", return_value=None))
             context.enter_context(patch.object(driver, "validate_flash_writers", return_value={"result": "fixture"}))
             context.enter_context(patch.object(driver, "validate_crash_output", return_value={"result": "fixture"}))
-            context.enter_context(patch.object(sys, "argv", ["verify-nvs-guard.py", "--elf", str(elf), "--output", str(output)]))
+            context.enter_context(patch.object(sys, "argv", argv))
             context.enter_context(redirect_stdout(io.StringIO()))
             driver.main()
 
@@ -387,16 +393,37 @@ class NativeOutputTests(unittest.TestCase):
                 self.assertEqual((root / "vendor/freeink-sdk/pinned-source").read_bytes(), SENTINEL)
 
     def test_guard_main_rejects_aliases_and_accepts_real_destinations(self):
-        for kind in KINDS:
-            with self.subTest(destination=kind):
-                root, output, protected = self.fixture("artifacts/nvs-guard.json", kind)
-                if kind in ("new", "existing"):
-                    self.run_guard(root, output)
-                    self.assertEqual(json.loads(output.read_text())["result"], "PASS")
-                else:
-                    with self.assertRaises((RuntimeError, OSError)):
-                        self.run_guard(root, output)
-                    self.check_protected(protected)
+        for relative, sd_maint in (
+            ("artifacts/nvs-guard.json", False),
+            (".build/regional-dev-usb-sd-maint/nvs-guard.json", True),
+        ):
+            for kind in KINDS:
+                with self.subTest(relative=relative, sd_maint=sd_maint, destination=kind):
+                    root, output, protected = self.fixture(relative, kind)
+                    if kind in ("new", "existing"):
+                        self.run_guard(root, output, sd_maint=sd_maint)
+                        self.assertEqual(json.loads(output.read_text())["result"], "PASS")
+                    else:
+                        with self.assertRaises((RuntimeError, OSError)):
+                            self.run_guard(root, output, sd_maint=sd_maint)
+                        self.check_protected(protected)
+        root, _, _ = self.fixture("artifacts/nvs-guard.json", "new")
+        shipping = root / "artifacts/regional-dev-usb-nvs-guard-link-verification.json"
+        shipping.write_bytes(SENTINEL)
+        self.run_guard(root, None, sd_maint=True)
+        maint_default = root / ".build/regional-dev-usb-sd-maint/nvs-guard-link-verification.json"
+        self.assertEqual(json.loads(maint_default.read_text())["result"], "PASS")
+        self.assertEqual(shipping.read_bytes(), SENTINEL)
+        for disallowed, sd_maint in (
+            (Path(".build/regional-dev-usb-sd-maint/nvs-guard.json"), False),
+            (Path(".build/other/nvs-guard.json"), True),
+            (Path("artifacts/nvs-guard.json"), True),
+            (Path("artifacts/regional-dev-usb-nvs-guard-link-verification.json"), True),
+        ):
+            with self.subTest(disallowed=disallowed, sd_maint=sd_maint):
+                with self.assertRaises(RuntimeError):
+                    self.run_guard(root, disallowed, sd_maint=sd_maint)
+        self.assertEqual(shipping.read_bytes(), SENTINEL)
 
     def test_guard_rejects_escapes_and_authored_sources_without_touching_targets(self):
         root, _, _ = self.fixture("artifacts/nvs-guard.json", "new")

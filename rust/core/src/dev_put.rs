@@ -17,6 +17,8 @@ use core::ffi::CStr;
 #[path = "dev_put/lease.rs"]
 mod lease;
 pub use lease::run;
+#[path = "dev_put/syntax.rs"]
+pub(crate) mod syntax;
 
 /// Maximum host frame. The active lease polls FIFO with hardware backpressure;
 /// the normal SDK receive queue stays at 256 bytes.

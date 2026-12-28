@@ -118,10 +118,14 @@ def gts_root_r4(pem: str) -> bytes:
 
 
 def main():
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--lane', choices=(FIRMWARE_BUILD, f'{FIRMWARE_BUILD}-sd-maint'),
+                        default=FIRMWARE_BUILD, help='output lane under .build')
+    args = parser.parse_args()
+    output = ROOT / '.build' / args.lane / 'crt/x509_crt_bundle'
     pem = pinned_pem()
-    write_bytes(ROOT, Path(f"{OUTPUT}.r4"), gts_root_r4(pem))
-    write_bytes(ROOT, OUTPUT, bundle(pem))
+    write_bytes(ROOT, Path(f"{output}.r4"), gts_root_r4(pem))
+    write_bytes(ROOT, output, bundle(pem))
 
 
 if __name__ == "__main__":

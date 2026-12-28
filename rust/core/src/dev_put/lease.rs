@@ -6,12 +6,10 @@ use crate::update_online::Hash;
 use crate::wire::crc32;
 use core::ffi::CStr;
 use core::fmt::{self, Write as _};
-use syntax::{digest_hex, wide_number, Cursor, Request, Verb, HEX};
+use super::syntax::{digest_hex, wide_number, Cursor, Request, Verb, HEX};
 
 #[path = "commit.rs"]
 mod commit;
-#[path = "syntax.rs"]
-mod syntax;
 
 /// One lease. `memory` is caller-owned for this call only; every exit closes
 /// the file and removes the temp unless DONE reached its commit point.
