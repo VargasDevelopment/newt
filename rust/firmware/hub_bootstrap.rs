@@ -12,7 +12,7 @@ use newt_core::{app::Action, frame::Frame, hub_roster_state::MAX_GENESIS_V2,
     update_online::{Clock, Http}, wifi_network_store::workflow::WifiChoice};
 use newt_hub_protocol::{Encoder, client::{self, Body, Challenge, Request, Service},
     crypto::{NetworkEntropy, RadioEntropy, TryCryptoRng, TryRng, hmac_sha256, sha256, wrap_public, xwing},
-    device::{activation::{ACTIVATION_BYTES, Outcome, Refusal, Status}, credentials::{CollectionKeys, DeviceCredentials, DeviceSecrets}},
+    device::{activation::{ACTIVATION_BYTES, Outcome, Refusal, Status}, credentials::{CollectionKeys, DeviceCredentials, DeviceSecrets, Origin}},
     ecdsa, record::{Hash, initial_keys},
     roster::{Checkpoint, encode_device, encode_genesis},
     wire::{Codec, Suite, V1Bounds}};
@@ -235,7 +235,7 @@ fn setup(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, fram
     if matches!(status, Status::Joining | Status::Pending { .. }) || (status == Status::Off
         && delivery.as_ref().is_some_and(|setup| setup.purpose() == Purpose::Join))
     {
-        return join::run(ui, state, view, frame, sdk, events, delivery.as_ref(), status);
+        return join::run(ui, state, view, frame, sdk, events, join::Source::Setup(delivery.as_ref()), status);
     }
     let done = setup_first(ui, state, view, frame, sdk, events, delivery.as_ref(), status)?;
     finish_stats(ui, state, view, frame, sdk, events, done)
@@ -351,7 +351,7 @@ fn setup_first(
         enrollment = None;
     }
     let mut claimed = Err(WIFI_FAILED);
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, duty, _| {
+    network(ui, state, view, frame, sdk, events, NetworkScreen::Contact(&credentials.origin), &mut |board, frame, joined, _, duty, _| {
         let req = enrollment.as_ref().zip(request_len).map(|(buf, len)| &buf.as_ref()[..len]);
         let genesis = genesis_buf.as_ref().map_or(&[][..], |b| &b.as_ref()[..genesis_len]);
         claimed = claim(board, frame, joined, duty, credentials, genesis,
@@ -505,6 +505,8 @@ fn choose_same(
 enum NetworkScreen<'a> {
     Keep,
     Status(&'a [u8]),
+    Contact(&'a Origin),
+    FinishJoin(&'a Origin),
     Cancellable(&'a [u8]),
     /// Preserve a code or comparison already on-screen if Back is still live.
     KeepCancellable(&'a [u8]),
@@ -533,17 +535,20 @@ fn network_ui(
     // Keep one touch generation through association and the pass so Back
     // pressed while Wi-Fi joins is still valid when the pass checks it.
     let touch_first = newt_core::frame::INPUT_CAPS.touch_first();
-    let (wait, progress) = match screen {
-        NetworkScreen::Cancellable(message) if touch_first => (Some(message), None),
-        NetworkScreen::KeepCancellable(message) if touch_first && !ui.publishes_hub_back() => (Some(message), None),
-        NetworkScreen::Status(message) | NetworkScreen::Cancellable(message) => {
-            paint(ui, frame, CONNECTING_WIFI, false);
-            (None, Some(message))
-        }
-        NetworkScreen::Keep | NetworkScreen::KeepCancellable(_) => (None, None),
+    let (wait, progress, origin) = match screen {
+        NetworkScreen::Cancellable(message) if touch_first => (Some(message), None, None),
+        NetworkScreen::KeepCancellable(message) if touch_first && !ui.publishes_hub_back() => (Some(message), None, None),
+        NetworkScreen::Status(message) | NetworkScreen::Cancellable(message) => (None, Some(message), None),
+        NetworkScreen::Contact(origin) => (None, Some(CONTACTING_HUB), Some(origin)),
+        NetworkScreen::FinishJoin(origin) if touch_first => (Some(FINISHING), None, Some(origin)),
+        NetworkScreen::FinishJoin(origin) => (None, Some(FINISHING), Some(origin)),
+        NetworkScreen::Keep | NetworkScreen::KeepCancellable(_) => (None, None, None),
     };
+    if progress.is_some() {
+        paint(ui, frame, CONNECTING_WIFI, false);
+    }
     if let Some(message) = wait {
-        ui.with_hub_parts(events.control, |board, parts| parts.paint_hub_wait(board, frame, message))
+        ui.with_hub_parts(events.control, |board, parts| parts.paint_hub_wait(board, frame, message, origin))
             .map_err(|_| NOT_READY)?;
     }
     let floor = state.hub_floor();
@@ -559,7 +564,7 @@ fn network_ui(
             JoinDuty::Online => {
                 // This paint finishes before online work can lend the frame to TLS.
                 if let Some(message) = progress
-                    && parts.paint_hub_progress(board, frame, message, true).is_err()
+                    && parts.paint_hub_online(board, frame, message, origin).is_err()
                 {
                     app_power::stop();
                 }

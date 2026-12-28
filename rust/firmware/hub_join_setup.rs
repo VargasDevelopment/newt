@@ -30,10 +30,20 @@ impl Ready {
     }
 }
 
+// Both menu choices can resume a pending join without a file.
+pub(super) enum Source<'a> {
+    Setup(Option<&'a Setup<'a>>),
+    Code,
+}
+
 pub(super) fn run(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
-    sdk: &mut Sdk, events: &mut Events<'_, '_>, delivery: Option<&Setup<'_>>, status: Status,
+    sdk: &mut Sdk, events: &mut Events<'_, '_>, source: Source<'_>, status: Status,
 ) -> SetupResult<&'static [u8]> {
+    let delivery = match source {
+        Source::Setup(file) => file,
+        Source::Code => None,
+    };
     let ready = match status {
         Status::Pending { attempt, .. } => match resume(ui, state, view, frame, sdk, events, delivery, &attempt)? {
             Some(ready) => ready,
@@ -41,7 +51,11 @@ pub(super) fn run(
         },
         _ => begin(ui, state, view, frame, sdk, events, delivery, status)?,
     };
-    finish(ui, state, view, frame, sdk, events, &ready, delivery)
+    let screen = match source {
+        Source::Setup(_) => NetworkScreen::FinishJoin(&ready.credentials.origin),
+        Source::Code => NetworkScreen::Cancellable(FINISHING),
+    };
+    finish(ui, state, view, frame, sdk, events, &ready, delivery, screen)
 }
 
 #[inline(never)]
@@ -54,7 +68,7 @@ pub(super) fn run_with_code(
         let saved = saved_credentials(state, &mut ui.bus.board, UNCONFIRMED)?;
         if !public::official(&saved) {
             drop(saved);
-            return run(ui, state, view, frame, sdk, events, None, status);
+            return run(ui, state, view, frame, sdk, events, Source::Code, status);
         }
         let mut probe = Err(WIFI_FAILED);
         network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, duty, _| {
@@ -62,7 +76,7 @@ pub(super) fn run_with_code(
         })?;
         if probe?.is_none() {
             drop(saved);
-            return run(ui, state, view, frame, sdk, events, None, status);
+            return run(ui, state, view, frame, sdk, events, Source::Code, status);
         }
         Some((attempt, saved))
     } else {
@@ -105,7 +119,7 @@ pub(super) fn run_with_code(
     credentials.grant = redeemed.grant;
     let attempt = exchange::Attempt { id: redeemed.attempt, began };
     let ready = finish_comparison(ui, state, view, frame, sdk, events, credentials, redeemed.collection, Some(attempt))?;
-    finish(ui, state, view, frame, sdk, events, &ready, None)
+    finish(ui, state, view, frame, sdk, events, &ready, None, NetworkScreen::Cancellable(FINISHING))
 }
 
 #[inline(never)]
@@ -186,7 +200,7 @@ fn begin(
 ) -> SetupResult<Fixed<Ready>> {
     let mut credentials = load_or_stage(ui, state, view, frame, sdk, events, delivery, status)?;
     let mut redeemed = Err(WIFI_FAILED);
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, duty, _| {
+    network(ui, state, view, frame, sdk, events, NetworkScreen::Contact(&credentials.origin), &mut |board, frame, joined, _, duty, _| {
         redeemed = redeem(board, frame, joined, duty, &credentials, delivery, status == Status::Joining);
     })?;
     let collection = match redeemed? {
@@ -197,7 +211,7 @@ fn begin(
                 BootstrapWrite::RefreshJoin { previous: &credentials.grant, replacement: grant }))?;
             credentials.grant = grant;
             let mut retried = Err(WIFI_FAILED);
-            network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, duty, _| {
+            network(ui, state, view, frame, sdk, events, NetworkScreen::Contact(&credentials.origin), &mut |board, frame, joined, _, duty, _| {
                 retried = redeem(board, frame, joined, duty, &credentials, delivery, false);
             })?;
             let Claim::Ready(collection) = retried? else { return Err(UNCONFIRMED) };
@@ -311,7 +325,7 @@ fn resume(
         let replacement = grant_from_file(&credentials.device, file.invite());
         if replacement != credentials.grant {
             let mut probe = Err(WIFI_FAILED);
-            network(ui, state, view, frame, sdk, events, NetworkScreen::Status(CONTACTING_HUB), &mut |board, frame, joined, _, duty, _| {
+            network(ui, state, view, frame, sdk, events, NetworkScreen::Contact(&credentials.origin), &mut |board, frame, joined, _, duty, _| {
                 probe = probe_pending(board, frame, joined, duty, &credentials);
             })?;
             if let Some(mut reserved) = probe? {
@@ -354,13 +368,13 @@ fn probe_pending(
 fn finish(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, ready: &Ready,
-    delivery: Option<&Setup<'_>>,
+    delivery: Option<&Setup<'_>>, screen: NetworkScreen<'_>,
 ) -> SetupResult<&'static [u8]> {
     let credentials = &ready.credentials;
     let join = ready.join();
 
     let mut enrolled = Err(WIFI_FAILED);
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Cancellable(FINISHING), &mut |board, frame, joined, cancelled, duty, facts| {
+    network(ui, state, view, frame, sdk, events, screen, &mut |board, frame, joined, cancelled, duty, facts| {
         enrolled = exchange::enroll(board, frame, joined, duty, facts, credentials, &join, ready.proof.as_ref(), cancelled);
     })?;
     let exchange::Enrolled { checkpoint, core, keys, suite, min_suite, mut reserved } = enrolled?;
