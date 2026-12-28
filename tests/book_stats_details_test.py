@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import zlib
@@ -15,6 +16,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
 import host_common
+from rust_app_archive import build_environment, verify_toolchain
 import preview_driver
 import rust_preview
 from a4_touch_journey_test import panel_tap
@@ -752,6 +754,46 @@ def cross_device_parity(x3_fw, a4_fw):
     print(f"PASS Cross-device X3/A4 fixture parity: identical {len(x3_entry['files'])} files, {x3_entry['read_bytes']} B, all 5 views + unhinted auto-lookup + A4 touch")
 
 
+def crossink_negative_controls():
+    """Break the source policy in a scratch copy and require the exact Rust assertion."""
+    parity = "unopened_and_imported_books_count_only_usable_frozen_sources"
+    errors = "failed_or_cancelled_source_walk_never_publishes_partial_totals"
+    visitor = ") != StatsLoad::Unavailable"
+    controls = (
+        (parity, "Corrupt", visitor, ") != StatsLoad::Corrupt"),
+        (parity, "Newer", visitor, ") != StatsLoad::Unsupported"),
+        (parity, "Disappeared", visitor, ") != StatsLoad::Absent"),
+        (parity, "Missing", "else if !listed {",
+         'else if !listed || store.for_each_namespace("ci", &mut |_, _| false) {'),
+        (parity, "Unrecoverable", "if let Some(source) = ci::decode_cross_ink_source(bytes)",
+         "if ci::decode_cross_ink_source(bytes).is_some_and(|s| s.copy.status == ci::CrossInkStatus::Unrecoverable) {"
+         " if let Some(done) = completed { *done = true; } return; }"
+         " if let Some(source) = ci::decode_cross_ink_source(bytes)"),
+        (errors, "source I/O", visitor, "); true"),
+        (errors, "listing I/O", "else if !listed {", "else if false {"),
+        (errors, "walk cancellation", "stopped = cancelled();", "stopped = false;"),
+    )
+    tools = verify_toolchain(ROOT)
+    env = build_environment(ROOT, tools, {})
+    env.update(RUSTFLAGS="", CARGO_INCREMENTAL="1", CARGO_PROFILE_TEST_DEBUG="0")
+    with tempfile.TemporaryDirectory(dir=ROOT / ".build", prefix="book-stats-") as td:
+        workspace = rust_preview._copy_control_workspace(Path(td))
+        cargo = [tools / "cargo", "test", "--offline", "--frozen", "-p", "newt-core", "--lib"]
+        subprocess.run([*cargo, "book_stats_import::tests::"], cwd=workspace, env=env, check=True, timeout=120)
+        for case, witness, anchor, replacement in controls:
+            edit = ("core/src/book_stats_import.rs", anchor, replacement)
+            test = f"book_stats_import::tests::{case}"
+            with rust_preview._dependency_edits(workspace, [edit]):
+                result = subprocess.run(
+                    [*cargo, test, "--", "--exact"],
+                    cwd=workspace, env=env, capture_output=True, text=True, timeout=120,
+                )
+            assert result.returncode == 101 and "test result: FAILED. 0 passed; 1 failed" in result.stdout and (
+                f"assertion `left == right` failed: {witness}" in result.stdout
+            ), f"wrong failure or surviving control for {witness}: {result.stdout}{result.stderr}"
+            print(f"PASS Book stats negative control: CrossInk {witness}")
+
+
 def static_and_negative_controls():
     # Static guard: Book stats never references statistics_books.rs.
     for path in (ROOT / "rust/firmware/reader_book_details.rs", ROOT / "rust/core/src/reading_history/book.rs"):
@@ -807,6 +849,7 @@ def main():
     cross_device_parity(x3_fw, a4_fw)
     if args.negative_controls:
         static_and_negative_controls()
+        crossink_negative_controls()
 
 
 if __name__ == "__main__":

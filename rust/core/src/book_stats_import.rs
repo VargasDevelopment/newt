@@ -10,22 +10,15 @@ use crate::reading_stats_service::{StatsResult, committed};
 use crate::reading_stats_store::{StatsBackend, StatsLoad, StatsStore, load, valid_named_source};
 use crate::stats_service_backend::NamespaceBackend;
 
-/// Outcome of read-only CrossInk source lookup for one book.
-/// Keeps genuine absence distinct from damaged, newer, unavailable, or cancelled
-/// evidence until the caller chooses its UI state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CrossInkLookup {
-    Loaded,
-    Corrupt,
-    Unsupported,
+pub(crate) enum CrossInkLookup {
+    Loaded { imported: BookImported, completed: bool },
     Unavailable,
     Cancelled,
 }
 
-/// Decode one listed `ci*` namespace and accumulate its totals (and optional
-/// completion flag) when bound to `digest`. Preserves the underlying `StatsLoad`
-/// classification so read-only lookup can distinguish corrupt/newer evidence
-/// from absence without changing reader import policy.
+/// Both walks skip unusable sources. A missing, corrupt or newer record has
+/// no trusted book binding, and a frozen Unrecoverable copy has no totals.
+/// Only a storage failure stops the visitor.
 #[inline(never)]
 fn fold_cross_ink_source<B: StatsBackend>(
     store: &mut B,
@@ -33,96 +26,54 @@ fn fold_cross_ink_source<B: StatsBackend>(
     digest: &StatsDigest,
     sha256: Sha256<'_>,
     out: &mut BookImported,
-    mut completed: Option<&mut bool>,
-) -> StatsLoad {
-    let mut damaged = false;
-    let loaded = load::<{ ci::SOURCE_RECORD_BYTES }>(
+    completed: Option<&mut bool>,
+) -> bool {
+    load::<{ ci::SOURCE_RECORD_BYTES }>(
         store,
         name,
         ci::SOURCE_MAGIC,
         |bytes| valid_named_source(bytes, name, sha256),
         |bytes| {
-            let Some(source) = ci::decode_cross_ink_source(bytes) else {
-                damaged = true;
-                return;
-            };
-            if source.binding != ci::CrossInkBinding::None && source.digest == *digest {
-                if source.copy.status == ci::CrossInkStatus::Imported {
-                    let payload = &source.copy.bytes[..usize::from(source.copy.size)];
-                    cross_ink_book_totals(payload, out);
-                    if let Some(done) = completed.as_deref_mut() {
-                        *done |= ci::cross_ink_book_completed(payload);
-                    }
-                } else {
-                    damaged = true;
+            if let Some(source) = ci::decode_cross_ink_source(bytes)
+                && source.copy.status == ci::CrossInkStatus::Imported
+                && source.binding != ci::CrossInkBinding::None
+                && source.digest == *digest
+            {
+                let payload = &source.copy.bytes[..usize::from(source.copy.size)];
+                cross_ink_book_totals(payload, out);
+                if let Some(done) = completed {
+                    *done |= ci::cross_ink_book_completed(payload);
                 }
             }
         },
-    );
-    if loaded == StatsLoad::Loaded && damaged {
-        StatsLoad::Corrupt
-    } else {
-        loaded
-    }
+    ) != StatsLoad::Unavailable
 }
 
-/// Read-only bounded, cancellable sum of frozen CrossInk sources bound to `digest`.
-/// Never writes to storage; checks `cancelled` on every listed directory entry and
-/// rejects corrupt, newer, missing, or fewer-than-expected frozen sources rather
-/// than reporting absence or partial totals.
+/// Book Details uses the bounded walk so even unrelated entries are cancellable.
 #[inline(never)]
-pub fn sum_book_cross_ink<B: NamespaceBackend>(
+pub(crate) fn sum_book_cross_ink<B: NamespaceBackend>(
     store: &mut B,
     digest: &StatsDigest,
-    expected_sources: u32,
     cancelled: &mut dyn FnMut() -> bool,
     sha256: Sha256<'_>,
-    out: &mut BookImported,
-    completed: &mut bool,
 ) -> CrossInkLookup {
-    *out = BookImported::default();
-    *completed = false;
+    let mut imported = BookImported::default();
+    let mut completed = false;
     let mut stopped = false;
-    let mut fault = None;
-    let mut seen: u32 = 0;
     let mut check_cancel = || {
-        if cancelled() {
-            stopped = true;
-            true
-        } else {
-            false
-        }
+        stopped = cancelled();
+        stopped
     };
     let listed = store.for_each_namespace_cancellable("ci", &mut check_cancel, &mut |store, name| {
-        match fold_cross_ink_source(store, name, digest, sha256, out, Some(completed)) {
-            StatsLoad::Loaded => {
-                seen = seen.saturating_add(1);
-                true
-            }
-            StatsLoad::Unsupported => {
-                fault = Some(CrossInkLookup::Unsupported);
-                false
-            }
-            StatsLoad::Corrupt => {
-                fault = Some(CrossInkLookup::Corrupt);
-                false
-            }
-            StatsLoad::Absent | StatsLoad::Unavailable => {
-                fault = Some(CrossInkLookup::Unavailable);
-                false
-            }
-        }
+        fold_cross_ink_source(store, name, digest, sha256, &mut imported, Some(&mut completed))
     });
     if stopped {
-        return CrossInkLookup::Cancelled;
+        CrossInkLookup::Cancelled
+    } else if !listed {
+        CrossInkLookup::Unavailable
+    } else {
+        CrossInkLookup::Loaded { imported, completed }
     }
-    if let Some(err) = fault {
-        return err;
-    }
-    if !listed || seen < expected_sources {
-        return CrossInkLookup::Unavailable;
-    }
-    CrossInkLookup::Loaded
 }
 
 /// Frozen sources bound to this book are summed once into its head. `wrote`
@@ -155,7 +106,7 @@ pub fn import_book_cross_ink<B: NamespaceBackend>(
             stopped = true;
             return false;
         }
-        fold_cross_ink_source(store, name, digest, sha256, &mut sum, None) != StatsLoad::Unavailable
+        fold_cross_ink_source(store, name, digest, sha256, &mut sum, None)
     });
     if stopped {
         return StatsResult::Cancelled;
@@ -178,32 +129,22 @@ pub fn import_book_cross_ink<B: NamespaceBackend>(
     committed(save_book_days(&effects, &mut stats, digest, &days))
 }
 
-/// Load classification of the frozen CrossInk import marker (`newt_import`),
-/// populating `out` with its validated record when `StatsLoad::Loaded`.
+/// The marker freezes the import. Its card-wide count cannot tell us
+/// whether any missing source belonged to this book.
 #[inline(never)]
-pub fn load_cross_ink_import_marker<B: StatsBackend>(
-    store: &mut B,
-    out: &mut ci::ImportRecord,
-) -> StatsLoad {
-    *out = ci::ImportRecord::default();
-    let mut stats = StatsStore::new(store);
+pub(crate) fn load_cross_ink_import_marker<B: StatsBackend>(store: &mut B) -> StatsLoad {
     load::<{ ci::IMPORT_RECORD_BYTES }>(
-        stats.store(),
+        store,
         "newt_import",
         ci::IMPORT_MAGIC,
         |bytes| ci::decode_import(bytes).is_some(),
-        |bytes| {
-            if let Some(record) = ci::decode_import(bytes) {
-                *out = record;
-            }
-        },
+        |_| {},
     )
 }
 
 /// An earlier completed import lets a resumed reader sum frozen sources before Home.
 pub fn cross_ink_import_frozen<B: StatsBackend>(store: &mut B) -> bool {
-    let mut marker = ci::ImportRecord::default();
-    load_cross_ink_import_marker(store, &mut marker) == StatsLoad::Loaded
+    load_cross_ink_import_marker(store) == StatsLoad::Loaded
 }
 
 #[cfg(test)]
