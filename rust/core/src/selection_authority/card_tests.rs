@@ -146,9 +146,9 @@ fn a_released_book_is_named_by_no_record_whatever_the_live_choice() {
 fn a_silent_card_keeps_the_book_and_its_selection() {
     let b = book(c"b.epub", 2);
     let mut unread = Card { unreadable: true, ..Card::default() };
-    for (refused, cleared) in [(RESUME, &[][..]), ("", &[RESUME])] {
+    for refused in [RESUME, ""] {
         let answer = release(Some(b), false, &mut unread, "a.epub", refused);
-        assert_eq!((answer.0, answer.1.as_slice(), answer.2.flags()), (false, cleared, flag::ACTIVE));
+        assert_eq!((answer.0, answer.1.as_slice(), answer.2.flags()), (false, &[][..], flag::ACTIVE));
     }
 }
 

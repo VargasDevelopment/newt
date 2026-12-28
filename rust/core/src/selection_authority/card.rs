@@ -103,13 +103,13 @@ impl SelectionAuthority {
     /// commit is owed, so a removal the card refuses next does not lose it.
     pub fn release_book<B: Backend>(&mut self, backend: &mut B, name: &[u8],
         remove: &mut dyn FnMut(&mut B, &'static str) -> bool) -> bool {
-        if !remove(backend, SleepResumeCodec::NAMESPACE) { return false; }
         let loaded = SelectedBookStore::new(backend).load();
         let named = match &loaded {
             Load::Loaded(newest) => newest.filename.eq_ignore_ascii_case(name),
             Load::Failed => return false,
             _ => self.selects(name),
         };
+        if !remove(backend, SleepResumeCodec::NAMESPACE) { return false; }
         let removed = !named || remove(backend, SelectedBookCodec::NAMESPACE);
         // Without the resume record, only a matching newest slot can restore the live book.
         if self.active() && ((named && removed) || !matches!(
