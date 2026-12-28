@@ -504,7 +504,11 @@ def parse_args(argv=None):
     parser.add_argument('--reader-atlas-campaign', choices=READER_ATLAS_CAMPAIGNS,
                         help='one reader_atlas control subset with its clean witnesses')
     parser.add_argument('--positive-only', action='store_true', help='edit feedback; omits mutation controls')
+    parser.add_argument('--update-portable-tests', action='store_true',
+                        help='with --landing, refresh only the portable test manifest')
     args = parser.parse_args(argv)
+    if args.update_portable_tests and not args.landing:
+        parser.error('--update-portable-tests requires --landing')
     if args.landing or args.foundation_controls or args.target_probes:
         if args.positive_only or args.tier is not None or args.control_family is not None:
             parser.error('landing/foundation-controls/target-probes cannot be combined with tier/positive/control selectors')
@@ -551,7 +555,8 @@ def check_snapshot(args, before, snapshot, identity):
             spec = importlib.util.spec_from_file_location('rust_landing', snapshot / 'rust/landing.py')
             landing = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(landing)
-            return landing.check(sys.modules[__name__], before, snapshot, identity)
+            return landing.check(sys.modules[__name__], before, snapshot, identity,
+                                 update_portable_tests=args.update_portable_tests)
         return _check_snapshot(args, before, snapshot, identity)
     finally:
         try:
@@ -723,8 +728,8 @@ def check(args):
             check_snapshot(args, before, snapshot, identity)
 
 
-def main():
-    args = parse_args()
+def main(argv=None):
+    args = parse_args(argv)
     if sys.flags.optimize:
         raise RuntimeError('Run Rust checks without Python optimization')
     install_signal_handlers()  # SIGTERM unwinds too, so the run's folder goes

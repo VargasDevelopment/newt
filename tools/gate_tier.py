@@ -81,14 +81,15 @@ PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',),
 EXTRA_TEST_INPUTS = tuple(path for paths in PACKET_INPUTS.values() for path in paths)
 # tests/ files whose text can name another tests/ file
 TEXT = frozenset(('.py', '.h', '.hpp', '.inc', '.cpp', '.c', '.json', '.txt', '.md'))
-# Both repaint tests exercise dispatch and Reading history. Landing pins the
-# Rust test count, including dispatch tests, and keeps its Rust owners too.
+# Changes to the landing check or its test list select the same controls.
+# Both repaint tests exercise dispatch and Reading history.
 A4_REPAINT_TESTS = ('a4_touch_dead_period_test.py', 'a4_touch_preserved_target_test.py')
 A4_ACCEPTANCE = 'a4_touch_only_acceptance_test.py'
 A4_READER_APP = 'a4_touch_only_reader_app_test.py'
 A4_BATTERY = 'a4_battery_test.py'
 A4_CONTROL_INPUTS = {
     'rust/landing.py': (*A4_REPAINT_TESTS, A4_ACCEPTANCE, A4_READER_APP),
+    'rust/portable-tests.txt': (*A4_REPAINT_TESTS, A4_ACCEPTANCE, A4_READER_APP),
     'rust/salamander/input/touch_dispatch.rs': A4_REPAINT_TESTS,
     'rust/device-ui/src/reading_history': A4_REPAINT_TESTS,
     'rust/system-ui': (A4_ACCEPTANCE,),
@@ -155,7 +156,7 @@ def changed_tests(root, changed):
     changed = [name for name in changed if not positive_owners(name)
                and (name.startswith(('tests/', 'rust/tests/', 'rust-health/'))
                     or name in SHARED_INPUTS or name in EXTRA_TEST_INPUTS
-                    or (Path(name).parent.as_posix() == 'rust' and Path(name).suffix in ('.py', '.json')))]
+                    or (Path(name).parent.as_posix() == 'rust' and Path(name).suffix in ('.py', '.json', '.txt')))]
     native = [name for name in changed if Path(name).parts[0] == 'tests']
     rust = [name for name in changed if name not in native]
     rust_selected = changed_rust_tests(root, rust)

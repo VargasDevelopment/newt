@@ -52,6 +52,24 @@ def passed(count, filtered=0):
     return f'test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; {filtered} filtered out;\n'
 
 
+def portable_run(ws, *crates):
+    artifacts, headers = [], []
+    for crate in crates:
+        binary = f'/target/deps/example-{crate}'
+        artifacts.append(json.dumps({
+            'reason': 'compiler-artifact', 'executable': binary, 'profile': {'test': True},
+            'manifest_path': str(ws / crate / 'Cargo.toml'), 'target': {'kind': ['test'], 'name': 'example'},
+        }))
+        headers.append(f'     Running tests/example.rs ({binary})')
+    artifacts.append('{"reason":"build-finished","success":true}')
+    return '\n'.join(artifacts) + '\n', '\n'.join(headers) + '\n'
+
+
+def report(*names):
+    return (f'running {len(names)} tests\n' + ''.join(f'test {name} ... ok\n' for name in names)
+            + passed(len(names)))
+
+
 class LandingTest(unittest.TestCase):
     def test_real_loop_inventory_resolves_all_optional_sources(self):
         idle = landing.load('idle_inventory', ROOT/'rust/tests/reader_idle_quiet/check.py')
@@ -302,6 +320,45 @@ class LandingTest(unittest.TestCase):
             with self.subTest(output=output), self.assertRaises(RuntimeError):
                 landing.require_tests(support, output, 405)
 
+    def test_portable_identity_uses_running_order_and_full_doctest_names(self):
+        ws = Path('/workspace')
+        cargo, headers = portable_run(ws, 'second', 'first')
+        headers = '\n'.join(reversed(headers.splitlines())) + '\n   Doc-tests example\n'
+        output = (cargo + report('same', 'only_first') + report('same') + report('src/lib.rs (line 7)')
+                  + report('src/lib.rs (line 10) - compile fail')
+                  + 'all doctests ran in 0.28s; merged doctests compilation took 0.23s\n')
+        self.assertEqual(landing.portable_tests(ws, output, headers), [
+            'doc::src/lib.rs (line 10) - compile fail', 'doc::src/lib.rs (line 7)',
+            'first::test::example::only_first', 'first::test::example::same', 'second::test::example::same'])
+
+    def test_merged_doctests_can_have_a_single_report(self):
+        ws = Path('/workspace')
+        cargo, headers = portable_run(ws, 'one')
+        headers += '   Doc-tests a\n   Doc-tests b\n   Doc-tests c\n'
+        timing = 'all doctests ran in 0.28s; merged doctests compilation took 0.23s\n'
+        output = (cargo + report('a') + report('a/lib.rs (line 1)') + timing
+                  + report('b/lib.rs (line 2)') + timing + report())
+        self.assertEqual(landing.portable_tests(ws, output, headers), [
+            'doc::a/lib.rs (line 1)', 'doc::b/lib.rs (line 2)', 'one::test::example::a'])
+
+    def test_portable_reports_must_balance_individually_and_pass_in_full(self):
+        ws = Path('/workspace')
+        cargo, headers = portable_run(ws, 'one', 'two')
+        good = report('a')
+        for bad in (good.replace('0 ' + field, '1 ' + field) for field in
+                    ('failed', 'ignored', 'measured', 'filtered out')):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                landing.portable_tests(ws, cargo + bad + good, headers)
+        for bad in (good, good + good + good, good + report('b', 'b'),
+                    good + good.replace('test a ... ok\n', ''), good + good.replace('... ok', '... ignored'),
+                    good + good.replace(passed(1), ''),
+                    good.replace(passed(1), passed(0)) + good.replace(passed(1), passed(2))):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                landing.portable_tests(ws, cargo + bad, headers)
+        for bad in ('', headers.replace('example-one', 'example-two')):
+            with self.subTest(headers=bad), self.assertRaises(RuntimeError):
+                landing.portable_tests(ws, cargo + good + good, bad)
+
     def test_foundation_adapter_records_bytes_and_restores_dispatch(self):
         original = checker.run
         with tempfile.TemporaryDirectory() as directory:
@@ -321,13 +378,18 @@ class LandingTest(unittest.TestCase):
                     checker.run(['fixture'], unexpected=True)
             self.assertIs(checker.run, original)
 
-    def run_mocked(self, root, *, fail=None):
+    def run_mocked(self, root, *, fail=None, update=False):
         """Exercise production orchestration, replacing only expensive commands/inputs."""
         build = root/'build'; build.mkdir()
         snapshot = root/'snapshot'; (snapshot/'rust').mkdir(parents=True)
         (snapshot/'rust/toolchain.json').write_text('{}')
         (snapshot/'rust/firmware/native').mkdir(parents=True)
         (snapshot/'rust/firmware/native/firmware_version.h').write_text('#define NEWT_FIRMWARE_VERSION \"0.1.0-alpha.16\"\n')
+        manifest = snapshot/landing.PORTABLE_MANIFEST
+        manifest.write_text('one::test::example::original\none::test::example::shared\n')
+        (root/'rust').mkdir()
+        destination = root/landing.PORTABLE_MANIFEST
+        destination.write_text('old manifest')
         receipt = build/'landing.json'; receipt.write_text('stale')
         calls = []
         class FakeRun:
@@ -348,7 +410,11 @@ class LandingTest(unittest.TestCase):
                 if command[:2] == ['git', 'show']: return '2026-11-16\n'
                 if 'newt-core/a4' in command:
                     return passed(landing.A4_SHELF_TESTS - (fail == 'a4_shelf'))
-                return passed(landing.PORTABLE_TESTS - (fail == 'portable'))
+                if '--workspace' in command:
+                    cargo, headers = portable_run(cwd, 'one')
+                    (self.output/(log+'.stderr')).write_text(headers)
+                    return cargo + report('shared', 'replacement' if fail == 'portable' else 'original')
+                return ''
             def cargo(self, ws, target, *args):
                 result = self.run(['cargo', *args, '--target-dir', target], ws)
                 if args[:5] == ('test', '-p', 'newt-core', '--test', 'record_save'):
@@ -373,18 +439,28 @@ class LandingTest(unittest.TestCase):
         with patch.object(landing, 'load', return_value=fake_support), \
              patch.object(landing, 'native_forwarding', forwarding), \
              patch.object(checker, 'BUILD', build), patch.object(checker, 'check_foundation', foundation), \
-             patch.object(checker, 'SCRATCH', build), \
+             patch.object(checker, 'ROOT', root), patch.object(checker, 'SCRATCH', build), \
              patch.object(checker, 'verify_sources'), \
              patch.object(checker.toolchain, 'verify_installed', return_value={'verified': True}):
             if fail:
-                with self.assertRaises(RuntimeError):
-                    landing.check(checker, {}, snapshot, {'verified': True})
+                with self.assertRaises(RuntimeError) as error:
+                    landing.check(checker, {}, snapshot, {'verified': True}, update_portable_tests=update)
                 self.assertFalse(receipt.exists())
+                self.assertEqual(destination.read_text(), 'old manifest')
+                if fail == 'portable':
+                    self.assertIn('missing: one::test::example::original', str(error.exception))
+                    self.assertIn('unexpected: one::test::example::replacement', str(error.exception))
+                    self.assertIn('python3 -B rust/landing.py --update-portable-tests', str(error.exception))
+            elif update:
+                landing.check(checker, {}, snapshot, {'verified': True}, update_portable_tests=True)
+                self.assertEqual(destination.read_text(), manifest.read_text())
+                self.assertFalse(receipt.exists())
+                self.assertEqual(len(calls), 1)
             else:
                 landing.check(checker, {}, snapshot, {'verified': True})
                 evidence = json.loads(receipt.read_text())
                 self.assertFalse(evidence['complete_rust_gate'])
-                self.assertEqual(evidence['portable']['passed_tests'], landing.PORTABLE_TESTS)
+                self.assertEqual(evidence['portable']['passed_tests'], 2)
                 self.assertEqual(evidence['a4_shelf']['passed_tests'], landing.A4_SHELF_TESTS)
                 self.assertEqual(calls[1][0][1:6], ['test', '-p', 'newt-core', '--test', 'record_save'])
                 self.assertIn('newt-library-current-ui', calls[2][0])
@@ -396,7 +472,8 @@ class LandingTest(unittest.TestCase):
                                  {'default', 'rust-app', *landing.FEATURES.split(',')})
                 # This test is its own gate phase (#337); landing must not repeat it.
                 self.assertFalse(any('landing_test.py' in arg for command, _, _ in calls for arg in command))
-                self.assertIn('--workspace', calls[0][0])
+                self.assertEqual(sum('--workspace' in command for command, _, _ in calls), 1)
+                self.assertIn('--message-format=json-render-diagnostics', calls[0][0])
                 self.assertEqual(calls[0][0].count('--exclude'), 2)
                 archive_command, cwd, env = calls[-1]
                 self.assertEqual(cwd, str(snapshot/'rust'))
@@ -416,6 +493,15 @@ class LandingTest(unittest.TestCase):
                     self.assertEqual(env, calls[0][2])
                 foundation.assert_called_once_with(snapshot, build/'target'/landing.HOST/'debug/newt-parity')
 
+    def test_equal_count_replacement_names_both_tests_and_the_update_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.run_mocked(Path(directory), fail='portable')
+
+    def test_update_publishes_only_the_sorted_manifest_after_seal_verification(self):
+        for fail in (None, 'seal', 'compile'):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as directory:
+                self.run_mocked(Path(directory), update=True, fail=fail)
+
     def test_orchestration_publishes_only_complete_bounded_result(self):
         with tempfile.TemporaryDirectory() as directory:
             self.run_mocked(Path(directory))
@@ -427,7 +513,7 @@ class LandingTest(unittest.TestCase):
         self.assertIn('controlled compiler diagnostic', captured.getvalue())
 
     def test_failures_never_publish_partial_receipt(self):
-        for failure in ('compile', 'portable', 'a4_shelf', 'record_save', 'foundation', 'native', 'seal', 'fixture'):
+        for failure in ('compile', 'a4_shelf', 'record_save', 'foundation', 'native', 'seal', 'fixture'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 self.run_mocked(Path(directory), fail=failure)
 

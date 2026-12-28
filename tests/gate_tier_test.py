@@ -104,6 +104,7 @@ class ControlSelectionTests(unittest.TestCase):
             ('rust/reader-ui/src/dispatch.rs', {reader_app}),
             ('rust/tiny-app/src/lib.rs', {reader_app}),
             ('rust/landing.py', all_touch),
+            ('rust/portable-tests.txt', all_touch),
             ('rust/core/src/reading_history/books.rs', set()),
         ):
             with self.subTest(path=path):
@@ -111,7 +112,7 @@ class ControlSelectionTests(unittest.TestCase):
                     self.assertIn(path, listed)
                 owners = gate_tier.changed_tests(root, [path])
                 self.assertEqual(all_touch.intersection(owners), expected)
-                if path == 'rust/landing.py':
+                if path in ('rust/landing.py', 'rust/portable-tests.txt'):
                     self.assertIn('rust:foundation', owners)
 
     def test_a4_battery_control_owners(self):
