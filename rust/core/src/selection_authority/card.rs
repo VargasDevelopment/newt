@@ -104,15 +104,16 @@ impl SelectionAuthority {
     pub fn release_book<B: Backend>(&mut self, backend: &mut B, name: &[u8],
         remove: &mut dyn FnMut(&mut B, &'static str) -> bool) -> bool {
         if !remove(backend, SleepResumeCodec::NAMESPACE) { return false; }
-        let named = match SelectedBookStore::new(backend).load() {
+        let loaded = SelectedBookStore::new(backend).load();
+        let named = match &loaded {
             Load::Loaded(newest) => newest.filename.eq_ignore_ascii_case(name),
             Load::Failed => return false,
             _ => self.selects(name),
         };
-        if !named { return true; }
-        let removed = remove(backend, SelectedBookCodec::NAMESPACE);
-        // A read-only record can still hold the live book: owe no save it refuses.
-        if self.active() && (removed || !matches!(SelectedBookStore::new(backend).load(),
+        let removed = !named || remove(backend, SelectedBookCodec::NAMESPACE);
+        // Without the resume record, only a matching newest slot can restore the live book.
+        if self.active() && ((named && removed) || !matches!(
+            if named { SelectedBookStore::new(backend).load() } else { loaded },
             Load::Loaded(newest) if same_selection(&self.identity, &newest))) {
             self.set(flag::COMMIT_OWED | flag::UNCONFIRMED, true);
         }

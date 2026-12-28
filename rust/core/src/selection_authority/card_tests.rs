@@ -128,14 +128,17 @@ fn a_released_book_is_named_by_no_record_whatever_the_live_choice() {
         ("the card's own choice", Some(b), false, Some(b), false),
         ("a removed owed choice over another book", Some(a), true, Some(b), false),
         ("another book on the card", Some(b), true, Some(book(c"c.epub", 3)), false),
+        ("a confirmed older record over another book", Some(b), false, Some(book(c"c.epub", 3)), false),
         ("an empty card", Some(b), true, None, false),
+        ("a confirmed live choice on an empty card", Some(b), false, None, false),
     ] {
         let (released, cleared, selection) = release(live, owed, &mut card_with(on_card), "a.epub", "");
         // The resume record can reach an older selection of a.epub, so it goes
         // even when the newest names another book.
         assert_eq!((released, cleared.as_slice()),
             (true, if clears { &[RESUME, SELECTION][..] } else { &[RESUME] }), "{case}");
-        assert_eq!(selection.commit_pending(), live.is_some() && (owed || clears), "{case}");
+        let matches_live = live.is_some() && on_card == live;
+        assert_eq!(selection.commit_pending(), live.is_some() && (owed || clears || !matches_live), "{case}");
     }
 }
 
