@@ -419,8 +419,10 @@ impl<'sdk> Application<'sdk> {
             #[cfg(feature = "hub")]
             let synced = runtime.rest.visit.reading_all_time().then(|| home.synced_all_time_view()).flatten();
             #[cfg(feature = "hub")]
-            let mut read_stats = |shown: &mut _, count, view: &mut _| {
-                home.read_stats_screen(shown, count, home_refresh, view, synced.as_ref())
+            home.load_peer_months(logical);
+            #[cfg(feature = "hub")]
+            let mut read_stats = |shown: &mut _, count, view: &mut _, peers: &[u8]| {
+                home.read_stats_screen(shown, count, home_refresh, view, synced.as_ref(), peers)
             };
             #[cfg(not(feature = "hub"))]
             let mut read_stats = |shown: &mut _, count, view: &mut _| home.read_stats_screen(shown, count, home_refresh, view);

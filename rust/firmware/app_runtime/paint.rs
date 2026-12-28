@@ -142,7 +142,7 @@ impl AppRuntime<'_, '_> {
             return false;
         };
         self.paint_system_ready(prepared, info, frame, scratch,
-            Some(&mut |visit, days, view| stats(home, visit, days, view)), build, app_unavailable)
+            Some(&mut |visit, days, view, #[cfg(feature = "hub")] _| stats(home, visit, days, view)), build, app_unavailable)
     }
 
     /// Pure composition over prepared scalar inputs; no Home or native read.

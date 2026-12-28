@@ -151,6 +151,8 @@ fn decode_record(b: &[u8]) -> Option<Record> {
     })
 }
 
+// Out of line, so both slots leave the stack before the merge.
+#[cfg_attr(feature = "hub", inline(never))]
 fn load_record<B: StatsBackend>(store: &mut B, out: &mut Record) -> StatsLoad {
     load::<RECORD_BYTES>(
         store,

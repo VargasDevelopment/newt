@@ -7,7 +7,7 @@ use newt_hub_protocol::device::activation::{
     Activation, ACTIVATION_BYTES, ForgetReport, ForgetRole, Journal, JournalLoad, MAX_JOURNAL,
     Radio, Refusal, Saved, SealingKey, Status, decode_status,
 };
-use crate::{Directory, Error, Kind, Native, Result as StorageResult};
+use crate::{Directory, Error, Kind, Native, Result as StorageResult, hub_stats::months};
 
 /// The reader confirmed the warning that Forget can leave the Hub without a main Newt.
 #[derive(Debug)]
@@ -60,8 +60,9 @@ pub fn roster(_: Off, read: Read, warned: Option<&Warned>) -> Option<Forget> {
     }
 }
 
-/// Only the Hub's book records live in this namespace. Reopen the listing
-/// after every removal so the card's directory cursor cannot skip an entry.
+/// Remove the Hub's book records and the other Newts' months. Only book
+/// records live in their namespace. Reopen the listing after every removal so
+/// the card's directory cursor cannot skip an entry.
 pub fn books(_: &Off, native: &mut (impl Native + Directory), state: &str) -> StorageResult<()> {
     let mut path = [0; 256];
     let offset = state.len().checked_add(1).ok_or(Error::Other)?;
@@ -70,18 +71,24 @@ pub fn books(_: &Off, native: &mut (impl Native + Directory), state: &str) -> St
     path[..state.len()].copy_from_slice(state.as_bytes());
     path[state.len()] = b'/';
     while next_book(native, state, path, offset)? {
-        let file = core::str::from_utf8(path).map_err(|_| Error::Other)?;
-        match native.unlink(file) {
-            Ok(()) | Err(Error::Missing) => {}
-            Err(error) => return Err(error),
-        }
-        match native.stat(file, true) {
-            Err(Error::Missing) => {}
-            Err(error) => return Err(error),
-            Ok(_) => return Err(Error::Other),
-        }
+        remove(native, path)?;
     }
-    Ok(())
+    let months = path.get_mut(..offset + months::FILE.len()).ok_or(Error::Other)?;
+    months[offset..].copy_from_slice(months::FILE.as_bytes());
+    remove(native, months)
+}
+
+fn remove(native: &mut impl Native, path: &[u8]) -> StorageResult<()> {
+    let file = core::str::from_utf8(path).map_err(|_| Error::Other)?;
+    match native.unlink(file) {
+        Ok(()) | Err(Error::Missing) => {}
+        Err(error) => return Err(error),
+    }
+    match native.stat(file, true) {
+        Err(Error::Missing) => Ok(()),
+        Err(error) => Err(error),
+        Ok(_) => Err(Error::Other),
+    }
 }
 
 pub(crate) fn is_book_record(name: &[u8]) -> bool {

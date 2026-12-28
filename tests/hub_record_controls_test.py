@@ -16,7 +16,7 @@ SPEC = importlib.util.spec_from_file_location('hub_record_controls', ROOT / 'too
 CONTROLS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CONTROLS)
 FACTORIES = ('rule_controls', 'desk_controls', 'reading_controls', 'one_book_controls',
-             'stats_controls', 'manifest_controls', 'stay_controls')
+             'stats_controls', 'history_controls', 'manifest_controls', 'stay_controls')
 CASE = 'desk::a_turn_sends_only_the_envelope_it_saved'
 OTHER = 'one_book::another_case'
 

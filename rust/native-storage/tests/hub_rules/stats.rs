@@ -638,7 +638,7 @@ fn lent_scratch_paths_match_and_reject_undersized_buffers() {
     assert_eq!(display(&mut reader), Some([240, 8]));
 }
 
-fn import_record(reader: &mut Newt, namespace: &str, bytes: &[u8]) {
+pub(super) fn import_record(reader: &mut Newt, namespace: &str, bytes: &[u8]) {
     use newt_core::durable::{Backend, Commit, StorageOpen, commit_bytes};
     let mut medium = Mounted;
     let mut router = ReadingStateRouter::new(Mounted, &mut reader.card.facts, &mut medium, &mut reader.card.fat);

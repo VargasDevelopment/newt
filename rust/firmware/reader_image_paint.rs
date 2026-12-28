@@ -202,7 +202,10 @@ impl Runtime {
     ) -> Result<bool, Error> {
         #[cfg(feature = "a4")]
         let previous = core::mem::take(&mut ui.displayed.reading_frame);
+        #[cfg(not(feature = "hub"))]
         let extras = self.sleep_extras_image(home, ui);
+        #[cfg(feature = "hub")]
+        let extras = self.sleep_extras_image(home, ui, logical);
         // Before the panel starts: the lookup reads the card.
         self.resolve_home(home);
         let started = display::refresh_start(&mut home.bus.board);
@@ -327,7 +330,10 @@ impl Runtime {
         Ok(())
     }
 
-    fn sleep_extras_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>) -> SleepExtras {
+    /// `frame` holds the other Newts' months until the picture is drawn.
+    fn sleep_extras_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        #[cfg(feature = "hub")] frame: &mut Frame,
+    ) -> SleepExtras {
         let choices = home.clock.sleep_screen();
         let zone = home.clock.zone();
         let mut utc = 0;
@@ -336,6 +342,8 @@ impl Runtime {
         let mut extras = SleepExtras { progress: choices.progress, ..SleepExtras::default() };
         if choices.week || choices.habit {
             let now = millis();
+            #[cfg(feature = "hub")]
+            let mut unsaved = 0;
             let _ = self.with_store(home, |this, store| {
                 newt_core::reading_stats_service::read_sleep_stats(store, today,
                     newt_core::reading_stats_service::SleepScreenChoices { week: choices.week, habit: choices.habit },
@@ -347,11 +355,24 @@ impl Runtime {
                         let book = &*loan.runtime;
                         let stats = reader_book::stats_book(&this.checkpoint, this.selection.digest(), verified,
                             &book.owner, &book.reader);
-                        newt_core::reading_stats_live::unsaved_stats_seconds(ledger, today, utc, now,
-                            false, zone, stats.as_ref(), &book.owner.tracker, this.statistics.fold_owed)
+                        let seconds = newt_core::reading_stats_live::unsaved_stats_seconds(ledger, today, utc, now,
+                            false, zone, stats.as_ref(), &book.owner.tracker, this.statistics.fold_owed);
+                        #[cfg(feature = "hub")]
+                        { unsaved = seconds; }
+                        seconds
                         })
                     }, &mut extras);
             });
+            #[cfg(feature = "hub")]
+            if choices.habit && let Some(identity) = crate::hub_keys::public_identity(&mut home.nvs) {
+                let _ = self.with_store_io(home, |_, store, io, _, _| {
+                    use newt_native_storage::{hub_stats::months, reading_state::StateFacts};
+                    months::load(&mut io.port(), &mut StateFacts::new(), frame);
+                    // The reading habit over every Newt. The week stays this reader's own.
+                    let peers = newt_core::reading_stats::peer::Overlay::new(frame, &identity.collection, today);
+                    if let Some(habit) = peers.sleep_habit(store, unsaved) { extras.habit = habit; }
+                });
+            }
         }
         extras
     }

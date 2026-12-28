@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: MIT
+//! Months read on the other Newts of a Hub collection (NEWT-362).
+//!
+//! Each card history publishes two sets of months: what it read itself, and
+//! what the card already held when that history began. The first set adds up.
+//! Cards copied before sync share the second, so only the largest counts.
+//! Peer months exist only beside the local ledger. They never enter it.
+//!
+//! The card keeps them in pages: one for the counts without a date, then one
+//! for each chunk. A page is a signature of what it was made from, its body
+//! and a CRC. The first signature also covers all the others, so a copy that
+//! was only partly brought up to date counts as none.
+use super::{
+    CrossInkHistory, FIRST_MONTH, ImportOrigin, MONTH_NONE, StatsLedger, StatsMonth, StatsState,
+    empty_stats_month, get16, get_month_body, put16, put_month_body,
+};
+use crate::{
+    reading_history::ArchiveStatus,
+    reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
+    reading_stats_sync::Origin,
+    sleep_stats::{ReadingHabit, reading_habit, sleep_archive_month, sleep_today_archived},
+    stats_clock::StatsClock,
+    wire::{crc32, get32, put32},
+};
+
+/// Five months are the most that fit one 512-byte Hub record.
+pub const CHUNK_MONTHS: usize = 5;
+/// Twenty years from the first trusted month.
+pub const CHUNKS: u8 = 48;
+/// A month number and its body.
+pub const MONTH_WIRE: usize = 84;
+pub type Chunk = [StatsMonth; CHUNK_MONTHS];
+
+pub const PAGE: usize = 512;
+pub const IMPORT: usize = 116;
+const BODY: usize = 4;
+const CHECK: usize = PAGE - 4;
+const MAGIC: [u8; 4] = *b"NHH1";
+const COLLECTION: usize = 16;
+const IMPORTED: usize = 48;
+const ORIGIN: usize = IMPORTED + IMPORT;
+const _: () = assert!(BODY + CHUNK_MONTHS * MONTH_WIRE <= CHECK && ORIGIN + 16 <= CHECK);
+
+/// The chunk holding `month`. None: no month, or past the last chunk.
+pub fn chunk_of(month: u16) -> Option<u8> {
+    let chunk = month.checked_sub(FIRST_MONTH)? / CHUNK_MONTHS as u16;
+    (chunk < u16::from(CHUNKS)).then_some(chunk as u8)
+}
+
+pub fn first_month(chunk: u8) -> u16 {
+    FIRST_MONTH + u16::from(chunk) * CHUNK_MONTHS as u16
+}
+
+/// Make `out` the months of `chunk`, with no reading.
+#[inline(never)]
+pub fn clear(out: &mut Chunk, chunk: u8) {
+    for (number, month) in (first_month(chunk)..).zip(out) { *month = empty_stats_month(number); }
+}
+
+#[inline(never)]
+pub fn put_months(bytes: &mut [u8], months: &Chunk) {
+    for (month, wire) in months.iter().zip(bytes.as_chunks_mut::<MONTH_WIRE>().0) {
+        put16(wire, 0, month.month);
+        put_month_body(&mut wire[2..], month);
+    }
+}
+
+/// Read month `number` from its place in a chunk written by [`put_months`].
+#[inline(never)]
+pub fn get_month(bytes: &[u8], number: u16, out: &mut StatsMonth) -> bool {
+    let slot = usize::from(number - FIRST_MONTH) % CHUNK_MONTHS;
+    let Some(wire) = bytes.as_chunks::<MONTH_WIRE>().0.get(slot) else { return false; };
+    if get16(wire, 0) != number { return false; }
+    let Some(month) = get_month_body(&wire[2..], number) else { return false; };
+    *out = month;
+    true
+}
+
+pub fn seconds(month: &StatsMonth) -> u32 {
+    month.bucket_seconds.iter().fold(0, |sum, &s| sum.saturating_add(s))
+}
+
+/// Add `value` to a digest of the values before it.
+#[inline(never)]
+pub fn chain(digest: u32, value: u32) -> u32 {
+    let mut bytes = [0; 8];
+    put32(&mut bytes, 0, digest);
+    put32(&mut bytes, 4, value);
+    crc32(&bytes)
+}
+
+/// Apply `op` to every counter, keeping `into`'s month number.
+#[inline(never)]
+pub fn combine(into: &mut StatsMonth, from: &StatsMonth, op: fn(u32, u32) -> u32) {
+    into.pages = op(into.pages, from.pages);
+    for (a, &b) in into.bucket_seconds.iter_mut().zip(&from.bucket_seconds) { *a = op(*a, b); }
+    for (a, &b) in into.day_seconds.iter_mut().zip(&from.day_seconds) {
+        *a = op((*a).into(), b.into()).min(u16::MAX.into()) as u16;
+    }
+}
+
+/// Library seconds and forward turns read since a card history began, not yet
+/// matched to months. Reading is dated in order, so the newest months hold it.
+pub struct Since {
+    pub seconds: u32,
+    pub pages: u32,
+}
+
+impl Since {
+    /// Take this history's own reading out of `month`. Newer months go first.
+    /// Days are exact, and the buckets follow them.
+    #[inline(never)]
+    pub fn take_from(&mut self, month: &mut StatsMonth) {
+        for day in month.day_seconds.iter_mut().rev() {
+            let taken = self.seconds.min((*day).into());
+            *day -= taken as u16;
+            self.seconds -= taken;
+        }
+        balance(month);
+        let pages = month.pages.min(self.pages);
+        self.pages -= pages;
+        month.pages -= pages;
+    }
+}
+
+/// Make the buckets add up to the days again, which counting shared reading
+/// once cell by cell can undo. The days carry streaks and totals.
+#[inline(never)]
+pub fn balance(month: &mut StatsMonth) {
+    let days = month.day_seconds.iter().map(|&s| u32::from(s)).sum::<u32>();
+    loop {
+        let total = seconds(month);
+        let Some(largest) = month.bucket_seconds.iter_mut().max() else { return; };
+        if total <= days {
+            *largest += days - total;
+            return;
+        }
+        *largest = largest.saturating_sub(total - days);
+    }
+}
+
+/// Imported history is one copy of another firmware's log. Copies never add
+/// up: the larger one wins whole.
+fn rank(import: &[u8]) -> (u32, u32) {
+    (get32(import, 0), get32(import, 4))
+}
+
+#[inline(never)]
+pub fn keep_larger_import(import: &mut [u8], mine: &CrossInkHistory) {
+    if (mine.seconds, mine.pages) <= rank(import) { return; }
+    for (i, n) in [mine.seconds, mine.pages, mine.sessions, mine.finished, mine.newest_day].into_iter().enumerate() {
+        put32(import, 4 * i, n);
+    }
+    put16(import, 20, mine.longest_streak);
+    put16(import, 22, mine.origin as u16);
+    import[24..IMPORT].copy_from_slice(&mine.days);
+}
+
+/// Fill the first page, beside the history of `origin` and before `chunks` more whose signatures [`chain`] to
+/// `whole`. Returns its own signature.
+#[inline(never)]
+pub fn put_counts(
+    page: &mut [u8; PAGE], collection: &[u8; 32], origin: Origin, chunks: u8, whole: u32,
+    sessions: u32, finished: i32, import: &[u8],
+) -> u32 {
+    page.fill(0);
+    page[BODY..8].copy_from_slice(&MAGIC);
+    put32(page, 8, u32::from(chunks));
+    // Below zero when a copy of a card marked books unread again.
+    put16(page, 9, finished.clamp(i16::MIN.into(), i16::MAX.into()) as i16 as u16);
+    put32(page, 12, sessions);
+    page[COLLECTION..IMPORTED].copy_from_slice(collection);
+    page[IMPORTED..ORIGIN].copy_from_slice(import);
+    page[ORIGIN..][..16].copy_from_slice(origin.bytes());
+    chain(whole, crc32(&page[BODY..CHECK]))
+}
+
+/// Fill the page of one chunk.
+pub fn put_chunk(page: &mut [u8; PAGE], months: &Chunk) {
+    page.fill(0);
+    put_months(&mut page[BODY..], months);
+}
+
+pub fn seal(page: &mut [u8; PAGE], signature: u32) {
+    put32(page, 0, signature);
+    let check = crc32(&page[..CHECK]);
+    put32(page, CHECK, check);
+}
+
+/// The signature of an undamaged page.
+#[inline(never)]
+pub fn signature(page: &[u8; PAGE]) -> Option<u32> {
+    (crc32(&page[..CHECK]) == get32(page, CHECK)).then(|| get32(page, 0))
+}
+
+/// Whether the pages were made beside the history of `origin`. Beside any
+/// other, what they leave out as already held may not be there, or be more.
+pub fn beside(page: &[u8; PAGE], origin: Origin) -> bool {
+    page[ORIGIN..][..16] == *origin.bytes()
+}
+
+/// How many pages follow the first one.
+pub fn chunks(page: &[u8; PAGE]) -> u8 {
+    page[8].min(CHUNKS)
+}
+
+type Load<'a> = &'a mut dyn FnMut(u16, &mut StatsMonth) -> ArchiveStatus;
+
+/// The one place local and peer months meet. Every history view and the Sleep
+/// screen read through it.
+#[derive(Default)]
+pub struct Overlay<'a> {
+    /// The first page. None: no peer reading that can be trusted whole.
+    counts: Option<&'a [u8; PAGE]>,
+    pages: &'a [[u8; PAGE]],
+    today: StatsClock,
+    seconds: u32,
+    turns: u32,
+    oldest: u16,
+    newest: u16,
+}
+
+impl<'a> Overlay<'a> {
+    /// `bytes` is the card's copy, or anything else, which counts as none.
+    #[inline(never)]
+    pub fn new(bytes: &'a [u8], collection: &[u8; 32], today: StatsClock) -> Self {
+        let mut all = Self { today, ..Self::default() };
+        let Some((counts, rest)) = bytes.as_chunks().0.split_first() else { return all; };
+        let Some(pages) = rest.get(..chunks(counts).into()) else { return all; };
+        let mut whole = 0;
+        for page in pages {
+            let Some(signature) = signature(page) else { return all; };
+            whole = chain(whole, signature);
+        }
+        if signature(counts) != Some(chain(whole, crc32(&counts[BODY..CHECK])))
+            || counts[BODY..8] != MAGIC || counts[COLLECTION..IMPORTED] != *collection
+        {
+            return all;
+        }
+        (all.counts, all.pages) = (Some(counts), pages);
+        let mut month = StatsMonth::default();
+        for number in FIRST_MONTH..first_month(chunks(counts)) {
+            if !all.month(number, &mut month) { continue; }
+            all.seconds = all.seconds.saturating_add(seconds(&month));
+            all.turns = all.turns.saturating_add(month.pages);
+            all.newest = number;
+            if all.oldest == MONTH_NONE { all.oldest = number; }
+        }
+        all
+    }
+
+    pub fn present(&self) -> bool { self.counts.is_some() }
+
+    /// False: no peer read in this month, as for a month with no archive.
+    ///
+    /// A Newt whose clock or time zone is ahead can already hold tomorrow.
+    /// Leave such days out: a day after today would look like a clock set back.
+    #[inline(never)]
+    fn month(&self, number: u16, out: &mut StatsMonth) -> bool {
+        let today = self.today;
+        if today.trusted() && number > today.month { return false; }
+        let Some(page) = chunk_of(number).and_then(|chunk| self.pages.get(usize::from(chunk))) else { return false; };
+        if !get_month(&page[BODY..], number, out) { return false; }
+        if today.trusted() && number == today.month {
+            out.day_seconds[usize::from(today.day_of_month)..].fill(0);
+            balance(out);
+            // Turns carry no day. Keep them only beside kept reading.
+            if seconds(out) == 0 { out.pages = 0; }
+        }
+        out.pages != 0 || seconds(out) != 0
+    }
+
+    /// Show the published import unless `mine` holds more. Two imports of one
+    /// size can differ, and every Newt must show the same one.
+    #[inline(never)]
+    pub fn larger_import(&self, mine: &mut CrossInkHistory) -> bool {
+        let Some(import) = self.counts.map(|page| &page[IMPORTED..][..IMPORT]) else { return false; };
+        if rank(import) == (0, 0) || rank(import) < (mine.seconds, mine.pages) { return false; }
+        for (i, n) in [&mut mine.seconds, &mut mine.pages, &mut mine.sessions, &mut mine.finished, &mut mine.newest_day]
+            .into_iter().enumerate()
+        {
+            *n = get32(import, 4 * i);
+        }
+        mine.longest_streak = get16(import, 20);
+        mine.origin = match import[22] { 0 => ImportOrigin::CrossInk, 1 => ImportOrigin::CrossPoint, _ => ImportOrigin::Both };
+        mine.days.copy_from_slice(&import[24..]);
+        true
+    }
+
+    /// The local ledger with the peers' totals, span and newest month.
+    #[inline(never)]
+    pub fn ledger(&self, local: &StatsLedger) -> StatsLedger {
+        let mut all = *local;
+        let Some(counts) = self.counts else { return all; };
+        all.seconds = all.seconds.saturating_add(self.seconds);
+        all.pages = all.pages.saturating_add(self.turns);
+        all.sessions = all.sessions.saturating_add(get32(counts, 12));
+        all.books_finished = all.books_finished.saturating_add_signed(get16(counts, 9) as i16);
+        if self.newest == MONTH_NONE { return all; }
+        if all.oldest == MONTH_NONE || self.oldest < all.oldest { all.oldest = self.oldest; }
+        if self.newest > all.newest {
+            all.newest = self.newest;
+            all.month = empty_stats_month(self.newest);
+        }
+        let mut month = StatsMonth::default();
+        if self.month(all.month.month, &mut month) { combine(&mut all.month, &month, u32::saturating_add); }
+        all
+    }
+
+    /// One month of [`Self::ledger`]. A local archive that cannot be read
+    /// stays an error: peers must not hide it.
+    #[inline(never)]
+    pub fn load(&self, local: &StatsLedger, number: u16, out: &mut StatsMonth, archive: Load<'_>) -> ArchiveStatus {
+        let status = if number == local.month.month {
+            *out = local.month;
+            ArchiveStatus::Loaded
+        } else if number >= local.oldest && number <= local.newest {
+            archive(number, out)
+        } else {
+            ArchiveStatus::Absent
+        };
+        let mut month = StatsMonth::default();
+        if status.is_error() || !self.month(number, &mut month) { return status; }
+        if status == ArchiveStatus::Absent { *out = empty_stats_month(number); }
+        combine(out, &month, u32::saturating_add);
+        ArchiveStatus::Loaded
+    }
+
+    fn habit(&self, local: &StatsLedger, unsaved_today: u32, archive: Load<'_>) -> Option<ReadingHabit> {
+        let all = self.ledger(local);
+        let number = sleep_archive_month(&all, self.today, true);
+        let mut last = StatsMonth::default();
+        let read = match self.load(local, number, &mut last, archive) {
+            ArchiveStatus::Loaded => Some(&last),
+            ArchiveStatus::Absent => {
+                last = empty_stats_month(number);
+                Some(&last)
+            }
+            _ => return None,
+        };
+        Some(reading_habit(&all, read, self.today, unsaved_today))
+    }
+
+    /// The Sleep screen's reading habit over every Newt. None: the local one
+    /// stands, as peers have nothing to add or the card cannot supply its part.
+    #[inline(never)]
+    pub fn sleep_habit<B: StatsBackend>(&self, store: &mut B, unsaved_today: u32) -> Option<ReadingHabit> {
+        if !self.present() || !self.today.trusted() { return None; }
+        let mut stats = StatsStore::new(store);
+        let mut state = StatsState::default();
+        if stats.load_ledger(&mut state) != StatsLoad::Loaded { return None; }
+        let ledger = state.seeded().filter(|l| !sleep_today_archived(l, self.today))?;
+        self.habit(ledger, unsaved_today, &mut |month, out| stats.load_month(month, out).into())
+    }
+}
+
+#[cfg(test)]
+#[path = "reading_stats_peer_tests.rs"]
+mod tests;

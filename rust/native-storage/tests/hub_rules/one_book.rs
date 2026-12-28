@@ -6,7 +6,7 @@
 //! build holds no P-256: a roster's signature verifies only as the fake Hub
 //! issued it (`Issued`).
 use super::*;
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::BTreeMap};
 use newt_core::hub_roster_state::Role;
 use newt_hub_protocol::client::Read as HubRead;
 use newt_hub_protocol::crypto::{NetworkEntropy, TryCryptoRng, TryRng};
@@ -20,6 +20,9 @@ use newt_native_storage::hub_one_book::{
 use support::{Core, STATE, roster_form};
 use zeroize::Zeroizing;
 
+/// How [`Hub::sent`] counts requests for records of reading history.
+const HISTORY_READ: &str = "history read";
+const HISTORY_CAS: &str = "history cas";
 const ID_KEY: [u8; 32] = [3; 32];
 const CONTENT_KEY: [u8; 32] = [4; 32];
 
@@ -87,6 +90,8 @@ struct Hub {
     /// Revision and envelope.
     live: Option<(u32, Vec<u8>)>,
     stats: Option<(u32, Vec<u8>)>,
+    /// Every other record by its opaque ID: months of reading, and counts.
+    history: BTreeMap<[u8; 16], (u32, Vec<u8>)>,
     /// Answer every challenge with this status.
     challenge_status: Option<u16>,
     /// Answer every suffix with this status.
@@ -121,6 +126,7 @@ impl Hub {
             successors: Vec::new(),
             live: None,
             stats: None,
+            history: BTreeMap::new(),
             challenge_status: None,
             suffix_status: None,
             genesis_with_suffix: false,
@@ -174,7 +180,11 @@ impl Hub {
                 if request == [&[0x81, 0x50][..], &stats::id(self)].concat() {
                     return Ok(self.stats.as_ref().map_or(vec![NULL], |(_, envelope)| envelope.clone()));
                 }
-                assert_eq!(request, [&[0x81, 0x50][..], &self.book()].concat(), "another book");
+                if request != [&[0x81, 0x50][..], &self.book()].concat() {
+                    *self.sent.last_mut().unwrap() = HISTORY_READ.to_owned();
+                    let id = request.strip_prefix(&[0x81, 0x50]).expect("a record ID");
+                    return Ok(self.history.get(id).map_or(vec![NULL], |(_, envelope)| envelope.clone()));
+                }
                 Ok(self.live.as_ref().map_or(vec![NULL], |(_, envelope)| envelope.clone()))
             }
             RECORD_CAS => self.cas(request),
@@ -294,7 +304,7 @@ impl Hub {
     fn cas(&mut self, request: &[u8]) -> core::result::Result<Vec<u8>, Lost> {
         let (base, envelope) = match request {
             [0x82, 0xf6, envelope @ ..] => (None, envelope),
-            [0x82, base @ 0x01..=0x17, envelope @ ..] => (Some(u32::from(*base)), envelope),
+            [0x82, base @ 0x01..=0x17, envelope @ ..] | [0x82, 0x18, base, envelope @ ..] => (Some(u32::from(*base)), envelope),
             _ => panic!("a base this test does not reach: {request:02x?}"),
         };
         let p256 = P256::of::<Issued>();
@@ -304,7 +314,21 @@ impl Hub {
         } else if let Ok(HubRead::Record(record)) =
             HubRead::decode(p256, envelope, &self.collection(), &stats::id(self)) {
             (record, &mut self.stats)
-        } else { panic!("unexpected record") };
+        } else {
+            // [[20, 1, 1, collection, ID, ..], ..]
+            let id: [u8; 16] = envelope[40..56].try_into().unwrap();
+            *self.sent.last_mut().unwrap() = HISTORY_CAS.to_owned();
+            let Ok(HubRead::Record(record)) = HubRead::decode(p256, envelope, &self.collection(), &id) else {
+                panic!("unexpected record")
+            };
+            let (revision, predecessor) = (record.revision().unwrap(), record.predecessor().unwrap());
+            let live = self.history.get(&id);
+            if base != live.map(|l| l.0) || predecessor != live.map(|l| sha256(&l.1)) || revision != base.unwrap_or(0) + 1 {
+                return Err(Lost::Status(REFUSED));
+            }
+            self.history.insert(id, (revision, envelope.to_vec()));
+            return if self.cut_after_write { Err(Lost::Cut) } else { Ok(vec![NULL]) };
+        };
         let (revision, predecessor) = (record.revision().unwrap(), record.predecessor().unwrap());
         let applies = match &*slot {
             Some((live, bytes)) => base == Some(*live) && predecessor == Some(sha256(bytes)) && revision == live + 1,
@@ -1246,3 +1270,5 @@ mod suite2;
 
 #[path = "stats.rs"]
 mod stats;
+#[path = "history.rs"]
+mod history;

@@ -389,6 +389,22 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
             |b| *out = decode_month(b).expect("validated month"),
         )
     }
+    #[cfg(feature = "hub")]
+    pub fn load_month_in(
+        &mut self,
+        month: u16,
+        buffers: &mut [[u8; MONTH_BYTES]; 2],
+        out: &mut StatsMonth,
+    ) -> StatsLoad {
+        load_in::<MONTH_BYTES>(
+            self.store,
+            stats_month_namespace(month).as_str(),
+            MONTH_MAGIC,
+            |b| valid_month(b, month),
+            buffers,
+            |b| *out = decode_month(b).expect("validated month"),
+        )
+    }
     pub fn load_book(&mut self, digest: &StatsDigest, out: &mut BookFacts) -> StatsLoad {
         load::<BOOK_BYTES>(
             self.store,

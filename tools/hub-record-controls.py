@@ -1003,8 +1003,8 @@ def stats_controls(rust):
          "Self { creator, fence, pending: [None; HANDOFFS], ..*self }",
          ("hub_rules", cases + "forget_then_fresh_setup_keeps_previously_published_handoffs"),
          "fresh collection lost local reading"),
-        (exchange, "publish(bytes, handoff.from.origin(), start, end)?;\n        }",
-         "publish(bytes, handoff.from.origin(), start, end)?;\n        } else { return None; }",
+        (exchange, "publish(bytes, handoff.from.origin(), start, end, false)?;\n        }",
+         "publish(bytes, handoff.from.origin(), start, end, false)?;\n        } else { return None; }",
          ("hub_rules", cases + "damaged_middle_fence_does_not_freeze_published_history"),
          "damaged hand-off froze intact reading"),
         (exchange, "own[i].max(through[i])", "own[i]",
@@ -1050,6 +1050,64 @@ def stats_controls(rust):
         (router, '    #[cfg(feature = "hub")]\n    if name == crate::reading_stats_sync::lineage::NAMESPACE',
          '    if name == crate::reading_stats_sync::lineage::NAMESPACE',
          ("core_off", "reading_state_namespace::tests::lineage_only_routes_with_hub"), "Stats lineage gate"),
+    ]
+
+
+def history_controls(rust):
+    """The other Newts' months: nothing counts twice, every view and the Sleep
+    screen read them, and a copy that cannot be trusted shows none."""
+    storage = rust / "native-storage/src"
+    exchange = storage / "hub_history_pass.rs"
+    overlay = rust / "core/src/reading_stats_peer.rs"
+
+    def of(case):
+        return "hub_rules", f"one_book::history::{case}"
+
+    clean = of("a_clean_newt_shows_the_whole_history_after_one_sync")
+    copied = of("a_copied_card_counts_shared_reading_once")
+    imports = of("shared_imports_count_once_and_reach_a_clean_newt")
+    damaged = of("a_damaged_missing_or_foreign_copy_leaves_local_history")
+    cuts = of("every_card_cut_shows_whole_history_or_local_and_recovers")
+    repeat = of("repeat_syncs_fetch_no_month_and_write_nothing")
+    return [
+        ([(exchange, "if me && !kept { continue; }", ""), (exchange, "if any && !me {", "if any {")],
+         None, None, clean, "read-return delta"),
+        (exchange, "self.work.apply(SHARED, REST, u32::max);", "self.work.apply(SHARED, REST, u32::saturating_add);",
+         copied, "copied reading, synced first"),
+        (exchange, "self.work.apply(REST, ONE, u32::saturating_sub);", "", copied, "copied reading, synced first"),
+        (exchange, "self.work.apply(SUM, REST, u32::saturating_sub);", "", copied, "copied reading, synced first"),
+        (exchange, "self.raise(me, BEFORE, chunk)?;", "",
+         of("reading_dated_before_the_history_began_still_arrives"), "left == right` failed: None"),
+        (exchange, "if base.is_some() { return Ok(Some(cut)); }", "",
+         of("a_first_sync_cut_short_keeps_where_the_history_began"), "cut after"),
+        (exchange, "if published.is_none() && fence", "if row == Row::default() && fence",
+         of("first_dated_reading_of_a_paired_newt_is_its_own"), "dated reading"),
+        (exchange, " || self.origin(index) == [0; 16] {", " {",
+         of("a_row_newer_than_the_directory_waits_for_its_origin"), "origin known later"),
+        (exchange, "let last = row.end.max(end);", "let last = end;",
+         of("reading_on_a_restored_older_card_still_arrives"), "restored card, day"),
+        (exchange, "if self.holds(chunk + 1, made_from) { continue; }", "",
+         repeat, "only the shared counts are read"),
+        (overlay, "if (mine.seconds, mine.pages) <= rank(import) { return; }",
+         "let mut all = *mine; all.seconds += rank(import).0; let mine = &all;", imports, "imports added up"),
+        (exchange, "if (!me || held & 1 << index != 0) && row", "if !me && row",
+         of("a_card_restored_from_before_it_was_copied_counts_each_day_once"), "restored card read"),
+        (exchange, "dated_pages = dated_pages.saturating_add(month.pages);", "dated_pages = u32::MAX;",
+         of("undated_pages_before_the_first_sync_stay_out_of_the_months"), "undated pages"),
+        (exchange, "if version.is_none() && divides { return Err(Outcome::Refused); }", "",
+         of("a_missing_record_never_turns_earlier_reading_into_own"), "earlier reading counted as own"),
+        (storage / "hub_stats/months.rs", " || !beside(first, origin) {", " {",
+         of("a_copy_made_beside_another_history_stays_out"), "replaced statistics"),
+        (overlay, " || counts[COLLECTION..IMPORTED] != *collection", "", damaged, "another collection's reading"),
+        (overlay, "(crc32(&page[..CHECK]) == get32(page, CHECK)).then(|| get32(page, 0))", "Some(get32(page, 0))",
+         damaged, "damage at"),
+        (overlay, "signature(counts) != Some(chain(whole, crc32(&counts[BODY..CHECK])))", "signature(counts).is_none()",
+         cuts, "torn history after cut"),
+        (overlay, "if status.is_error() || !self.month(number, &mut month) { return status; }", "return status;",
+         clean, "clean Newt after one Sync"),
+        (overlay, "let all = self.ledger(local);", "let all = *local;", clean, "clean Newt after one Sync"),
+        (overlay, "if !self.present() || !self.today.trusted() { return None; }", "",
+         of("sleep_asks_for_the_shared_habit_only_when_peers_can_change_it"), "no peers"),
     ]
 
 
@@ -1430,6 +1488,7 @@ def main():
         hub = tree / "protocol"
         listed = (controls(fw / "rust") + rule_controls(fw / "rust") + desk_controls(fw / "rust")
                   + reading_controls(fw / "rust") + one_book_controls(fw / "rust") + stats_controls(fw / "rust")
+                  + history_controls(fw / "rust")
                   + manifest_controls(fw / "rust") + stay_controls(fw / "rust"))
         known = {control[3][1] for control in listed}
         unknown = sorted(set(args.cases) - known)

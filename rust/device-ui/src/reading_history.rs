@@ -64,7 +64,12 @@ pub struct ReadingHistoryView {
 }
 
 /// Fill the renderer's fresh view in place so the largest report only lives once on the stack.
+#[cfg(not(feature = "hub"))]
 pub type HistorySource<'a> = dyn FnMut(&mut HistoryVisit, u8, &mut ReadingHistoryView) + 'a;
+/// The last argument is the frame as the caller left it. It carries the other
+/// Newts' months until drawing starts.
+#[cfg(feature = "hub")]
+pub type HistorySource<'a> = dyn FnMut(&mut HistoryVisit, u8, &mut ReadingHistoryView, &[u8]) + 'a;
 
 /// Compact NUL-terminated ASCII/UTF-8 line builder without `core::fmt` overhead.
 struct Line<'a> {
@@ -162,7 +167,10 @@ pub fn render_history_to(
     targets: &mut impl HitTargetSink,
 ) {
     let mut data = ReadingHistoryView::default();
+    #[cfg(not(feature = "hub"))]
     stats(visit, system_history_days(TOUCH), &mut data);
+    #[cfg(feature = "hub")]
+    stats(visit, system_history_days(TOUCH), &mut data, frame.as_deref().map_or(&[], |frame| &frame[..]));
     let mut page = SystemPage::primary(
         frame, bar, history_buttons(visit, data.availability), Some(b"Reading history"), targets,
     );
@@ -336,11 +344,15 @@ fn render_all_time(c: &mut UiCanvas<'_>, h: &HistorySummary, lookup: Lookup) {
         Line::new(&mut turns).u32(s.pages);
         metric_row(c, top, b"Forward page turns", &turns);
         top += pitch;
-        text(c, PAGE_LEFT, top, b"On this reader", 21, true, PAGE_WIDTH);
+        #[cfg(feature = "hub")]
+        if !h.all_readers {
+            text(c, PAGE_LEFT, top, b"On this reader", 21, true, PAGE_WIDTH);
+            top += pitch;
+        }
     } else {
         metric_row(c, top, b"Time read", &buf);
+        top += pitch;
     }
-    top += pitch;
     if s.dated {
         if h.today_verified {
             Line::new(&mut buf).maybe_capped(s.today_seconds, h.today_capped);

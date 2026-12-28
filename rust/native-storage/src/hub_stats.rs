@@ -7,13 +7,14 @@ use newt_core::{
     durable::{Backend, BlobRead, DurableWrite, Load, StorageOpen},
     external_progress_store::ExternalProgressStore,
     progress::Progress,
-    reading_stats::{CrossInkHistory, StatsFold, StatsState, fold_ledger, stats_counters},
+    reading_stats::{CrossInkHistory, StatsFold, StatsMonth, StatsState, fold_ledger, stats_counters},
     reading_stats_store::{StatsLoad, StatsSave, StatsStore},
     reading_stats_sync::{Creator, Origin, lineage::{self, Lineage, Mount}},
 };
 use newt_hub_protocol::crypto::sha256;
 
 pub(crate) mod pack;
+pub mod months;
 mod view;
 pub use view::{View, display, load_view};
 pub(crate) use view::cache;
@@ -136,11 +137,12 @@ fn fold_leased<N: Native>(
 }
 
 const LEDGER_BYTES: usize = newt_core::reading_stats::LEDGER_BYTES;
-const LEDGER_SCRATCH: usize = newt_sdk_heap::lent_size::<StatsState>() + 2 * LEDGER_BYTES;
+pub(crate) const LEDGER_SCRATCH: usize = newt_sdk_heap::lent_size::<StatsState>() + 2 * LEDGER_BYTES;
 const _: () = assert!(LEDGER_SCRATCH <= 3 * lineage::BYTES);
 
+/// The saved ledger. Reading still in a lease has no month yet.
 #[inline(never)]
-fn load_seeded_ledger<N: Native>(
+pub(crate) fn load_seeded_ledger<N: Native>(
     native: &mut N, facts: &mut StateFacts, scratch: &mut [u8],
     out: &mut Option<newt_core::reading_stats::StatsLedger>,
 ) {
@@ -186,12 +188,27 @@ pub(crate) fn local<N: Native>(native: &mut N, facts: &mut StateFacts) -> Option
 }
 
 pub(crate) fn imports<N: Native>(native: &mut N, facts: &mut StateFacts) -> Counts {
+    let mut history = CrossInkHistory::default();
+    load_imports(native, facts, &mut history);
+    [history.seconds, history.pages]
+}
+
+#[inline(never)]
+pub(crate) fn load_imports<N: Native>(native: &mut N, facts: &mut StateFacts, history: &mut CrossInkHistory) {
     let mut mounted = Mounted;
     let mut router = ReadingStateRouter::new(Mounted, facts, &mut mounted, native);
-    let mut history = CrossInkHistory::default();
     // Match All time even when only one of the two imports is readable.
-    newt_core::crosspoint_import::load_imported(&mut router, &mut history, None);
-    [history.seconds, history.pages]
+    newt_core::crosspoint_import::load_imported(&mut router, history, None);
+}
+
+#[inline(never)]
+pub(crate) fn load_month<N: Native>(
+    native: &mut N, facts: &mut StateFacts, month: u16, scratch: &mut [u8], out: &mut StatsMonth,
+) -> StatsLoad {
+    let Some(buffers) = scratch.as_chunks_mut().0.first_chunk_mut() else { return StatsLoad::Unavailable; };
+    let mut mounted = Mounted;
+    let mut router = ReadingStateRouter::new(Mounted, facts, &mut mounted, native);
+    StatsStore::new(&mut router).load_month_in(month, buffers, out)
 }
 
 // A cut can leave an empty NRS container, and a second cut can remove

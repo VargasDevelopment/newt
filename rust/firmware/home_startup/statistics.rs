@@ -10,6 +10,8 @@ use crate::{
 };
 use newt_native_io::{OsNative, UiIo};
 use newt_native_storage::reading_state::ReadingStateRouter;
+#[cfg(feature = "hub")]
+use newt_core::reading_stats::peer::Overlay;
 use core::fmt::Write;
 use newt_core::{
     crossink_stats::CrossInkGlobalCopy,
@@ -103,6 +105,18 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
         }
     }
 
+    /// Read the other Newts' months into `frame`, before anything is drawn
+    /// there and before `ReadingHistoryView` is on the loop-task stack.
+    #[cfg(feature = "hub")]
+    #[inline(never)]
+    pub(crate) fn load_peer_months(&mut self, frame: &mut [u8]) {
+        if !self.facts.barrier_owed() {
+            let _ = self.with_storage_io(|home, io| {
+                newt_native_storage::hub_stats::months::load(&mut io.port(), &mut home.facts, frame);
+            });
+        }
+    }
+
     #[inline(never)]
     pub(crate) fn with_history_store(&mut self, read: &mut dyn for<'s, 'io> FnMut(
         &mut ReadingStateRouter<'s, NvsBlobBackend<'s, N>, OsNative<'io>,
@@ -151,6 +165,7 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
         &mut self, visit: &mut HistoryVisit, count: u8, cache: &mut HomeRefresh,
         view: &mut ReadingHistoryView,
         #[cfg(feature = "hub")] synced: Option<&newt_native_storage::hub_stats::View>,
+        #[cfg(feature = "hub")] peers: &[u8],
     ) {
         let clock = visit.observe_clock(|| {
             read_stats_session_clock(&mut self.bus.board, self.clock.zone(), None)
@@ -160,8 +175,14 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             return;
         }
         let mut result = StatsResult::Unavailable;
+        #[cfg(feature = "hub")]
+        let overlay = crate::hub_keys::public_identity(&mut self.nvs)
+            .map_or_else(Overlay::default, |id| Overlay::new(peers, &id.collection, clock));
         self.with_history_store(&mut |store, _, mount| {
-            result = read_history(store, clock, visit, count, view, cache, mount);
+            #[cfg(not(feature = "hub"))]
+            { result = read_history(store, clock, visit, count, view, cache, mount); }
+            #[cfg(feature = "hub")]
+            { result = read_history(store, clock, visit, count, view, cache, mount, &overlay, synced); }
         });
         view.availability = match result {
             StatsResult::Done => StatsAvailability::Ready,
@@ -169,17 +190,6 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             StatsResult::Unsupported => StatsAvailability::Newer,
             _ => StatsAvailability::Unavailable,
         };
-        #[cfg(feature = "hub")]
-        if result == StatsResult::Done && let HistoryContent::AllTime(summary) = &mut view.content
-            && let Some(synced) = synced
-        {
-            let now = [summary.native_seconds, summary.summary.pages.saturating_sub(summary.imported_pages)];
-            let imports = [summary.imported_seconds, summary.imported_pages];
-            let [seconds, turns] = synced.apply(now, imports);
-            summary.summary.total_seconds = seconds;
-            summary.summary.pages = turns;
-            summary.synced = true;
-        }
         if view.availability != StatsAvailability::Ready {
             if result == StatsResult::Unseeded {
                 *cache = HomeRefresh::Counting;
@@ -192,6 +202,7 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
     }
 }
 
+#[cfg_attr(feature = "hub", allow(clippy::too_many_arguments))]
 fn read_history<B: StatsBackend>(
     store: &mut B,
     clock: StatsClock,
@@ -200,6 +211,8 @@ fn read_history<B: StatsBackend>(
     view: &mut ReadingHistoryView,
     cache: &mut HomeRefresh,
     mount: u16,
+    #[cfg(feature = "hub")] overlay: &Overlay<'_>,
+    #[cfg(feature = "hub")] synced: Option<&newt_native_storage::hub_stats::View>,
 ) -> StatsResult {
     let mut stats = StatsStore::new(store);
     let mut state = StatsState::default();
@@ -218,8 +231,20 @@ fn read_history<B: StatsBackend>(
     let imported = load_stats_imports(stats.store(), &mut copy, &mut history);
     let (import_status, ink_status) = (imported.status, imported.cross_ink);
     let ink_seconds = imported.cross_ink_seconds;
-    let cross_ref = imported.present.then_some(&history);
+    // Book lookups bind to this card's own snapshot.
     let rev = imported.revision(ledger, &history);
+    let present = imported.present;
+    #[cfg(feature = "hub")]
+    let (present, import_status) = if !import_status.is_error() && overlay.larger_import(&mut history) {
+        (true, ArchiveStatus::Loaded)
+    } else {
+        (present, import_status)
+    };
+    let cross_ref = present.then_some(&history);
+    #[cfg(feature = "hub")]
+    let (local, merged) = (ledger, overlay.ledger(ledger));
+    #[cfg(feature = "hub")]
+    let ledger = &merged;
     // A replacement card can have the same revision, even with different archives.
     if matches!(cache, HomeRefresh::Stats(saved) if saved.mount != mount) {
         visit.observe_snapshot(0, false, None, None, count);
@@ -241,7 +266,12 @@ fn read_history<B: StatsBackend>(
         Some(BookResult::Summary(s)) => *s,
         _ => BookSummary::default(),
     };
-    let mut load = |month, out: &mut _| saved.months.load(&mut stats, month, out);
+    #[cfg_attr(not(feature = "hub"), allow(unused_mut))]
+    let mut archive = |month, out: &mut _| saved.months.load(&mut stats, month, out);
+    #[cfg(not(feature = "hub"))]
+    let mut load = archive;
+    #[cfg(feature = "hub")]
+    let mut load = |month, out: &mut _| overlay.load(local, month, out, &mut archive);
 
     let prior_future = same_rev && visit.future_activity_seen();
     let today = CivilDate::from_clock(clock);
@@ -273,6 +303,19 @@ fn read_history<B: StatsBackend>(
                     visit.offer_books(ledger.leased() || ledger.total_seconds() != 0);
                     if let Some(BookResult::Summary(s)) = books {
                         summary.unfinished = s.count;
+                    }
+                    #[cfg(feature = "hub")]
+                    {
+                        summary.all_readers = overlay.present();
+                        summary.synced = synced.is_some() || summary.all_readers;
+                        if let Some(synced) = synced {
+                            // Undated reading and a peer that syncs totals
+                            // alone reach only this view.
+                            let [seconds, turns] = synced.apply([local.total_seconds(), local.total_pages()],
+                                [summary.imported_seconds, summary.imported_pages]);
+                            summary.summary.total_seconds = summary.summary.total_seconds.max(seconds);
+                            summary.summary.pages = summary.summary.pages.max(turns);
+                        }
                     }
                     view.content = HistoryContent::AllTime(summary);
                 }
@@ -362,6 +405,9 @@ fn read_history<B: StatsBackend>(
             }
         }
         HistoryView::ByBook => {
+            // Books stay on the card that holds their history.
+            #[cfg(feature = "hub")]
+            let (ledger, mut load) = (local, archive);
             if let Some(date) = visit.calendar_date() {
                 view.content = HistoryContent::ByBook(BookChart::default());
                 if let HistoryContent::ByBook(chart) = &mut view.content {

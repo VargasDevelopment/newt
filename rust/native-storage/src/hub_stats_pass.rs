@@ -3,7 +3,7 @@
 //! version fits nineteen non-empty origins. A full directory refuses new
 //! origins without evicting old ones. Suite 2 creates and renews the
 //! directory. An explicit unsupported minimum always blocks publication.
-use super::{Card, Link, Network, Outcome, RECORD_CAS, Roster, Signer, Stored, read_live, row};
+use super::{Card, Link, Network, Outcome, RECORD_CAS, Roster, Signer, Stored, live::Absence, read_live, row};
 use crate::{Native, hub_stats::{self, Counts, View, pack}};
 use newt_core::{
     reading_stats_sync::{Origin, lineage::Lineage},
@@ -14,6 +14,9 @@ use newt_hub_protocol::{
     ecdsa::P256Port, roster::{Checkpoint, P256}, wire::{RECORD_BUCKET, Suite},
 };
 
+#[path = "hub_history_pass.rs"]
+mod history;
+
 type Bucket = [u8; RECORD_BUCKET];
 const MIN_CLIENT: u8 = 1;
 // Magic, format and minimum client, reserved, roster head (40), then
@@ -22,11 +25,14 @@ const MIN_CLIENT: u8 = 1;
 const FIRST: usize = 56;
 const ROW: usize = 24;
 
-fn directory_id(id_key: &[u8; 32], collection: &[u8; 32]) -> [u8; 16] {
-    let mut label = [0; 48];
-    label[..16].copy_from_slice(b"newt-stats-dir-1");
-    label[16..].copy_from_slice(collection);
-    let digest = hmac_sha256(id_key, &label);
+fn record_id(id_key: &[u8; 32], parts: &[&[u8]]) -> [u8; 16] {
+    let mut label = [0; 69];
+    let mut end = 0;
+    for part in parts {
+        label[end..][..part.len()].copy_from_slice(part);
+        end += part.len();
+    }
+    let digest = hmac_sha256(id_key, &label[..end]);
     let mut id = [0; 16];
     id.copy_from_slice(&digest[..16]);
     id
@@ -42,11 +48,12 @@ fn absorb(bytes: &mut [u8], counts: Counts) {
     }
 }
 
-fn publish(bytes: &mut Bucket, origin: Origin, start: Counts, end: Counts) -> Option<()> {
+/// `seat`: take a row even with nothing to count yet.
+fn publish(bytes: &mut Bucket, origin: Origin, start: Counts, end: Counts, seat: bool) -> Option<()> {
     let diff = hub_stats::interval(start, end);
     for row in bytes[FIRST..].chunks_exact_mut(ROW) {
         if row[..16] == *origin.bytes() || row[..16] == [0; 16] {
-            if diff != [0; 2] { row[..16].copy_from_slice(origin.bytes()); }
+            if seat || diff != [0; 2] { row[..16].copy_from_slice(origin.bytes()); }
             absorb(&mut row[16..], diff);
             return Some(());
         }
@@ -66,7 +73,7 @@ fn validate(bytes: &Bucket) -> Option<()> {
     Some(())
 }
 
-fn merge<N: Native>(card: &mut Card<'_, N>, lineage: &Lineage, bytes: &mut Bucket) -> Option<()> {
+fn merge<N: Native>(card: &mut Card<'_, N>, lineage: &Lineage, bytes: &mut Bucket, history: bool) -> Option<()> {
     let local = hub_stats::local(card.native, card.facts)?;
     let imported = hub_stats::imports(card.native, card.facts);
     if card.facts.barrier_owed() { return None; }
@@ -80,22 +87,39 @@ fn merge<N: Native>(card: &mut Card<'_, N>, lineage: &Lineage, bytes: &mut Bucke
         if let Some(start) = pack::read(card.native, &handoff.from)
             && let Some(end) = pack::read(card.native, &handoff.to)
         {
-            publish(bytes, handoff.from.origin(), start, end)?;
+            publish(bytes, handoff.from.origin(), start, end, false)?;
         }
     }
     let fence = pack::read(card.native, lineage.fence())?;
-    publish(bytes, lineage.origin(), fence, local)
+    // Months from before the fence need a row to hang from as well.
+    publish(bytes, lineage.origin(), fence, local, history && fence != [0; 2])
+}
+
+/// Where this card stands among the directory's rows.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    me: Option<usize>,
+    /// The other rows whose reading this card may already hold, one bit each.
+    inside: u32,
 }
 
 // Membership and Sync project the same confirmed directory. A card's fence
 // can include more history than its surviving rows in a fresh collection.
-fn project(bytes: &Bucket, origin: Origin, fence: Counts, mut overlap: impl FnMut(Origin) -> Option<Counts>) -> View {
+fn project(bytes: &Bucket, origin: Origin, fence: Counts, mut overlap: impl FnMut(Origin) -> Option<Counts>) -> (View, Place) {
     let mut own: Counts = core::array::from_fn(|i| get32(bytes, 40 + 4*i));
     let mut peers = [0u32; 2];
     let mut through = fence;
-    for row in bytes[FIRST..].as_chunks::<ROW>().0 {
+    let mut place = Place::default();
+    for (index, row) in bytes[FIRST..].as_chunks::<ROW>().0.iter().enumerate() {
         let Some(id) = row.first_chunk().copied().and_then(Origin::new) else { break };
-        let shared = if id == origin { None } else { overlap(id) };
+        let shared = if id == origin {
+            place.me = Some(index);
+            None
+        } else {
+            let shared = overlap(id);
+            place.inside |= u32::from(shared != Some([0; 2])) << index;
+            shared
+        };
         for i in 0..2 {
             let value = get32(row, 16 + 4*i);
             let here = shared.map_or(value, |limit| limit[i].min(value));
@@ -110,7 +134,7 @@ fn project(bytes: &Bucket, origin: Origin, fence: Counts, mut overlap: impl FnMu
         core::array::from_fn(|i| own[i].max(through[i]).saturating_add(peers[i]))
     };
     let imports = core::array::from_fn(|i| get32(bytes, 48 + 4*i));
-    View { native, through, imports }
+    (View { native, through, imports }, place)
 }
 
 struct Version {
@@ -121,11 +145,9 @@ struct Version {
 #[inline(never)]
 fn fetch<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     link: &mut L, card: &mut Card<'_, N>, stored: &Stored, sign: &mut Signer<'_, P, R>,
-    head: &Checkpoint, id: &[u8; 16], room: &mut Network<'_>,
+    head: &Checkpoint, id: &[u8; 16], absence: Absence, room: &mut Network<'_>,
 ) -> Result<Option<Version>, Outcome<L::Failure>> {
     let p256 = P256::of::<P>();
-    use super::live::Absence;
-    let absence = if suite2(room) { Absence::Prove } else { Absence::ReadOnly };
     let Some(live) = read_live(link, card, stored, sign, absence, head, id, room)? else { return Ok(None) };
     let reply = room.reply.get(..live.len).ok_or(Outcome::Refused)?;
     let Ok(Read::Record(record)) = Read::decode(p256, reply, &head.collection, id) else { return Err(Outcome::Refused) };
@@ -181,6 +203,22 @@ fn seal(entropy: &mut NetworkEntropy<impl TryCryptoRng>, key: &[u8; 32], head: &
     Some(offset + writer.finish().len())
 }
 
+/// Send `room.turn.bucket` as the version after `base`, and return its digest.
+#[inline(never)]
+fn cas<L: Link, P: P256Port, R: TryCryptoRng>(
+    link: &mut L, sign: &mut Signer<'_, P, R>, head: &Checkpoint, id: &[u8; 16], base: Option<&Version>,
+    room: &mut Network<'_>,
+) -> Result<[u8; 32], Outcome<L::Failure>> {
+    let keys = sign.credentials.keys.as_ref().ok_or(Outcome::Keyless)?;
+    let len = seal(sign.entropy, &keys.content, head, id, base, room.turn.bucket, room.turn.envelope)
+        .ok_or(Outcome::Unavailable)?;
+    let envelope = &room.turn.envelope[..len];
+    let digest = sha256(envelope);
+    let request = Request::RecordCas { base: base.map(|v| v.revision), envelope };
+    sign.post(link, RECORD_CAS, &request, room.turn.bucket, room.body, room.reply)?.map_err(Outcome::Link)?;
+    Ok(digest)
+}
+
 /// After a confirmed membership change, use the same verified roster and
 /// signed record path as Sync. Setup need not have a seeded Stats ledger.
 #[inline(never)]
@@ -221,8 +259,9 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
         .and_then(|()| lineage)
         .filter(|l| Some(*l.creator()) == hub_stats::creator(&sign.credentials.device));
     if matches!(purpose, Purpose::Sync) && lineage.is_none() { return Ok(()); }
-    let id = directory_id(&keys.id, &head.collection);
-    let base = fetch(link, card, stored, sign, head, &id, room)?;
+    let id = record_id(&keys.id, &[b"newt-stats-dir-1", &head.collection]);
+    let proof = |room: &Network<'_>| if suite2(room) { Absence::Prove } else { Absence::ReadOnly };
+    let base = fetch(link, card, stored, sign, head, &id, proof(room), room)?;
     let before = if base.is_some() {
         validate(room.turn.bucket).ok_or(Outcome::Refused)?;
         if room.turn.bucket[8..40] != head.head && !(suite2(room) && ancestor(card, stored, room) == Some(true)) {
@@ -237,27 +276,25 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
         None
     };
     room.turn.bucket[8..40].copy_from_slice(&head.head);
+    // Suite 2 also carries the months behind the totals.
+    let history = matches!(purpose, Purpose::Sync) && suite2(room);
     if let (Purpose::Sync, Some(lineage)) = (purpose, &lineage) {
-        merge(card, lineage, room.turn.bucket).ok_or(Outcome::Unsaved)?;
+        merge(card, lineage, room.turn.bucket, history).ok_or(Outcome::Unsaved)?;
     }
     if (card.lost)() { return Err(Outcome::CardLost); }
     if Some(sha256(room.turn.bucket)) != before {
-        let len = seal(sign.entropy, &keys.content, head, &id, base.as_ref(), room.turn.bucket, room.turn.envelope)
-            .ok_or(Outcome::Unavailable)?;
-        let envelope = &room.turn.envelope[..len];
-        let expected = sha256(envelope);
-        let request = Request::RecordCas { base: base.map(|v| v.revision), envelope };
-        sign.post(link, RECORD_CAS, &request, room.turn.bucket, room.body, room.reply)?.map_err(Outcome::Link)?;
-        let confirmed = fetch(link, card, stored, sign, head, &id, room)?.ok_or(Outcome::Unconfirmed)?;
+        let expected = cas(link, sign, head, &id, base.as_ref(), room)?;
+        let confirmed = fetch(link, card, stored, sign, head, &id, proof(room), room)?.ok_or(Outcome::Unconfirmed)?;
         if confirmed.digest != expected { return Err(Outcome::Unconfirmed); }
     }
     if let Some(lineage) = &lineage {
         let fence = pack::read(card.native, lineage.fence()).ok_or(Outcome::Unsaved)?;
-        let view = project(room.turn.bucket, lineage.origin(), fence, |id| {
+        let (view, place) = project(room.turn.bucket, lineage.origin(), fence, |id| {
             hub_stats::overlap(card.native, lineage, id, fence)
         });
-        hub_stats::cache(card.native, card.facts, &head.head, lineage, view, room.turn.bucket)
+        hub_stats::cache(card.native, card.facts, &head.head, lineage, view, room.roster.sector)
             .ok_or(Outcome::Unconfirmed)?;
+        if history { history::update(link, card, stored, sign, head, lineage, place, room)?; }
     }
     if (card.lost)() { return Err(Outcome::CardLost); }
     Ok(())
@@ -274,14 +311,14 @@ mod tests {
         let retained = Origin::new([2; 16]).unwrap();
         let peer = Origin::new([3; 16]).unwrap();
         absorb(&mut bytes[40..48], [125_802, 5343]);
-        publish(&mut bytes, retained, [0; 2], [360, 6]).unwrap();
-        publish(&mut bytes, peer, [0; 2], [418, 5]).unwrap();
+        publish(&mut bytes, retained, [0; 2], [360, 6], false).unwrap();
+        publish(&mut bytes, peer, [0; 2], [418, 5], false).unwrap();
         let fence = [126_480, 5355];
-        let view = project(&bytes, current, fence, |id| (id == peer).then_some([0; 2]));
+        let (view, _) = project(&bytes, current, fence, |id| (id == peer).then_some([0; 2]));
         assert_eq!(view.apply(fence, [0; 2]), [126_898, 5360]);
         // A stale clone must respect the current row's high water.
-        publish(&mut bytes, current, fence, [126_540, 5356]).unwrap();
-        let view = project(&bytes, current, fence, |id| (id == peer).then_some([0; 2]));
+        publish(&mut bytes, current, fence, [126_540, 5356], false).unwrap();
+        let (view, _) = project(&bytes, current, fence, |id| (id == peer).then_some([0; 2]));
         assert_eq!(view.apply(fence, [0; 2]), [126_958, 5361]);
         assert_eq!(view.apply([126_600, 5357], [0; 2]), [127_018, 5362]);
     }
