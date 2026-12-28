@@ -11,11 +11,13 @@ pub struct Flash {
     pub free_entries: usize,
     pub fail_commit: bool,
     pub unavailable: bool,
+    pub opened: Vec<String>,
 }
 impl nvs::Native for Flash {
     fn storage_ready(&mut self) -> bool { !self.unavailable }
     fn open(&mut self, name: &CStr, readonly: bool, handle: &mut u32) -> core::result::Result<(), nvs::NativeError> {
         let name = name.to_str().unwrap();
+        self.opened.push(name.into());
         if readonly && !self.spaces.contains_key(name) { return Err(nvs::NativeError::NOT_FOUND); }
         self.spaces.entry(name.into()).or_default();
         *handle = self.handles.len() as u32 + 1;

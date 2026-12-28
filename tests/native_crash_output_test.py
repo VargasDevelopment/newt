@@ -413,6 +413,49 @@ class CrashOutputGuard(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Reviewed glyph data contains a relocation"):
                 check(overlap)
 
+    def test_moon_pin_covers_only_exact_relocation_free_runs(self):
+        name = "newt_device_ui::assets::kMoonRuns"
+        symbol = "_ZN14newt_device_ui6assets9kMoonRunsE"
+        source = (ROOT / "rust/device-ui/src/assets.rs").read_text()
+        body = re.search(r"^static kMoonRuns: \[u8; 253\] = \[(.*?)\];", source, re.S | re.M)[1]
+        runs = bytes(map(int, re.findall(r"\d+", body)))
+        self.assertEqual((len(runs), hashlib.sha256(runs).hexdigest()), guard.PINNED_GLYPHS[name])
+        self.assertRegex(source, r"pub static kMoon: Mark = Mark \{\s*x: 23,\s*y: -27,\s*width: 60,\s*height: 62,\s*runs: &kMoonRuns,")
+        # The retained Hub link's print_abort_details+1 collision, as bytes.
+        word = 0x42224391
+        offset = runs.index(word.to_bytes(4, "little"))
+        protected = ".globl moonProtected\n.type moonProtected,@function\n.set moonProtected, 0x42224390\n.size moonProtected, 4\n"
+        reviewed = {**REVIEWED, "moonProtected": set()}
+        registers = (REGISTERS[0], {**REGISTERS[1], name: guard.CONSOLE_REGISTER_DATA[name]})
+
+        def check(data=runs, *, before="", after="", relocation=False, label=symbol, section=".rodata"):
+            reader = (protected + f".section {section}\n.p2align 2\n" + before
+                      + f".type {label},@object\n{label}:\n"
+                      + ".byte " + ",".join(map(str, data)) + "\n"
+                      + (f".reloc {label}+{offset}, R_RISCV_32, moonProtected+1\n" if relocation else "")
+                      + f".size {label}, .-{label}\n" + after + "\n.text\n" + function("readerTask"))
+            fixture = self.link(reader=reader)
+            side = self.link(emit_relocs=True, reader=reader).elf.read_bytes()
+            return guard.validate_crash_output(*fixture.inputs(), reviewed, registers, relocation_elf=side)
+
+        with mock.patch.object(guard, "PINNED_GLYPHS", {name: guard.PINNED_GLYPHS[name]}):
+            check()
+            # A real relocation with exactly the pinned bytes must still fail.
+            with self.assertRaisesRegex(RuntimeError, "Reviewed glyph data contains a relocation"):
+                check(relocation=True)
+            for data in (runs[:-1], runs + b"\0", bytes([runs[0] ^ 1]) + runs[1:]):
+                with self.subTest(size=len(data)), self.assertRaisesRegex(RuntimeError, "Reviewed glyph data changed"):
+                    check(data)
+            with self.assertRaisesRegex(RuntimeError, "Missing reviewed glyph data"):
+                check(label="unreviewedRuns")
+            with self.assertRaisesRegex(RuntimeError, "read-only flash"):
+                check(section=".data")
+            for surrounding in ({"before": ".word moonProtected+1\n"},
+                                {"after": ".p2align 2\n.word moonProtected+1\n"},
+                                {"after": ".p2align 2\n.type kMoon,@object\nkMoon:\n.word moonProtected+1\n.size kMoon, .-kMoon\n"}):
+                with self.subTest(surrounding=surrounding), self.assertRaisesRegex(RuntimeError, "stores the address of moonProtected"):
+                    check(**surrounding)
+
     def test_embedded_file_bytes_equal_to_an_address_pass(self):
         # The certificate bundle's DER bytes may spell a protected address by
         # chance; the same word one past its end is still a stored address.
@@ -589,6 +632,47 @@ class CrashOutputGuard(unittest.TestCase):
                     r"esp_rom_output_tx_one_char is referred to by \['esp_rom_output_putc', 'readerTask'\]")
         self.reject(self.link(reader=function("readerTask", "call send_packet")),
                     r"send_packet is referred to by \['readerTask'\]")
+
+
+class UpdateStackOutline(unittest.TestCase):
+    def test_only_stack_saves_and_alternate_link_return_are_allowed(self):
+        entry = [
+            "100: ba010113 addi sp,sp,-1120",
+            "104: 44112e23 sw ra,1116(sp)",
+            "108: 40010413 addi s0,sp,1024",
+            "10c: 00000297 auipc t0,0x0",
+            "110: 0f4282e7 jalr t0,244(t0) # 200 <OUTLINED_FUNCTION_39>",
+        ]
+        store = "200: c864 sw s1,84(s0)"
+        ret = "202: 8282 jr t0"
+        linked = {"update": entry, "OUTLINED_FUNCTION_39": [store, ret]}
+
+        def proved():
+            return guard.update_stack_outline(linked, "update", "OUTLINED_FUNCTION_39")
+
+        self.assertTrue(proved())
+        for instruction in (
+            "jal 300 <output>", "beqz s1,202", "lw s1,84(s0)",
+            "sw s1,84(a0)", "sw s1,96(s0)", "sw s1,92(s0)",
+            "mv t0,s1", "jr ra",
+        ):
+            with self.subTest(instruction=instruction):
+                linked["OUTLINED_FUNCTION_39"] = [f"200: c864 {instruction}", ret]
+                self.assertFalse(proved())
+        linked["OUTLINED_FUNCTION_39"] = [store, "202: 8082 jr ra"]
+        self.assertFalse(proved())
+        linked["OUTLINED_FUNCTION_39"] = [store, ret]
+        linked["update"] = [line for line in entry if "addi s0" not in line]
+        self.assertFalse(proved())
+
+        direct = "10c: 0f4002ef jal t0,200 <OUTLINED_FUNCTION_39>"
+        linked["update"] = [*entry[:3], direct]
+        self.assertTrue(proved())
+        for register in ("sp", "s0", "t0"):
+            with self.subTest(auipc_before_direct=register):
+                linked["update"] = [*entry[:3], f"10c: 00000297 auipc {register},0x0",
+                                    direct.replace("10c:", "110:")]
+                self.assertFalse(proved())
 
 
 class CrashGatePure(unittest.TestCase):

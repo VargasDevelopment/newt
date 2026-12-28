@@ -6,6 +6,12 @@ pub const BYTES: usize = 52;
 pub const COUNTING_MODEL: u32 = 2;
 pub const NAMESPACE: &str = "newt_reader";
 
+/// Whether a saved record's `(counting_model, character)` is an exact place
+/// under the current counting model (READING_POSITION.md §4-5).
+pub const fn is_exact_model(model: u32, character: u32) -> bool {
+    model == COUNTING_MODEL || (model == 0 && character == 0)
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Locator {
     pub spine: u32,
@@ -248,5 +254,16 @@ mod tests {
         assert!(!sample(1, 500).supersedes(&sample(2, 500), false, 3));
         // Stale/behind attempted_sequence falls back to candidate.sequence.
         assert!(sample(3, 1123).supersedes(&sample(2, 1686), false, 1));
+    }
+
+    #[test]
+    fn exact_model_accepts_only_current_model_or_unbound_chapter_start() {
+        assert!(is_exact_model(COUNTING_MODEL, 0));
+        assert!(is_exact_model(COUNTING_MODEL, 500));
+        assert!(is_exact_model(0, 0));
+        assert!(!is_exact_model(0, 1));
+        assert!(!is_exact_model(1, 0));
+        assert!(!is_exact_model(1, 500));
+        assert!(!is_exact_model(COUNTING_MODEL + 1, 0));
     }
 }

@@ -10,6 +10,63 @@ CURATED_FONTS = Path(__file__).resolve().parents[1] / "rust/reader-atlas/fonts"
 CONSOLE_REGISTERS = {"UART0": range(0x60000000, 0x60000084), "USB_SERIAL_JTAG": range(0x60043000, 0x60043084)}
 
 
+def update_stack_outline(linked, entry, outline):
+    """Prove the alternate-link call only saves registers inside its stack frame."""
+    if not re.fullmatch(r"OUTLINED_FUNCTION_\d+", outline):
+        return False
+    body = list(native_instructions(linked.get(outline, [])))
+    if len(body) < 2 or body[-1][:2] != ("jr", "t0") or "<" in body[-1][2]:
+        return False
+
+    sp = 0
+    frame_pointer = None
+    saved_offsets = set()
+
+    def save(op, args):
+        store = re.fullmatch(r"(?:ra|s(?:[0-9]|10|11)),(-?\d+)\((sp|s0)\)", args)
+        if op != "sw" or not store:
+            return False
+        base = sp if store[2] == "sp" else frame_pointer
+        if base is None:
+            return False
+        offset = base + int(store[1])
+        if not sp <= offset <= -4 or offset % 4 or offset in saved_offsets:
+            return False
+        saved_offsets.add(offset)
+        return True
+
+    def long_call(op, args, line):
+        return (op == "jalr" and re.fullmatch(r"t0,-?\d+\(t0\)", args)
+                and line.rstrip().endswith(f"<{outline}>"))
+
+    prefix = list(native_instructions(linked.get(entry, [])))
+    for index, (op, args, line) in enumerate(prefix):
+        named_target = line.rstrip().endswith(f"<{outline}>")
+        if named_target:
+            direct = op == "jal" and re.fullmatch(rf"t0,[0-9a-f]+ <{outline}>", args)
+            long = (long_call(op, args, line) and index > 0
+                    and prefix[index - 1][0] == "auipc")
+            if not (direct or long):
+                return False
+            for operation, operands, _ in body[:-1]:
+                if not save(operation, operands):
+                    return False
+            return True
+
+        adjust = re.fullmatch(r"sp,sp,(-\d+)", args)
+        frame = re.fullmatch(r"s0,sp,(\d+)", args)
+        if op == "addi" and adjust and int(adjust[1]) % 16 == 0:
+            sp += int(adjust[1])
+        elif op == "addi" and frame and sp <= sp + int(frame[1]) < 0:
+            frame_pointer = sp + int(frame[1])
+        elif (op == "auipc" and re.fullmatch(r"t0,0x[0-9a-f]+", args)
+              and index + 1 < len(prefix) and long_call(*prefix[index + 1])):
+            continue
+        elif not save(op, args):
+            return False
+    return False
+
+
 def decimal_power_ranges(table, loaded):
     """Newlib's decimal conversion table is numeric data, checked byte for byte.
 

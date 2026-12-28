@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 use crate::{Frame, ReaderPanel, ReaderUiNotice, ReaderUiState, SavedPlaceFallback, UiCanvas, ViewSettings};
 
+#[cfg(feature = "hub-demo")]
+use crate::chrome::hub_sync_notice_text;
+
 const DISMISS_MS: u32 = 3_000;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -78,18 +81,25 @@ impl ReaderUiState {
     }
 }
 
-pub(crate) fn render_page_notice(
+pub fn render_page_notice(
     ui: &ReaderUiState, settings: ViewSettings, ready: bool, frame: &mut Frame,
 ) {
     let geometry = newt_core::preferences::geometry(settings);
     let (w, h, m, bottom) = (i32::from(geometry.width), i32::from(geometry.height),
         i32::from(geometry.margin), i32::from(geometry.content_bottom));
 
-    if let Some(line) = ui.visible_page_notice(ready) {
+    let line = ui.visible_page_notice(ready);
+    #[cfg(feature = "hub-demo")]
+    let hub_line = if ready && ui.panel == ReaderPanel::Page { hub_sync_notice_text(ui.notice) } else { None };
+    #[cfg(feature = "hub-demo")]
+    let line = line.or(hub_line);
+    if let Some(line) = line {
         let card_x = (m - 4).max(12);
         let card_w = w - 2 * card_x;
         let text_w = card_w - 28;
         let rows = newt_ui_canvas::paragraph_rows(Some(line), 21, text_w);
+        #[cfg(feature = "hub-demo")]
+        let rows = if hub_line.is_some() { rows.clamp(1, 4) } else { rows };
         let card_h = 16 + rows * 30;
         let card_y = bottom - card_h - 4;
         let mut canvas = UiCanvas::new(Some(frame), w, h);

@@ -2,6 +2,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![allow(non_upper_case_globals)]
+#[cfg(feature = "hub")]
+extern crate newt_hub_mark;
+
 mod assets;
 mod buttons;
 mod developer;
@@ -55,6 +58,36 @@ impl Write for Buffer<'_> {
         Ok(())
     }
 }
+/// Room for two ten-digit counts, the copy and Buffer's trailing NUL.
+#[cfg(feature = "hub")]
+pub fn format_sync_progress(staged: u32, total: u32, out: &mut [u8; 49]) -> &[u8] {
+    let mut line = Buffer::new(out);
+    let _ = write!(line, "Updating saved places {staged} / {total}...");
+    &line.bytes[..line.used]
+}
+
+/// Device tags and comparison groups always show four digits, including leading zeros.
+#[cfg(feature = "hub")]
+pub fn sync_digits(mut number: u16) -> [u8; 4] {
+    let mut digits = *b"0000";
+    for digit in digits.iter_mut().rev() {
+        *digit += (number % 10) as u8;
+        number /= 10;
+    }
+    digits
+}
+
+#[cfg(all(test, feature = "hub"))]
+#[test]
+fn sync_numbers_fit_the_display_buffers() {
+    assert_eq!(sync_digits(7), *b"0007");
+    assert_eq!(sync_digits(9999), *b"9999");
+    let mut line = [0; 49];
+    assert_eq!(format_sync_progress(u32::MAX, u32::MAX, &mut line),
+        b"Updating saved places 4294967295 / 4294967295...");
+    assert_eq!(format_sync_progress(0, 1, &mut line), b"Updating saved places 0 / 1...");
+}
+
 /// Bounded diagnostic prefix using the same writer as ordinary Device rows.
 #[cfg(feature = "dev-usb")]
 pub fn format_wake_evidence_line(e: &newt_wake_evidence::Evidence, line: u32, out: &mut [u8]) {

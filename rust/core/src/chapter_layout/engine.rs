@@ -2050,7 +2050,7 @@ impl<'a> EngineState<'a> {
         let before = (self.run_count, self.link_count, self.pool_len);
         let mut active_link = 0;
         if self.par_case && !self.rtl && segs[0].flags & (SEG_GAP | SEG_SPACE) != 0 {
-            let sp0 = self.storage.spans[segs[0].span];
+            let sp0 = self.storage.spans[segs[0].span()];
             self.apply_seg_gap_case(&segs[0], sp0, justify, per, &mut remainder, &mut x);
         }
         if self.par_case && self.rtl && !trailing.is_empty() {
@@ -2067,7 +2067,7 @@ impl<'a> EngineState<'a> {
         }
         for v in 0..n {
             let sg = &segs[usize::from(order[v])];
-            let span = self.storage.spans[sg.span];
+            let span = self.storage.spans[sg.span()];
             let base_sz = self.size(span.size);
             if !self.par_case && v > 0 {
                 if sg.flags & (SEG_GAP | SEG_SPACE) != 0 {
@@ -2096,7 +2096,7 @@ impl<'a> EngineState<'a> {
                 x += if !self.par_case {
                     self.margin(span)
                 } else {
-                    self.margin_at_byte(sg.span, sg.start())
+                    self.margin_at_byte(sg.span(), sg.start())
                 };
             }
             let hy = sg.end() == r.end && r.flags & 2 != 0 && !self.rtl;
@@ -2108,12 +2108,12 @@ impl<'a> EngineState<'a> {
             }
             if self.par_case && v + 1 < n {
                 let g = &segs[usize::from(gap_at[v])];
-                let g_span = self.storage.spans[g.span];
+                let g_span = self.storage.spans[g.span()];
                 self.apply_seg_gap_case(g, g_span, justify, per, &mut remainder, &mut x);
             }
         }
         if self.par_case && self.rtl && segs[0].flags & (SEG_GAP | SEG_SPACE) != 0 {
-            let sp0 = self.storage.spans[segs[0].span];
+            let sp0 = self.storage.spans[segs[0].span()];
             self.apply_seg_gap_case(&segs[0], sp0, justify, per, &mut remainder, &mut x);
         }
         // With picture notes a placed image owns a position, so a page it opens
@@ -2178,7 +2178,7 @@ impl<'a> EngineState<'a> {
         let small_cap = sg.flags & SEG_SMALL_CAP != 0;
         let sz = if small_cap { case::small_cap_px(base_sz) } else { base_sz };
         let style = (span.flags | sg.extra) & STYLE_MASK;
-        let (start, end, span_index) = (sg.start(), sg.end(), sg.span);
+        let (start, end, span_index) = (sg.start(), sg.end(), sg.span());
         let (mut width, mut prev, mut i) = (0, 0, start);
         while i < end {
             let (cp, _) = self.shaped_case(backend, end, &mut i, span_index, small_cap);
@@ -2219,7 +2219,7 @@ impl<'a> EngineState<'a> {
                     backend,
                     Tail {
                         cp: prev,
-                        span: sg.span as u16,
+                        span: sg.span() as u16,
                         extra: sg.extra,
                         small_cap,
                     },

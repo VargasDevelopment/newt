@@ -9,12 +9,15 @@ import re
 import struct
 
 import x3_slots
-from daily_firmware import A4_WIFI_UPDATE, FIRMWARE_BUILD
+from code_health_flash_policy import HUB_FOUNDER_VARIANT, HUB_VARIANT
+from daily_firmware import A4_WIFI_UPDATE, FIRMWARE_BUILD, HUB_FEATURES, HUB_FOUNDER_FEATURES
 from device_profiles import A4, X3
 from x3_slots import HEAD, SECTOR
 
 FLASH, CAPACITY, SLOTS, USABLE = X3.flash_bytes, X3.slot_bytes, X3.slots, X3.usable_bytes
 VARIANT = FIRMWARE_BUILD
+# Each private Hub build with the one feature set its receipts may name.
+PRIVATE_FEATURES = {HUB_VARIANT: HUB_FEATURES, HUB_FOUNDER_VARIANT: HUB_FOUNDER_FEATURES}
 
 
 def require(condition, message):
@@ -117,8 +120,11 @@ def partition_layout(table, profile=X3):
 
 
 class Candidate:
-    def __init__(self, directory, manifest_sha256, profile=X3):
-        variant = VARIANT if profile.legacy_release_alias else A4_WIFI_UPDATE.variant
+    def __init__(self, directory, manifest_sha256, profile=X3, *, private_hub=False):
+        require(not private_hub or profile == X3, 'Private Hub bench validation requires X3')
+        variants = (VARIANT if profile.legacy_release_alias else A4_WIFI_UPDATE.variant,)
+        if private_hub:
+            variants = tuple(PRIVATE_FEATURES)
         directory = Path(directory)
         require(re.fullmatch('[0-9a-f]{64}', manifest_sha256) is not None, 'Invalid manifest SHA-256')
         raw = (directory / 'manifest.json').read_bytes()
@@ -136,7 +142,8 @@ class Candidate:
         identities = [n for n in contents if n.startswith('firmware-identity-') and n.endswith('.json')]
         require(len(identities) == 1, 'Expected exactly one firmware identity receipt')
         identity = json_bytes(contents[identities[0]])
-        require(identity['variant'] == variant and identities[0] == f'firmware-identity-{variant}.json' and
+        variant = identity['variant']
+        require(variant in variants and identities[0] == f'firmware-identity-{variant}.json' and
                 identity['git_revision'] == revision and identity['dirty'] is False,
                 'Candidate lacks a clean matching identity receipt')
         self.image, self.table = contents['firmware.bin'], contents['partitions.bin']
@@ -150,10 +157,42 @@ class Candidate:
             require(report['flash_bytes'] == len(self.image), 'A4 flash measurement differs from the image')
         require(report['flash_bytes'] == manifest['flash'][variant], 'Resource report differs: ' + variant)
         self.build = identity.get('build_id', revision[:12] + '-regional-experiment')
-        require(self.build in (revision[:12], revision[:12] + '-regional-experiment'),
-                'Candidate build identity differs from its revision')
+        if private_hub:
+            self.verify_private(identity, gate, report, revision)
+        else:
+            require(self.build in (revision[:12], revision[:12] + '-regional-experiment'),
+                    'Candidate build identity differs from its revision')
         self.manifest_sha256 = manifest_sha256
         self.identity = identity
+        # The shipping A4 and the Founder build have no DEV USB bridge to answer HELLO.
+        self.bridge = profile != A4 and variant != HUB_FOUNDER_VARIANT
         validate_image(self.image, self.build, profile)
         partition_layout(self.table, profile)
         self.table = self.table.ljust(SECTOR, b'\xff')
+
+    def verify_private(self, identity, gate, report, revision):
+        from code_health import ROOT, read_baseline, validate_limits
+        from hub_inputs import with_private_limits
+
+        variant = identity['variant']
+        features = list(PRIVATE_FEATURES[variant])
+        if variant == HUB_VARIANT and self.build == revision[:12] + '-adoption-cut':
+            features.append('hub-adoption-bench')
+        else:
+            require(self.build == revision[:12], 'Unexpected private Hub build ID')
+        require(identity['features'] == features and gate.get('features') == features,
+                'Private gate and image must identify the same feature set')
+        require(gate.get('binary_sha256') == identity['binary_sha256'] and
+                report['identity'] == identity['resource_identity'] and
+                report['identity']['variant'] == variant,
+                'Private gate and resource receipts must bind this image')
+        public = read_baseline(ROOT)
+        baseline = with_private_limits(ROOT, public)
+        require(baseline is not public, 'Missing private Hub resource limits')
+        validate_limits(baseline)
+        limit = baseline['resources'][variant]['flash_bytes']
+        require(report['flash_bytes'] == len(self.image) <= limit,
+                'Private Hub app exceeds the ceiling or differs from its receipt')
+        for name, data in (('firmware.bin', self.image), ('partitions.bin', self.table)):
+            digests = [digest for path, digest in report['artifacts'].items() if Path(path).name == name]
+            require(digests == [sha(data)], 'Resource receipt does not bind ' + name)

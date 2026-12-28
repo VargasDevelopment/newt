@@ -219,11 +219,18 @@ class ResourceFixture(unittest.TestCase):
         self.report = self.build()
         self.save()
 
-    def build(self, variant=BUILD, flash_bytes=96):
+    def config_text(self, variant):
+        return "// generated fixture config with its build ID"
+
+    def archive_dependencies(self, variant):
+        """Further dependencies of the fixture's Rust archive."""
+        return ""
+
+    def build(self, variant=BUILD, flash_bytes=96, hub_off=None):
         before = time.time_ns()
         config = resources.configuration(self.root, variant)
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text("// generated fixture config with its build ID")
+        config.write_text(self.config_text(variant))
         identity = resources.build_identity(self.root, variant)
         directory = resources.build_directory(self.root, variant)
         directory.mkdir(parents=True, exist_ok=True)
@@ -235,7 +242,8 @@ class ResourceFixture(unittest.TestCase):
         archive = self.root / resources.ARCHIVE
         archive.parent.mkdir(parents=True, exist_ok=True)
         archive.write_bytes(b'fresh Rust archive')
-        archive.with_suffix('.d').write_text(resources.ARCHIVE + ': rust/firmware/main.rs\n')
+        archive.with_suffix('.d').write_text(
+            resources.ARCHIVE + ': rust/firmware/main.rs' + self.archive_dependencies(variant) + '\n')
         for index, source in enumerate(self.native_sources):
             obj = directory / 'src' / source.with_suffix(source.suffix + '.o')
             obj.parent.mkdir(parents=True, exist_ok=True)
@@ -251,12 +259,12 @@ class ResourceFixture(unittest.TestCase):
         for name in ("main", "nvs_guard"):
             (stacks / f"{name}.cpp.o").write_bytes(b"compiled object")
             sdk_routes = "" if name != "main" else " " + " ".join(
-                next(path for path in sorted((self.root / resources.reader_sdk(variant) / library).rglob("*"))
+                next(path for path in sorted((self.root / resources.reader_sdk(resources.lane(variant)) / library).rglob("*"))
                      if path.is_file()).relative_to(self.root).as_posix()
                 for library in resources.SDK_LIBRARIES)
             (stacks / f"{name}.cpp.d").write_text(
                 f"{prefix}/src/rust/firmware/native/{name}.cpp.o: rust/firmware/native/{name}.cpp rust/firmware/native/generated.h{sdk_routes}\n")
-        return resources.build_report(self.root, variant, config, before, identity)
+        return resources.build_report(self.root, variant, config, before, identity, hub_off)
 
     def save(self):
         (self.root / f"artifacts/code-health-{BUILD}.json").write_text(json.dumps(self.report))

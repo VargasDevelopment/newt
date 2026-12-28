@@ -10,7 +10,9 @@ use newt_core::{
     frame::{Frame, INPUT_CAPS}, library_name::FILENAME_BYTES, update_mode_request::UpdateModeRequest,
     wifi_network_store::workflow::NativeWipe, zip_container::Status,
 };
-use newt_native_io::{add_books::{FatCard, disk_retries}, add_books_network as http};
+use newt_native_io::{add_books::FatCard, add_books_network as http};
+#[cfg(feature = "dev-usb")]
+use newt_native_io::add_books::disk_retries;
 use newt_phased_reader::{imported_revision::RevisionHasher, phase_storage::{BANK_BYTES, Storage}};
 use newt_device_ui::device_copy;
 use crate::{app_image::Events, reader_hash::MbedHasher, update_ui::{ModeUi, TouchContinuity}, wifi_secrets::Wipe};

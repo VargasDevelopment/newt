@@ -245,6 +245,19 @@ impl Session {
         }
         Ok(pages && receipt)
     }
+
+    /// The Hub's record is the third of the card's three open files, beside
+    /// the source and the receipt, so close Pages. Ok(false): it failed, which
+    /// `close` still reports. A close lost before, whoever dropped it, is the
+    /// boot's (`newt_native_io::close_lost`), which the room asks first.
+    #[cfg(feature = "hub")]
+    pub(super) fn release_for_hub<N: Native>(&mut self, native: &mut N,
+        cancel: &dyn Authority, now: fn() -> u32,
+    ) -> Result<bool, LoanError> {
+        let pages = self.release_pages(native, cancel, now)?;
+        if !pages { self.note_release_failed(); }
+        Ok(pages)
+    }
 }
 
 #[path = "reader_image_source_loan.rs"]

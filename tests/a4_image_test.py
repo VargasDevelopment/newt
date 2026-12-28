@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from device_profiles import A4, X3
 from a4_image import (elf_memory_usage_from_sections, parse_size_sections,
-                      require_descriptor, require_early_power_latch, require_partitions,
+                      require_descriptor, require_early_power_latch, require_hub_marks, require_partitions,
                       require_s3_header, require_s3_link_boundaries,
                       require_wake_trace_boundary, require_wire_free)
 
@@ -140,6 +140,44 @@ class A4ImageTest(unittest.TestCase):
         ):
             with self.subTest(case=label), self.assertRaisesRegex(ValueError, 'early power-latch calls'):
                 require_early_power_latch(good_syms, good_rec, bad_disasm)
+
+    def test_founder_requires_native_and_rust_marks_and_hardware_crypto(self):
+        wifi = ('3c100000 D _binary_x509_crt_bundle_start\n'
+                '3c10f000 D _binary_x509_crt_bundle_end\n'
+                '42010000 T esp_wifi_init\n42020000 T esp_http_client_init\n')
+        crypto = {
+            name: f'42030000 T {name}\n' for name in (
+                'nhub_open', 'nhub_connect', 'nhub_close',
+                'nb_hub_aes256_block', 'nb_hub_sha_init',
+                'esp_aes_crypt_ecb', 'esp_aes_acquire_hardware',
+                'mbedtls_sha256_update', 'esp_sha_acquire_hardware',
+                'mbedtls_ecp_mul_restartable', 'mbedtls_mpi_mul_mpi',
+                'esp_mpi_mul_mpi_hw_op',
+                'nb_mlkem768_ek_from_seed', 'nb_mlkem768_check_pk',
+                'nb_mlkem768_encaps_from_seed', 'nb_mlkem768_decaps_from_seed',
+                'nb_fips202_shake256', 'nb_fips202_sha3_256',
+            )
+        }
+        founder = wifi + ''.join(crypto.values())
+        require_s3_link_boundaries(founder, hub=True)
+        for name, symbol in crypto.items():
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                require_s3_link_boundaries(founder.replace(symbol, f'         U {name}\n'), hub=True)
+        for wifi_update in (False, True):
+            symbols = (wifi if wifi_update else '') + crypto['nb_mlkem768_ek_from_seed']
+            with self.subTest(wifi_update=wifi_update), self.assertRaisesRegex(ValueError, 'unexpectedly links Hub'):
+                require_s3_link_boundaries(symbols, wifi_update=wifi_update)
+        for leak in ('newt_wifi_lend_memory', 'xTimerPendFunctionCallFromISR',
+                     'mbedtls_platform_set_calloc_free'):
+            with self.subTest(leak=leak), self.assertRaisesRegex(ValueError, leak):
+                require_s3_link_boundaries(founder + f'42030000 T {leak}\n', hub=True)
+
+        require_hub_marks(b'RNNCCR', hub=True)
+        require_hub_marks(b'N', hub=False)
+        for marks, hub in ((b'', False), (b'NR', False), (b'NC', False),
+                           (b'NR', True), (b'NC', True), (b'NCRx', True)):
+            with self.subTest(marks=marks, hub=hub), self.assertRaisesRegex(ValueError, 'build marks'):
+                require_hub_marks(marks, hub=hub)
 
     def test_wrong_chip_fails_the_header_gate(self):
         image = bytearray(24)

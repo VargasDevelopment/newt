@@ -84,17 +84,31 @@ impl Runtime {
     }
 
     pub(super) fn prepare_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut newt_core::frame::Frame, events: &Events<'_, '_>,
-        filename: &CStr, expected: Option<[u8; 32]>, profile: Option<&ReaderWorkProfile>, origin: OpenOrigin,
+        #[cfg(not(feature = "hub"))] filename: &CStr,
+        #[cfg(not(feature = "hub"))] expected: Option<[u8; 32]>,
+        #[cfg(feature = "hub")] candidate: Option<&CStr>,
+        profile: Option<&ReaderWorkProfile>, origin: OpenOrigin,
     ) -> Result<[u8; 32], BookFailure> {
         #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
         let heap = crate::reader_heap::Stage::start(match origin {
             OpenOrigin::Background => "resume",
+            #[cfg(feature = "hub")]
+            OpenOrigin::Reader if candidate.is_none() => "home",
+            #[cfg(not(feature = "hub"))]
             OpenOrigin::Reader if expected.is_some() => "home",
             OpenOrigin::Reader => "select",
         });
         // Frozen handoffCoverToReading: free only this optional backing before
         // source/session allocation; a refused open keeps the cover retry view.
         if self.idle.screen != Screen::EpubReading as u8 { self.idle.resume = None; }
+        #[cfg(feature = "hub")]
+        let (filename, expected) = match candidate {
+            Some(filename) => (filename, None),
+            None => (
+                CStr::from_bytes_until_nul(&self.selection.identity().filename).map_err(|_| BookFailure::Route)?,
+                Some(*self.selection.digest()),
+            ),
+        };
         let filename_str = filename.to_str().map_err(|_| BookFailure::Route)?;
         let mut path = [0; b"/newt-sd/Newt/Books".len() + 2 + newt_core::library_name::FILENAME_BYTES];
         if !newt_library_current::library_book_path(Some(b"/newt-sd/Newt/Books\0"),
@@ -271,10 +285,31 @@ impl Runtime {
     pub(super) fn open_boot_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut newt_core::frame::Frame, events: &mut Events<'_, '_>,
     ) {
-        if ui.app.screen != Screen::EpubReading { return; }
+        if ui.app.screen != Screen::EpubReading {
+            #[cfg(feature = "hub")]
+            {
+                self.hub.clear_return_notice();
+                self.hub.finish_return_open();
+            }
+            return;
+        }
         let notice = (ui.info.storage(), ui.info.page_save_unconfirmed());
         // A wake or boot resume is not the reader asking: Read on Home is.
         self.open_selected_image(home, ui, logical, events, false, OpenOrigin::Background);
+        #[cfg(feature = "hub")]
+        {
+            // If a press interrupted the one-paint HubReturn open before any
+            // frame was drawn, cover the Sync card with Opening… immediately.
+            if self.hub.is_returning_open() && self.reopen_owed() && !ui.press_answered() {
+                self.acknowledge_work_image(home, ui, logical,
+                    newt_reader_ui::SlowWork::Opening, events.control, events.action);
+            }
+            self.hub.clear_return_notice();
+            self.hub.finish_return_open();
+            if !self.opened() {
+                self.reader_ui.notice = newt_reader_ui::ReaderUiNotice::None;
+            }
+        }
         // A failed resume pays Home's lookup here, not behind the next press.
         // A paused one does not: it reopens, or sleeps and looks up then.
         if !self.opened() && !self.reopen_owed() { self.resolve_home(home); }
@@ -306,6 +341,8 @@ impl Runtime {
         logical: &mut newt_core::frame::Frame, events: &mut Events<'_, '_>, profile: Option<&ReaderWorkProfile>,
         prepared: Option<[u8; 32]>, session_checkpoint: bool, origin: OpenOrigin,
     ) -> bool {
+        #[cfg(feature = "hub")]
+        Self::mount_stats(home, ui);
         let _action = events.action.scope(crate::reader_action::ActionStage::SessionSetup);
         let Events { queue, control, task, action: trace } = events;
         let at = millis();
@@ -332,6 +369,10 @@ impl Runtime {
         // This open answers an interrupted one's owed reopen.
         if matches!(self.memory, ReaderBacking::Interrupted) { self.memory = ReaderBacking::Closed; }
         self.reader_ui.notice = newt_reader_ui::ReaderUiNotice::None;
+        #[cfg(feature = "hub")]
+        if self.selection.active() {
+            self.reader_ui.notice = self.hub.take_return_notice();
+        }
         self.reading_refresh.reset();
         if self.idle.screen != Screen::EpubReading as u8 { self.idle.resume = None; }
         let was_active = self.selection.active();
@@ -382,21 +423,36 @@ impl Runtime {
             let _ = self.with_store(home, |this, store| this.load_progress(store, events.action, None));
         }
         let mut attempted_policy = self.restore_policy_image();
+        #[cfg(not(feature = "hub"))]
         let mut name_buffer = self.selection.identity().filename;
+        #[cfg(not(feature = "hub"))]
         let Ok(name) = CStr::from_bytes_until_nul(&name_buffer) else { return false; };
         // prepareSource closes the reader before selected file/session work.
         // In particular, an old sample bank cannot survive into SD admission.
+        #[cfg(not(feature = "hub"))]
         let prepared = {
-        let _source = events.action.scope(crate::reader_action::ActionStage::SourcePrepare);
-        self.memory = ReaderBacking::Closed;
-        self.standalone_status = Status::NotFound;
-        // Only the candidate/change caller can consume the import it just
-        // prepared. A later Read always rechecks the retained source.
-        match prepared {
-            Some(digest) if digest == *self.selection.digest() => Ok(digest),
-            Some(_) => Err(BookFailure::Open(Status::Stale)),
-            None => self.prepare_image(home, ui, logical, events, name, Some(*self.selection.digest()), profile, origin),
-        }
+            let _source = events.action.scope(crate::reader_action::ActionStage::SourcePrepare);
+            self.memory = ReaderBacking::Closed;
+            self.standalone_status = Status::NotFound;
+            match prepared {
+                Some(digest) if digest == *self.selection.digest() => Ok(digest),
+                Some(_) => Err(BookFailure::Open(Status::Stale)),
+                None => self.prepare_image(home, ui, logical, events, name, Some(*self.selection.digest()), profile, origin),
+            }
+        };
+        #[cfg(feature = "hub")]
+        let prepared = {
+            // Borrow the saved filename inside prepare_image so an open during
+            // Sync return does not hold a second filename or digest on stack.
+            if CStr::from_bytes_until_nul(&self.selection.identity().filename).is_err() { return false; }
+            let _source = events.action.scope(crate::reader_action::ActionStage::SourcePrepare);
+            self.memory = ReaderBacking::Closed;
+            self.standalone_status = Status::NotFound;
+            match prepared {
+                Some(digest) if digest == *self.selection.digest() => Ok(()),
+                Some(_) => Err(BookFailure::Open(Status::Stale)),
+                None => self.prepare_image(home, ui, logical, events, None, profile, origin).map(|_| ()),
+            }
         };
         if let Err(error) = prepared {
             if let Some(profile) = profile {
@@ -455,10 +511,19 @@ impl Runtime {
         }
         // Source preparation is done with the filename copy. Reuse its space
         // for the cache name so the open frame stays within its stack budget.
-        const { assert!(newt_core::library_name::FILENAME_BYTES >= 69) };
-        let opening_presence = name_buffer
-            .first_chunk_mut()
-            .and_then(|chapter_name| self.answer_prepared_open_image(home, ui, logical, events, chapter_name))
+        #[cfg(not(feature = "hub"))]
+        let opening_presence = {
+            const { assert!(newt_core::library_name::FILENAME_BYTES >= 69) };
+            name_buffer
+                .first_chunk_mut()
+                .and_then(|chapter_name| self.answer_prepared_open_image(home, ui, logical, events, chapter_name))
+                .map(|name| (name, home.bus.board.sd_mount_generation()))
+        };
+        #[cfg(feature = "hub")]
+        let mut chapter_name_buffer = [0u8; 69];
+        #[cfg(feature = "hub")]
+        let opening_presence = self
+            .answer_prepared_open_image(home, ui, logical, events, &mut chapter_name_buffer)
             .map(|name| (name, home.bus.board.sd_mount_generation()));
         // The source is prepared first. Reader backing is admitted here, not
         // at boot, and every explicit open can retry a previous allocation failure.
@@ -498,7 +563,7 @@ impl Runtime {
                     self.publish_notice_image(ui);
                     return true;
                 }
-                let result = self.operate_image(home, ui, logical, events, Some(super::drive::Opening {
+                let result = self.operate_image(home, ui, logical, events, Some(&super::drive::Opening {
                     accepted_save: !recovery_open || session_checkpoint, session_checkpoint, at, indexed,
                     opening_presence }), None, true, profile, None);
                 self.invalidate_failed_index(home);
@@ -561,6 +626,8 @@ impl Runtime {
             Refusal::Allocation => Attempt::OpenFailed,
         })?;
         self.memory = ReaderBacking::External(memory);
+        #[cfg(feature = "hub")]
+        self.hub.opened();
         Ok(())
     }
 

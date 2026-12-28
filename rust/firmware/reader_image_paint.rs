@@ -91,6 +91,10 @@ impl Runtime {
             }
         }
         let orientation = self.settings.orientation;
+        #[cfg(all(feature = "a4", feature = "hub"))]
+        ui.set_hub_prompt(home, matches!(self.reader_ui.panel,
+            newt_reader_ui::ReaderPanel::Offer | newt_reader_ui::ReaderPanel::OfferMissing
+            | newt_reader_ui::ReaderPanel::StayUnconfirmed | newt_reader_ui::ReaderPanel::Syncing));
         let full = force || !ui.displayed.valid || ui.displayed.grayscale
             || ui.displayed.orientation() != orientation
             || self.reading_refresh.needs_full(u32::from(self.settings.refresh_pages));
@@ -98,8 +102,14 @@ impl Runtime {
         self.stage_reader_targets(&mut ui.displayed);
         ui.displayed.publish_touch(events.control);
         let native = home.bus.board.frame()?.try_into().map_err(|_| Error::Length)?;
+        #[cfg(all(feature = "a4", feature = "hub"))]
+        let show_light = !ui.displayed.hub_prompt;
+        #[cfg(all(feature = "a4", not(feature = "hub")))]
+        let show_light = true;
         #[cfg(feature = "a4")]
-        ui.displayed.compose_reading_frontlight(logical, orientation);
+        if show_light {
+            ui.displayed.compose_reading_frontlight(logical, orientation);
+        }
         frame::to_native_frame(logical, native, orientation);
         drop(composition);
         let inverse = ui.displayed.valid && ui.displayed.overlay;
@@ -140,6 +150,23 @@ impl Runtime {
         #[cfg(feature = "a4")]
         if let Some(crc) = page { ui.displayed.reading_frame = display::ReadingFrame::Page(crc); }
         self.reader_ui.note_page_painted(self.opened(), millis());
+        #[cfg(feature = "hub")]
+        {
+            let now = home.bus.board.millis();
+            self.hub.note_page_painted(
+                ui.app.screen == Screen::EpubReading
+                    && self.opened()
+                    && self.reader_ui.panel == newt_reader_ui::ReaderPanel::Page
+                    && newt_reader_ui::is_hub_sync_notice(self.reader_ui.notice),
+                now,
+            );
+            if self.hub.take_return_page_timing() {
+                let _ = core::fmt::Write::write_fmt(
+                    &mut home.bus.log,
+                    format_args!("Newt Hub timing: return_page_drawn {}\n", now),
+                );
+            }
+        }
         if ui.press == PressState::Accepted {
             ui.press = if full || inverse { PressState::AnsweredCleanup } else { PressState::AnsweredFast };
         } else if !covered { self.reading_refresh.painted(full || inverse); }

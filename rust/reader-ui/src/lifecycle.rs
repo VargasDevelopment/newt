@@ -10,6 +10,9 @@ pub enum ReaderUiWork {
     Intent(ReaderUiIntent),
     Turn(Action),
     Jump(u32),
+    /// Go: the page that holds this place.
+    #[cfg(feature = "hub-demo")]
+    Go(newt_core::progress::Locator),
 }
 /// Includes optional-workspace denial even when the owner remains readable.
 #[must_use]
@@ -96,6 +99,14 @@ pub(crate) fn handle_reader_ui_with(
     if matches!(intent, I::PreviousPage | I::NextPage) {
         return ReaderUiResult {
             work: ReaderUiWork::Turn(action),
+            menu,
+        };
+    }
+    #[cfg(feature = "hub-demo")]
+    if intent == I::HubGo {
+        tracker.pause(now);
+        return ReaderUiResult {
+            work: ReaderUiWork::Go(ui.offered),
             menu,
         };
     }

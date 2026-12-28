@@ -29,6 +29,12 @@ pub(super) fn select(ui: &mut Application<'_>, reader: &mut impl Reader, index: 
                     ui.app.settings_row = *row;
                 }
                 DevicePage::SleepScreen if index < 4 => ui.app.list_focus = index,
+                #[cfg(feature = "hub")]
+                DevicePage::Sync if !ui.app.sync_forget => {
+                    let Some(row) = ui.app.sync_setup.rows().get(usize::from(index)) else { return false; };
+                    if !row.selectable() { return false; }
+                    ui.app.list_focus = index;
+                }
                 DevicePage::HolidayOutfits if index < 3 => ui.app.list_focus = index,
                 DevicePage::Developer if index == 0 => {}
                 DevicePage::About if index < 2 => {

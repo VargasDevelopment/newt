@@ -9,6 +9,8 @@ use newt_input_policy::native::UiQueue;
 use newt_native_storage::Authority;
 use newt_reader_ui::{PageNoticeAction, ReaderPanel};
 
+type IdleSnapshot = (Option<newt_reader_ui::ReaderUiState>, Option<&'static [u8]>, bool, bool, u16);
+
 struct ExitMetadataIdle<'a, 'queue> {
     queue: &'a UiQueue<'queue>,
     started: u32,
@@ -146,7 +148,11 @@ impl Runtime {
         #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
         drop(heap);
         super::profile::with_profile(|profile| {
-            let selected = self.prepare_image(home, ui, logical, events, filename, None, profile,
+            let selected = self.prepare_image(home, ui, logical, events,
+                    #[cfg(not(feature = "hub"))] filename,
+                    #[cfg(not(feature = "hub"))] None,
+                    #[cfg(feature = "hub")] Some(filename),
+                    profile,
                 OpenOrigin::Reader).is_ok_and(|digest| {
                 self.selection.publish_candidate(filename, digest, &mut || {}, &mut || {})
             });
@@ -242,6 +248,34 @@ impl Runtime {
         }
     }
 
+    // The restoration key is only needed when a notice expires.
+    #[cfg_attr(feature = "hub", inline(never))]
+    #[cfg_attr(not(feature = "hub"), inline(always))]
+    fn idle_page_notice(&mut self, home: &mut Home<'_>, now: u32) -> Option<bool> {
+        match self.reader_ui.page_notice_action(now) {
+            PageNoticeAction::Repaint(acknowledgement) => {
+                self.save_restoration_ack(home, acknowledgement);
+                Some(true)
+            }
+            PageNoticeAction::Waiting => Some(false),
+            PageNoticeAction::Inactive => None,
+        }
+    }
+
+    // Keep the book view and second UI snapshot off the idle operation's stack.
+    #[cfg_attr(feature = "hub", inline(never))]
+    #[cfg_attr(not(feature = "hub"), inline(always))]
+    fn idle_snapshot(&self, ui: &Application<'_>) -> IdleSnapshot {
+        (self.book().map(|book| book.ui), ui.info.storage(), ui.info.page_save_unconfirmed(),
+            ui.info.battery_known, ui.info.battery_percent)
+    }
+
+    #[cfg_attr(feature = "hub", inline(never))]
+    #[cfg_attr(not(feature = "hub"), inline(always))]
+    fn idle_changed(&self, ui: &Application<'_>, before: &IdleSnapshot) -> bool {
+        *before != self.idle_snapshot(ui)
+    }
+
     pub(super) fn idle_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>,
         delay: &mut u32,
@@ -271,6 +305,8 @@ impl Runtime {
             }
         }
         if ui.app.screen != Screen::EpubReading {
+            #[cfg(feature = "hub")]
+            self.hub.clear_return_offer_fast();
             if ui.app.screen == Screen::Home {
                 self.retry_home_title_image(home, events.queue);
                 if events.queue.pending() { return false; }
@@ -290,21 +326,34 @@ impl Runtime {
             events.action.boundary(crate::reader_action::ActionStage::MarkOpen as u8);
             return self.open_selected_image(home, ui, logical, events, false, OpenOrigin::Background);
         }
-        if ui.app.screen != Screen::EpubReading || !self.opened() { return false; }
+        if ui.app.screen != Screen::EpubReading || !self.opened() {
+            #[cfg(feature = "hub")]
+            self.hub.clear_return_offer_fast();
+            return false;
+        }
         let now = millis();
+        #[cfg(feature = "hub")]
+        if !events.queue.pending() && {
+            #[cfg(feature = "dev-usb")]
+            { home.bus.log.available() == 0 && ui.bridge.background_work_ready() }
+            #[cfg(not(feature = "dev-usb"))]
+            { true }
+        } {
+            if self.hub_dismiss_notice(now) {
+                return true;
+            }
+            if let Some(repaint) = self.hub_return_idle_image(home, ui, logical, events, delay) {
+                return repaint;
+            }
+        }
         if events.queue.pending() { return false; }
         #[cfg(feature = "dev-usb")]
         if home.bus.log.available() > 0 || !ui.bridge.background_work_ready() { return false; }
         // Give the notice its full display interval before starting slow idle work.
-        match self.reader_ui.page_notice_action(now) {
-            PageNoticeAction::Repaint(acknowledgement) => {
-                self.save_restoration_ack(home, acknowledgement);
-                return true;
-            }
-            PageNoticeAction::Waiting => return false,
-            PageNoticeAction::Inactive => {}
-        }
+        if let Some(repaint) = self.idle_page_notice(home, now) { return repaint; }
         if !self.idle.reading_ready(ui.app.screen, ui.displayed.generation, now) { return false; }
+        #[cfg(feature = "hub")]
+        if let Some(repaint) = self.hub_idle_image(home, ui, logical, events) { return repaint; }
         let checkpoint_at = self.last_progress.get();
         let due = now.wrapping_sub(checkpoint_at) >= self.checkpoint_interval(now);
         #[cfg(feature = "embedded-sample")]
@@ -346,8 +395,7 @@ impl Runtime {
             self.last_progress.set(now);
         }
         if !due && self.service_metadata_image(home, ui, events) { return false; }
-        let before = (self.book().map(|book| book.ui),
-            ui.info.storage(), ui.info.page_save_unconfirmed(), ui.info.battery_known, ui.info.battery_percent);
+        let before = self.idle_snapshot(ui);
         match self.operate_image(home, ui, logical, events, None,
             Some(BookStep::Idle { checkpoint: due, admitted }), false, None, None) {
             Ok(exit) => {
@@ -360,8 +408,7 @@ impl Runtime {
                 } else if !events.queue.pending() {
                     self.publish_title_image(home, events.queue, true);
                 }
-                exit.intent == Some(newt_reader_ui::ReaderUiIntent::Repaint) || before != (self.book().map(|book| book.ui),
-                    ui.info.storage(), ui.info.page_save_unconfirmed(), ui.info.battery_known, ui.info.battery_percent)
+                exit.intent == Some(newt_reader_ui::ReaderUiIntent::Repaint) || self.idle_changed(ui, &before)
             }
             Err(error) => { self.open_failed(error); self.publish_notice_image(ui); true }
         }

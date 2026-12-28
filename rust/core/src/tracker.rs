@@ -138,6 +138,11 @@ pub struct ReadingTracker {
     reading: bool,
     /// Per-open only. A later visit can backfill a missing history label.
     pub title: TitleCapture,
+    /// The reader turned or jumped in this open: Hub Sync's vouch for an
+    /// earlier place. Lives here, in padding, so the Hub build keeps the
+    /// reader memory layout; a new tracker per open resets it.
+    #[cfg(feature = "hub")]
+    navigated: bool,
     interval_start: u32,
     dwell: u32,
     marks: ReadingStatsMarks,
@@ -149,6 +154,8 @@ impl ReadingTracker {
             value: initial,
             reading: false,
             title: TitleCapture::Waiting,
+            #[cfg(feature = "hub")]
+            navigated: false,
             interval_start: 0,
             dwell: 0,
             marks: ReadingStatsMarks::default(),
@@ -206,6 +213,22 @@ impl ReadingTracker {
     /// An intentional page change supplies a position counted by this reader.
     pub fn bind_navigation(&mut self) {
         self.value.counting_model = crate::progress::COUNTING_MODEL;
+    }
+
+    #[cfg(feature = "hub")]
+    pub fn note_reader_move(&mut self) {
+        self.navigated = true;
+    }
+
+    /// A Go lands on the Hub's place, which is not the reader's own move.
+    #[cfg(feature = "hub")]
+    pub fn note_hub_move(&mut self) {
+        self.navigated = false;
+    }
+
+    #[cfg(feature = "hub")]
+    pub fn reader_moved(&self) -> bool {
+        self.navigated
     }
 
     /// Closed intervals only; `now` is deliberately unused.

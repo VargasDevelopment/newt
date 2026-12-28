@@ -12,6 +12,8 @@ import time
 NUMBER = rb'(0|[1-9][0-9]{0,19})'
 SIGNED = rb'(0|-?[1-9][0-9]{0,9})'
 FLAG = rb'([01])'
+HUB_FAILURE = (rb'(?:Kept|Deadline|Url|Client|Connect|Unverified|Closed|Transport|Oversize|Status\([0-9]{3}\)|'
+               rb'Trust\((?:Origin|Pin|Ca|Hostname|UntrustedTime)\))')
 FIRMWARE_ROWS = {
     'sleep_tail_us': re.compile(rb'Sleep tail us: (?P<visible_to_request>%s) (?P<request_to_pre_rails>%s)'
                                 % (NUMBER, NUMBER)),
@@ -94,6 +96,26 @@ FIRMWARE_ROWS = {
     'pc_seal': re.compile(rb'PC seal: idx=(?P<idx>%s) read=(?P<read>%s) crc=(?P<crc>%s) dir=(?P<dir>%s) '
                           rb'sync=(?P<sync>%s) verify=(?P<verify>%s) heap=(?P<heap>%s) largest=(?P<largest>%s) '
                           rb'stack=(?P<stack>%s)' % ((NUMBER,) * 9)),
+    # The private Hub bench image's rows. Every word comes from a closed list.
+    'hub_status': re.compile(rb'Newt Hub boot: status (?P<status>off|pending|active|disabled|newer)'),
+    'hub_stop': re.compile(rb'Newt Hub boot: no (?P<stop>saved Wi-Fi network|credentials \([A-Za-z()]{1,40}\))'),
+    'hub_call': re.compile(rb'Newt Hub boot: join (?P<join>%s), reason (?P<reason>%s), error (?P<error>%s), '
+                           rb'stop-ms (?P<stop_ms>%s), sessions (?P<sessions>%s), kept (?P<kept>%s), '
+                           rb'call (?P<call>None|Some\(Ok\(\(\)\)\)|Some\(Err\(%s\)\))'
+                           % (NUMBER, NUMBER, SIGNED, NUMBER, NUMBER, FLAG, HUB_FAILURE)),
+    'hub_stack': re.compile(rb'Newt Hub stack: base (?P<base>%s), trust (?P<trust>%s), open (?P<open>%s), '
+                            rb'write (?P<write>%s), read (?P<read>%s), frame low (?P<frame_low>%s)' % ((NUMBER,) * 6)),
+    'hub_bench_memory': re.compile(rb'Newt Hub bench memory: (?P<phase>setup-joined|setup-duty|setup-stopped|'
+                                   rb'sync-joined|sync-duty|adoption-sector|adoption-keys) '
+                                   rb'heap-min (?P<heap_min>%s) largest (?P<largest>%s) stack-min (?P<stack_min>%s)'
+                                   % ((NUMBER,) * 3)),
+    'hub_pass': re.compile(rb'Newt Hub pass: (?P<shape>kept|each) calls (?P<calls>%s), ms (?P<ms>%s), end (?P<end>'
+                           rb'Ok\(\(\)\)|Err\(%s\))' % (NUMBER, NUMBER, HUB_FAILURE)),
+    'hub_sim': re.compile(rb'Newt Hub sim: (?P<step>provisioned|Setup|Activate|Off|Forget|Clean) '
+                          rb'(?P<result>(?:(?:Ok|Err|Refused|ForgetReport|Saved|NotSaved|Unconfirmed|unavailable|journal|key|'
+                          rb'removed|RadioOn|Uncertain|Status|Attempt|Key|Sealed|Newer|WarnSoleAuthority|[01])[(){}:, ]*){1,12})'),
+    'update_stack': re.compile(rb'Newt update mode stack: lowest free Some\((?P<low>%s)\)' % NUMBER),
+    'restart': re.compile(rb'Newt restarting into (?P<into>Newt)'),
 }
 MAX_FIRMWARE_ROWS = 256
 MAX_LISTEN_SECONDS = 600

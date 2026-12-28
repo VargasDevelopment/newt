@@ -12,7 +12,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +22,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 HOST = 'x86_64-unknown-linux-gnu'
 sys.path.insert(0, str(ROOT / 'tools'))
+import optional_dependencies
 from host_common import crypto_flags
 
 # Ordered by crate layer so firmware/ controls reuse the clean library graph
@@ -351,7 +351,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='run-', dir=scratch) as directory:
         output = Path(directory)
         workspace = output / 'rust'
-        shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+        optional_dependencies.copy_rust(ROOT / 'rust', workspace)
         (output / 'logs').mkdir()
         run = support.Run(output / 'logs', support.verify_tools(), setup_deadline)
         # Keep RUSTFLAGS constant across positive and mutated builds so Cargo

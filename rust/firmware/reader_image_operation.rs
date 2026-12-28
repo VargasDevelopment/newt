@@ -22,7 +22,7 @@ impl Authority for Cancel<'_, '_> {
 
 impl Runtime {
     pub(super) fn operate_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
-        logical: &mut Frame, events: &mut Events<'_, '_>, opening: Option<super::drive::Opening<'_>>, step: Option<BookStep>,
+        logical: &mut Frame, events: &mut Events<'_, '_>, opening: Option<&super::drive::Opening<'_>>, step: Option<BookStep>,
         paint_first: bool, profile: Option<&ReaderWorkProfile>,
         sleep_extras: Option<&newt_device_ui::SleepExtras>,
     ) -> Result<BookExit, BookFailure> {
@@ -38,13 +38,15 @@ impl Runtime {
     }
 
     fn operate_image_core(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
-        logical: &mut Frame, events: &mut Events<'_, '_>, opening: Option<super::drive::Opening<'_>>, step: Option<BookStep>,
+        logical: &mut Frame, events: &mut Events<'_, '_>, opening: Option<&super::drive::Opening<'_>>, step: Option<BookStep>,
         paint_first: bool, profile: Option<&ReaderWorkProfile>,
         sleep_extras: Option<&newt_device_ui::SleepExtras>, cache_only: bool,
     ) -> Result<BookExit, BookFailure> {
-        let indexed = opening.as_ref().map(|opening| &opening.indexed);
+        #[cfg(feature = "hub")]
+        let seeded = self.statistics.condition == reader_book::StatsCondition::Seeded;
+        let indexed = opening.map(|opening| &opening.indexed);
         let initialize = indexed.is_some();
-        let opened_at = opening.as_ref().map(|opening| opening.at);
+        let opened_at = opening.map(|opening| opening.at);
         if matches!(step, Some(BookStep::Save | BookStep::ReflowCheckpoint { .. })) {
             self.selection.retire_checkpoint_metadata();
         }
@@ -69,14 +71,13 @@ impl Runtime {
             && self.selection.selection_verified(&mut || true);
         let card_missing = self.selection.flags() & flag::CARD_MISSING != 0;
         let mut accepted = self.selection.flags() & flag::ACCEPTED_OPEN_OWED != 0;
-        let accepted_save = opening.as_ref().is_some_and(|opening| opening.accepted_save)
+        let accepted_save = opening.is_some_and(|opening| opening.accepted_save)
             && self.selection.flags() & flag::TITLE_DEFERRED == 0;
         let digest = *self.selection.digest();
         let book_identity = self.selection.book_id();
-        let name = self.selection.identity().filename;
-        let filename = newt_core::library_name::name_bytes(&name)
-            .and_then(|name| core::str::from_utf8(name).ok()).ok_or(BookFailure::Source)?;
-        if !newt_core::library_catalog::listable(&name) { return Err(BookFailure::Source); }
+        if !newt_core::library_catalog::listable(&self.selection.identity().filename) {
+            return Err(BookFailure::Source);
+        }
         let renew = initialize || matches!(step, Some(BookStep::Action(_)));
         let saved = self.recovery.as_ref().map_or(self.saved, |pending| *pending.progress());
         let policy = self.restore_policy_image();
@@ -133,7 +134,9 @@ impl Runtime {
             let idle_cancel = Cancel(&duty,
                 matches!(step, Some(BookStep::Idle { .. })).then_some(&idle_pending as &dyn Fn() -> bool));
             let producer = super::producer::Poll { duty: &duty, clock, queue,
-                console: &*scope.bus.log, view_valid, card_missing,
+                #[cfg(feature = "dev-usb")]
+                console: &*scope.bus.log,
+                view_valid, card_missing,
                 power: &power, checkpoint_due: &checkpoint_due,
                 battery: &battery, began: Cell::new(clock.millis()) };
             let entry = |began| producer.entry(began);
@@ -185,16 +188,20 @@ impl Runtime {
                 (generation == scope.bus.panel.sd_mount_generation()).then_some(name)
             });
             let request = BookRequest {
-                filename, digest,
+                digest,
                 identity: book_identity, saved, policy, info: &info, cancel: &idle_cancel,
                 input_pending: &|| queue.pending(),
                 opening_presence,
-                session_checkpoint: opening.as_ref().is_some_and(|opening| opening.session_checkpoint),
+                session_checkpoint: opening.is_some_and(|opening| opening.session_checkpoint),
                 now: millis, sleep: scene.as_ref(), zone: scope.clock.zone() };
             let run_turn = |prepared| super::drive::Turn { indexed, paint_first, accepted_save,
                 step, settings, cache_only, open: if initialize && prepared { PhysicalOpen::Prepared }
                     else { PhysicalOpen::Selected { digest, spine: saved.locator.spine } } };
             let Some(context) = context.as_mut() else {
+                // Only the temporary route needs the filename. The live
+                // session already owns its route key.
+                let filename = newt_core::library_name::name_bytes(&selection.identity().filename)
+                    .and_then(|name| core::str::from_utf8(name).ok()).ok_or(BookFailure::Source)?;
                 let mut key = [0; 64];
                 let key = reader_book::route_key(filename, &mut crate::reader_hash::PackageHasher::from_live_sdk(),
                     &mut key).ok_or(BookFailure::Route)?;
@@ -290,6 +297,12 @@ impl Runtime {
                 }).map_err(|_| BookFailure::Revision)?
             }).map_err(|_| BookFailure::Source)?
         }).map_err(|_| BookFailure::Source).and_then(|result| result));
+        // The reader can seed before Home ever gets an idle turn. Fence
+        // that ledger once the book has released its storage loan.
+        #[cfg(feature = "hub")]
+        if !seeded && self.statistics.condition == reader_book::StatsCondition::Seeded {
+            Self::mount_stats(home, ui);
+        }
         if initialize && accepted_save && result.is_ok() { self.selection.retire_checkpoint_metadata(); }
         if producer_metadata_owed || (matches!(step, Some(BookStep::Idle { checkpoint: true, .. }))
             && self.checkpoint.result().progress == reader_book::checkpoint::Outcome::Verified) {

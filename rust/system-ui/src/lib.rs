@@ -1,6 +1,9 @@
 //! Shared non-reader shell, system bar, buttons and sleep frost. MIT; Inter OFL-1.1.
 #![no_std]
 #![forbid(unsafe_code)]
+#[cfg(feature = "hub")]
+extern crate newt_hub_mark;
+
 mod contract;
 mod data;
 mod layout;
@@ -220,10 +223,16 @@ impl<'a, Targets: HitTargetSink> SystemPage<'a, Targets> {
     /// text can run to its bottom keeps `CONFIRM_ROW_SPACE` free for it.
     #[inline(always)]
     pub fn confirm_row(&mut self, label: &[u8], top: impl FnOnce() -> i32) {
+        self.action_row(label, Action::Activate, top);
+    }
+
+    /// Touch equivalent of a single labelled button, with no selection index.
+    #[inline(always)]
+    pub fn action_row(&mut self, label: &[u8], action: Action, top: impl FnOnce() -> i32) {
         if layout::SHELL.touch_actions {
             let rect = Card { x: self.area.left, y: top(), width: self.area.width, height: TOUCH_BUTTON_HEIGHT };
             let style = if self.canvas.shows_navigation_focus() { ButtonStyle::Filled } else { ButtonStyle::Outline };
-            self.touch_button(rect, label, style, Action::Activate, None);
+            self.touch_button(rect, label, style, action, None);
         }
     }
 }

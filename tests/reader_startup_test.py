@@ -13,6 +13,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import gate_tier
+import optional_dependencies
 
 
 def load(name, path):
@@ -375,7 +376,7 @@ def in_sealed_copy(prove, evidence):
         original = support.SourceSeal(ROOT / 'rust')
         header = ROOT / 'rust/firmware/native/firmware_version.h'
         header_before = header.read_bytes()
-        shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+        optional_dependencies.copy_rust(ROOT / 'rust', workspace)
         sealed = support.SourceSeal(sources)
         class SealedRun(support.Run):
             def run(self, *args, **kwargs):

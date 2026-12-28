@@ -42,6 +42,13 @@ pub unsafe fn snapshot_before_board() -> Result<BootSnapshot, SnapshotError> {
             deep_wake: boot.deep_sleep_reset != 0,
             software_reset: boot.reset == Boot::SOFTWARE_RESET,
             gpio_wake: boot.wake == Boot::GPIO_WAKE,
+            // Known only after the request word is taken.
+            #[cfg(feature = "hub")]
+            hub_return: false,
+            #[cfg(feature = "hub")]
+            hub_result: newt_core::update_mode_request::HubSyncResult::None,
+            #[cfg(feature = "hub")]
+            hub_settings: false,
         })
     };
     // SAFETY: caller grants the two sole retained owners for this short loan.
@@ -87,6 +94,9 @@ impl<L: core::fmt::Write, N: crate::nvs::Native, P: crate::home_startup::CardPor
         self.bus.board.with_retained(|mut words| words.write_sd_resume(|out| identity.write_words(out)))
     }
 
+    // SAFETY: only a unique .text.* input section name, which the linker places
+    // with all other code, so the Hub's size build keeps this boundary whole.
+    #[cfg_attr(feature = "hub", unsafe(link_section = ".text.newt_write_retained_sleep"))]
     pub fn write_retained_sleep(&mut self, record: &SleepRecord) -> Result<(), RetainedError> {
         self.bus.board.with_retained(|mut words| words.write_sleep(|out| *out = record.words()))
     }

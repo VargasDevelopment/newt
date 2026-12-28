@@ -18,11 +18,11 @@ import sys
 import time
 
 from bench_candidate import Candidate, json_bytes, other_image, partition_layout, require, sha, write_span
-from bench_device import Device, factory_selection
+from bench_device import CONFIRM_SECONDS, Device, HELLO_BUDGET, settled_selection
 from daily_firmware import A4_WIFI_UPDATE
 from update_publish import newt_manifest
 from device_profiles import A4, PROFILES, X3, target_argument
-from bench_lease import lease_unit, load_identity, save
+from bench_lease import lease_unit, load_identity, require_reader_a, save
 import x3_slots
 from x3_slots import HEAD, OTADATA_SIZE
 OTHER_RECORD = 'other.json'  # install-other's record of what it wrote, for restore-other
@@ -64,7 +64,7 @@ def read_layout(device, repair=False):
     ota = device.read(profile.otadata, OTADATA_SIZE)
     heads = [device.read(offset, HEAD) for offset in profile.slots]
     if profile == A4:
-        factory_selection(ota)
+        settled_selection(ota)
     return ota, x3_slots.decide(ota, heads, repair, profile)
 
 
@@ -218,41 +218,51 @@ def install(device, session, identity, candidate, step, unit, action='install', 
     # The port stays open through the reset and the handshake: reopening it
     # resets the X3 again, and a second boot before Newt confirms the new
     # selection makes the rollback bootloader abort it (docs/UPDATES.md, "Slots").
-    step('reset', device.reset)
+    # An X3 image without DEV USB cannot say when it is ready, so it gets the
+    # whole HELLO budget, armed by the reset itself.
+    silent = action != 'boot-other' and not candidate.bridge
+    step('reset', lambda: device.reset(HELLO_BUDGET if silent and profile != A4 else CONFIRM_SECONDS))
     written = ([fallback[0]] if fallback else []) + ([] if boot_only else [start]) + \
         ([selection[0]] if selection else [])
     result = {'slots': layout.report(ota), 'selection_after': layout.report(expected)['selection'],
               'written': [hex(offset) for offset in written]}
     if returns_to is not None:
         result['first_boot_fallback'] = f'app{returns_to} ({layout.images[returns_to].kind})'
-    if profile == A4 and action != 'boot-other':
-        result.update(factory_boot(device, step, target, expected, image))
-        if not boot_only:
+    if silent and (selection or profile == A4):
+        result.update(readback_boot(device, step, target, expected, image))
+        if profile == A4 and not boot_only:
             result['from_version'] = layout.images[layout.boot].newt_version
-    elif action != 'boot-other':
+    elif action != 'boot-other' and not silent:
         result['boot'] = step('boot-hello-status-diag', lambda: device.hello(candidate.build))
     else:
+        # A selection that was VALID before this reset cannot prove this boot.
         step('confirm-window', device.confirm_window)
-        result['boot'] = {'hello': 'not available: another firmware; boot identity unconfirmed'}
+        reason = 'already selected' if silent else 'another firmware'
+        result['boot'] = {'hello': f'not available: {reason}; boot identity unconfirmed'}
     return result
 
 
-def factory_boot(device, step, target, expected, image):
-    """The shipping A4 has no bridge. Observe Home before re-entering download mode."""
-    step('factory-confirm-window', device.confirm_window)
+def readback_boot(device, step, target, expected, image):
+    """Boot proof for an image with no DEV USB bridge: Newt confirms its
+    selection at its first finished screen, so a fresh selection reads back
+    VALID only if this image got there. Entering download mode before that
+    aborts a healthy first boot, so an A4 also needs Home reported first."""
+    profile = device.profile
+    step('readback-confirm-window', device.confirm_window)
     device.close()
-    require(input('Type HOME if the A4 reached Home on this boot: ') == 'HOME', 'Home was not confirmed')
-    step('factory-reconnect', device.connect)
-    ota = step('factory-selection', lambda: device.read(A4.otadata, OTADATA_SIZE))
-    current = factory_selection(ota)
-    selected = factory_selection(expected)
+    if profile == A4:
+        require(input('Type HOME if the A4 reached Home on this boot: ') == 'HOME', 'Home was not confirmed')
+    step('readback-reconnect', device.connect)
+    ota = step('readback-selection', lambda: device.read(profile.otadata, OTADATA_SIZE))
+    current = settled_selection(ota)
+    selected = settled_selection(expected)
     require(current.state == x3_slots.STATE_VALID and current.seq == selected.seq
-            and x3_slots.boot_slot(ota) == target, 'Expected the selected A4 slot to be VALID')
-    actual = step('factory-image', lambda: device.read(A4.slots[target], len(image)))
-    require(actual == image, 'Selected A4 slot differs from the candidate')
-    step('factory-reset', device.reset)
-    return {'boot': 'VALID', 'boot_proof': 'factory-slot-readback', 'home': True,
-            'running_slot': f'app{target}', 'bin_sha256': sha(actual)}
+            and x3_slots.boot_slot(ota) == target, 'Expected the selected slot to be VALID')
+    actual = step('readback-image', lambda: device.read(profile.slots[target], len(image)))
+    require(actual == image, 'Selected slot differs from the candidate')
+    step('readback-reset', device.reset)
+    proof = {'boot_proof': 'factory-slot-readback', 'home': True} if profile == A4 else {'boot_proof': 'slot-readback'}
+    return {'boot': 'VALID', **proof, 'running_slot': f'app{target}', 'bin_sha256': sha(actual)}
 
 
 def installed_other(source, identity):
@@ -364,6 +374,8 @@ def main():
                         help='Owner-made root-owned udev rule for this unit; default is the bench rule')
     parser.add_argument('--repair-invalid', action='store_true',
                         help='install/restore into an unreadable slot beside the running, confirmed Newt')
+    parser.add_argument('--reader-a', action='store_true', help='require the leased Reader A identity')
+    parser.add_argument('--private-hub', action='store_true', help='Reader A only: accept private Hub receipts')
     args = parser.parse_args()
     needs = {'slots': (), 'install-other': ('candidate', 'image_sha256'), 'restore-other': ('source',)}
     need = needs.get(args.action, ('candidate', 'manifest_sha256'))
@@ -379,9 +391,14 @@ def main():
     os.umask(0o077)
     started = time.monotonic()
     identity = load_identity(args.identity_rule)
+    if args.reader_a or args.private_hub:
+        require_reader_a(identity)
+    if args.private_hub and args.manifest_sha256 is None:
+        parser.error('--private-hub requires a manifest-pinned private image')
     candidate = image = restore = None
     if args.manifest_sha256 is not None:
-        candidate = Candidate(args.candidate, args.manifest_sha256, profile)  # Hold checked bytes in memory through the write.
+        # Hold checked bytes in memory through the write.
+        candidate = Candidate(args.candidate, args.manifest_sha256, profile, private_hub=args.private_hub)
         if profile == A4:
             if args.action != 'boot-other':
                 require(sys.stdin.isatty(), 'A4 Home confirmation needs an interactive terminal')

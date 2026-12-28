@@ -1,0 +1,218 @@
+{
+  "resources": {
+    "flash_bytes": 4497408,
+    "ram_bytes": 124096,
+    "wifi_lent_bytes": 22528,
+    "stack_bytes": {
+      "rust/firmware/native/entry.cpp::void loop()": 0,
+      "rust/firmware/native/entry.cpp::void setup()": 16,
+      "rust/target-expat/native/xml_budget.cpp::XML_ParserStruct* __wrap_XML_ParserCreate(const XML_Char*)": 32,
+      "rust/target-expat/native/xml_budget.cpp::void* {anonymous}::resize(void*, std::size_t)": 48,
+      "rust/firmware/reader_image_open.rs::newt_app_image::reader_image::open::<impl newt_app_image::reader_image::Runtime>::open_selected_profile": 496,
+      "rust/firmware/native/update_https.cpp::HubSession* {anonymous}::hubSession()": 16,
+      "rust/firmware/native/update_https.cpp::bool nhub_quiet(void*)": 32,
+      "rust/firmware/native/update_https.cpp::esp_err_t {anonymous}::hubAttach(void*)": 16,
+      "rust/firmware/native/update_https.cpp::int nhub_connect(void*, int)": 48,
+      "rust/firmware/native/update_https.cpp::int nhub_read(void*, uint8_t*, std::size_t)": 16,
+      "rust/firmware/native/update_https.cpp::int nhub_write(void*, const uint8_t*, std::size_t)": 16,
+      "rust/firmware/native/update_https.cpp::int {anonymous}::hubVerify(void*, mbedtls_x509_crt*, int, uint32_t*)": 32,
+      "rust/firmware/native/update_https.cpp::void nh_tls_construct(void*)": 16,
+      "rust/firmware/native/update_https.cpp::void nhub_close(void*)": 16,
+      "rust/firmware/native/update_https.cpp::void nhub_wait(void*, bool, uint32_t)": 48,
+      "rust/firmware/native/update_https.cpp::void {anonymous}::hubNamed(const char*, const ip_addr_t*, void*)": 16,
+      "rust/firmware/native/update_https.cpp::void* nhub_open(const char*, std::size_t, uint16_t, void*)": 48,
+      "rust/salamander/board/native/p256.h::bool nb_p256_sign(const uint8_t*, const uint8_t*, nb_p256_fill, void*, nb_p256_fill, void*, uint8_t*)": 224,
+      "rust/salamander/board/native/p256.h::int nb_p256_point(const uint8_t*)": 160,
+      "rust/salamander/board/native/p256.h::int nb_p256_verify(const uint8_t*, const uint8_t*, const uint8_t*)": 160,
+      "rust/salamander/board/native/p256.h::int p256::decode(Curve&, Point&, const uint8_t*)": 32,
+      "rust/salamander/board/native/p256.h::void nb_p256_scrub()": 2560
+    }
+  },
+  "founder_flash_bytes": 4538368,
+  "records": {
+    "regional-dev-usb-hub flash_bytes": {
+      "source_revision": "4880c18ead09b76adff2772681c0dda2831a26a3",
+      "before": null,
+      "after": 4497408,
+      "reason": "The clean --clean --hub-founder --health-report build at 4880c18e (NEWT-362 Reading Stats Sync integrated onto 640a19fa) measured 4,472,608 B flash (+21,104 B over 640a19fa's 4,451,504 B; +19,488 B over the prior 4,453,120 B Hub ceiling), 123,136 B resident RAM (+0 B), 300 B RTC (+0 B), 22,528 B Wi-Fi lent (+0 B), and unchanged selected stacks. X3 Hub-off measured 4,152,112 B flash (+0 B) and 124,064 B RAM (+0 B). Raised only the private X3 Hub/Founder flash ceiling to 4,497,408 B (0x44a000, 4 KiB sector-aligned), providing 24,800 B (24.22 KiB) of modest margin while leaving 2,543,840 B (2.43 MiB) free in the 7,016,448 B usable X3 app1 slot (3,326,176 B raw free in 0x770000). Public Hub-off ceilings and memory floors are untouched.",
+      "reviewer": "Owner direction 2026-12-16; Slot 590",
+      "owner_approval": "Owner direction 2026-12-16 approving a modest increase to the X3 Founder-only flash cap for NEWT-362 Stats Sync based on the measured image plus sensible margin while keeping Hub-off builds and public ceilings unchanged."
+    },
+    "regional-dev-usb-hub ram_bytes": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 124096,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub wifi_lent_bytes": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 22528,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/entry.cpp::void loop()": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 0,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/entry.cpp::void setup()": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 16,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/target-expat/native/xml_budget.cpp::XML_ParserStruct* __wrap_XML_ParserCreate(const XML_Char*)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 32,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/target-expat/native/xml_budget.cpp::void* {anonymous}::resize(void*, std::size_t)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 48,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/reader_image_open.rs::newt_app_image::reader_image::open::<impl newt_app_image::reader_image::Runtime>::open_selected_profile": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 496,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/update_https.cpp::HubSession* {anonymous}::hubSession()": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 16,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/update_https.cpp::bool nhub_quiet(void*)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 32,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/update_https.cpp::esp_err_t {anonymous}::hubAttach(void*)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 16,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/update_https.cpp::int nhub_connect(void*, int)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 48,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/update_https.cpp::int nhub_read(void*, uint8_t*, std::size_t)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 16,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/update_https.cpp::int nhub_write(void*, const uint8_t*, std::size_t)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 16,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/update_https.cpp::int {anonymous}::hubVerify(void*, mbedtls_x509_crt*, int, uint32_t*)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 32,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/update_https.cpp::void nh_tls_construct(void*)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 16,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/update_https.cpp::void nhub_close(void*)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 16,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/update_https.cpp::void nhub_wait(void*, bool, uint32_t)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 48,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/update_https.cpp::void {anonymous}::hubNamed(const char*, const ip_addr_t*, void*)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 16,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/firmware/native/update_https.cpp::void* nhub_open(const char*, std::size_t, uint16_t, void*)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 48,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/salamander/board/native/p256.h::bool nb_p256_sign(const uint8_t*, const uint8_t*, nb_p256_fill, void*, nb_p256_fill, void*, uint8_t*)": {
+      "source_revision": "f4ebaf9c1ee06a847373154ffc911a1cba9a73f1",
+      "before": null,
+      "after": 224,
+      "reason": "The signer now takes a fill callback and context for the nonces and for the blinding, so its frame is measured under its new parameters: 224 B, where the retired key measured 208 B. Clean firmware-build.py --clean --health-report --hub build of f4ebaf9's firmware sources.",
+      "reviewer": "Lead accepted feat/hub-health 3bf5b8a and asked for this re-measurement; the new figures are pending Lead review"
+    },
+    "regional-dev-usb-hub rust/salamander/board/native/p256.h::int nb_p256_point(const uint8_t*)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 160,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/salamander/board/native/p256.h::int nb_p256_verify(const uint8_t*, const uint8_t*, const uint8_t*)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 160,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/salamander/board/native/p256.h::int p256::decode(Curve&, Point&, const uint8_t*)": {
+      "source_revision": "ef16c47903209462f188bae1cf4172ba0b5c7753",
+      "before": null,
+      "after": 32,
+      "reason": "First Hub variant ceilings, set to the measurement of a clean firmware-build.py --clean --health-report --hub build of this tree; its firmware sources are ef16c47's and only tools and tests differ. Flash 4,142,576 B: +70,352 B over hub-off of this tree (4,072,224 B) and +73,008 B over release v0.8.0 (4,069,568 B). RAM 124,096 B, RTC 300 B and lent Wi-Fi RAM 22,528 B: each +0 B over hub-off. Stacks: the five selected frames of the one firmware build, plus the 18 C++ frames that are new or larger with the Hub. Rust Hub frames and call chains are not measured. Default ceilings, floors and records are unchanged.",
+      "reviewer": "Pending Lead review"
+    },
+    "regional-dev-usb-hub rust/salamander/board/native/p256.h::void nb_p256_scrub()": {
+      "source_revision": "f4ebaf9c1ee06a847373154ffc911a1cba9a73f1",
+      "before": null,
+      "after": 2560,
+      "reason": "The scrub now covers 2,560 B, so it holds the deepest chain a signature opens with the caller's blinding (1,984 B by the static walk of the last image that signs). Measured 2,560 B by a clean firmware-build.py --clean --health-report --hub build of f4ebaf9's firmware sources; body, proof, sign and this scrub were measured by a simulator probe of the same signing code at 10,332 B free after the 128 B interrupt frame, against the 5,212 B stop. The earlier before value was dropped when the Hub history was squashed onto main.",
+      "reviewer": "Lead accepted feat/hub-health 3bf5b8a and asked for this re-measurement; the new figures are pending Lead review"
+    },
+    "regional-dev-usb-hub-founder flash_bytes": {
+      "source_revision": "032897ada9af22b94cb28dcd192a5f54b262d502",
+      "before": null,
+      "after": 4538368,
+      "reason": "First flash ceiling of the X3 Founder build alone (hub without dev-usb), which until now met the Hub ceiling of 4,497,408 B. The clean --clean --hub-founder --health-report build at 032897ad measured 4,513,168 B, 15,760 B over that ceiling. 4,538,368 B (0x454000) is the measurement plus 24 KiB, rounded up to a 4 KiB sector: 40,960 B over the Hub ceiling, with 25,200 B of headroom. The usable X3 app slot is 7,016,448 B, so the measured image leaves 2,503,280 B free there. The DEV Hub build measured 4,577,808 B and still fails its unchanged 4,497,408 B ceiling by 80,400 B. RAM, lent Wi-Fi RAM and stack ceilings are the Hub's own, and public and A4 ceilings and memory floors are unchanged.",
+      "reviewer": "Owner approval 2026-12-26; Slot 684",
+      "owner_approval": "Owner approved 4,538,368 B (0x454000) for the private X3 Founder build only on 2026-12-26 at 08:19 CT."
+    }
+  }
+}

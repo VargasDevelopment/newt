@@ -20,13 +20,15 @@ pub enum Screen { #[default] Home, Reading, Device, Sleeping, EpubReading, TinyA
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // 4 was Reading statistics, now Screen::Stats; the app policy oracle pins these numbers.
-pub enum DevicePage { Settings, Diagnostics, About, FirstNewt, FirmwareSwitch = 5, WhatsNew, SleepScreen, Developer, HolidayOutfits }
+pub enum DevicePage { Settings, Diagnostics, About, FirstNewt, FirmwareSwitch = 5, WhatsNew, SleepScreen, Developer, HolidayOutfits, #[cfg(feature = "hub")] Sync }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AboutView { #[default] Closed, Version, WhatsNewRow, WhatsNew, Updated }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsRow { #[default] TimeZone, TimeFormat, SleepScreen, Diagnostics, Apps, FirmwareSwitch, Update, Wifi, About, QuickStart,
+    #[cfg(feature = "hub")]
+    Sync,
     #[cfg(feature = "a4")]
     Frontlight,
 }
@@ -34,18 +36,67 @@ pub enum SettingsRow { #[default] TimeZone, TimeFormat, SleepScreen, Diagnostics
 // Harnesses may select the A4 profile without this crate's rows.
 const _: () = assert!(!cfg!(feature = "a4") || crate::settings_contract::supported_here(&crate::settings_contract::FRONTLIGHT));
 impl SettingsRow {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 10 + cfg!(feature = "hub") as usize] = [
         Self::TimeZone, Self::TimeFormat, Self::SleepScreen, Self::Diagnostics, Self::Apps,
         #[cfg(not(feature = "a4"))]
         Self::FirmwareSwitch,
         Self::Update, Self::Wifi, Self::About, Self::QuickStart,
+        #[cfg(feature = "hub")]
+        Self::Sync,
         #[cfg(feature = "a4")]
         Self::Frontlight,
     ];
 }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SettingsNotice { #[default] None, Saved, SaveFailed, FormatSaved, FormatSaveFailed, UpdateNotStarted, WifiNotStarted, SleepProgressSaveFailed, SleepWeekSaveFailed, SleepHabitSaveFailed, QuickStartSaveFailed, TestBuildsSaveFailed, HolidayHalloweenSaveFailed, HolidayThanksgivingSaveFailed, HolidayChristmasSaveFailed, QuickStartNoCard }
+pub enum SettingsNotice { #[default] None, Saved, SaveFailed, FormatSaved, FormatSaveFailed, UpdateNotStarted, WifiNotStarted, SleepProgressSaveFailed, SleepWeekSaveFailed, SleepHabitSaveFailed, QuickStartSaveFailed, TestBuildsSaveFailed, HolidayHalloweenSaveFailed, HolidayThanksgivingSaveFailed, HolidayChristmasSaveFailed, QuickStartNoCard, #[cfg(feature = "hub")] SyncNotStarted }
+
+#[cfg(feature = "hub")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SyncSetup {
+    #[default]
+    Available,
+    Main,
+    /// Legacy Suite 1 main Newt eligible for atomic `kind = 8` upgrade to Suite 2.
+    MainUpgrade,
+    On,
+    Off,
+    Unavailable,
+    Details,
+}
+
+#[cfg(feature = "hub")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncRow { SetUp, Join, Add, Forget, Remove, Upgrade, Restore, On, Off, Unavailable }
+
+#[cfg(feature = "hub")]
+impl SyncRow {
+    pub const fn selectable(self) -> bool {
+        !matches!(self, Self::On | Self::Off | Self::Unavailable)
+    }
+}
+
+#[cfg(feature = "hub")]
+impl SyncSetup {
+    // Only the first row can be a status. Keep its index for touch targets.
+    pub const fn first_action(self) -> u8 {
+        (!self.rows()[0].selectable()) as u8
+    }
+
+    // Button focus, painted targets and restart requests share these indices.
+    pub const fn rows(self) -> &'static [SyncRow] {
+        use SyncRow::*;
+        match self {
+            Self::Available => &[SetUp, Join, Forget],
+            Self::Main => &[Add, Forget, Remove],
+            Self::MainUpgrade => &[Add, Forget, Remove, Upgrade],
+            Self::Details => &[Restore, Forget],
+            Self::On => &[On, Forget],
+            Self::Off => &[Off, Forget],
+            Self::Unavailable => &[Unavailable, Forget],
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AppState {
@@ -68,6 +119,12 @@ pub struct AppState {
     pub zone_list_open: bool,
     pub list_focus: u8,
     pub settings_notice: SettingsNotice,
+    #[cfg(feature = "hub")]
+    pub sync_setup: SyncSetup,
+    #[cfg(feature = "hub")]
+    pub sync_forget: bool,
+    #[cfg(feature = "hub")]
+    pub sync_tag: Option<u16>,
 }
 
 impl AppState {
@@ -104,6 +161,8 @@ pub fn sleep_destination(screen: Screen) -> Screen {
     if screen == Screen::EpubReading { screen } else { Screen::Home }
 }
 fn close_device(state: &mut AppState) {
+    #[cfg(feature = "hub")]
+    { state.sync_forget = false; }
     state.first_newt = false;
     state.unlock_presses = 0;
     state.developer = false;
@@ -123,6 +182,8 @@ pub fn device_page(state: &AppState) -> DevicePage {
     else if state.about != AboutView::Closed { DevicePage::About }
     else if !state.row_open { DevicePage::Settings }
     else { match state.settings_row {
+        #[cfg(feature = "hub")]
+        SettingsRow::Sync => DevicePage::Sync,
         SettingsRow::FirmwareSwitch => DevicePage::FirmwareSwitch,
         SettingsRow::SleepScreen => if state.holiday_outfits { DevicePage::HolidayOutfits } else { DevicePage::SleepScreen },
         _ => DevicePage::Diagnostics,
@@ -137,6 +198,11 @@ fn settings(state: &mut AppState, action: Action) -> bool {
         Action::Activate if matches!(state.settings_row, SettingsRow::SleepScreen | SettingsRow::Diagnostics) => {
             state.row_open = true;
             state.list_focus = 0;
+        }
+        #[cfg(feature = "hub")]
+        Action::Activate if state.settings_row == SettingsRow::Sync => {
+            state.row_open = true;
+            state.list_focus = state.sync_setup.first_action();
         }
         Action::Activate if state.settings_row == SettingsRow::About => {
             state.about = AboutView::Version;
@@ -309,6 +375,12 @@ pub fn dispatch(state: &mut AppState, action: Action) -> bool {
     if state.screen == Screen::QuickStart { return false; }
     if state.screen == Screen::Device {
         let page = device_page(state);
+        #[cfg(feature = "hub")]
+        if page == DevicePage::Sync && state.sync_forget && action == Action::Back {
+            state.sync_forget = false;
+            state.settings_notice = SettingsNotice::None;
+            return true;
+        }
         if action == Action::Back && state.about == AboutView::Updated {
             state.screen = Screen::Home;
             close_device(state);
@@ -337,6 +409,17 @@ pub fn dispatch(state: &mut AppState, action: Action) -> bool {
         if page == DevicePage::FirstNewt { return first_newt(state, action); }
         if page == DevicePage::SleepScreen { return sleep_screen(state, action); }
         if page == DevicePage::HolidayOutfits { return holiday_outfits(state, action); }
+        #[cfg(feature = "hub")]
+        if page == DevicePage::Sync && !state.sync_forget {
+            let last = state.sync_setup.rows().len() as u8 - 1;
+            // The list's ends stop, as the rail hides Up and Down there.
+            match action {
+                Action::Previous if state.list_focus > state.sync_setup.first_action() => state.list_focus -= 1,
+                Action::Next if state.list_focus < last => state.list_focus += 1,
+                _ => return false,
+            }
+            return true;
+        }
         if action == Action::Activate && page == DevicePage::Diagnostics {
             state.about = AboutView::Version;
             state.about_presses = 0;
@@ -402,9 +485,46 @@ pub fn leave_quick_start(state: &mut AppState, to_settings: bool) {
     close_device(state);
 }
 
+/// Settings at its Sync row, for a boot that starts there. Back then finds
+/// Settings focused on Home, as it does when Settings was opened from Home.
+#[cfg(feature = "hub")]
+pub fn open_sync_settings(state: &mut AppState) {
+    state.screen = Screen::Device;
+    state.selected = HomeSection::Settings as u32;
+    state.settings_row = SettingsRow::Sync;
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Action, Screen};
+
+    #[cfg(feature = "hub")]
+    #[test]
+    fn sync_focus_stops_on_the_last_available_action() {
+        use super::{AppState, SettingsRow, SyncRow::*, SyncSetup, dispatch};
+        for (setup, rows) in [
+            (SyncSetup::Available, &[SetUp, Join, Forget][..]),
+            (SyncSetup::Main, &[Add, Forget, Remove]),
+            (SyncSetup::MainUpgrade, &[Add, Forget, Remove, Upgrade]),
+            (SyncSetup::Details, &[Restore, Forget]),
+            (SyncSetup::On, &[On, Forget]),
+            (SyncSetup::Off, &[Off, Forget]),
+            (SyncSetup::Unavailable, &[Unavailable, Forget]),
+        ] {
+            let mut state = AppState { screen: Screen::Device, settings_row: SettingsRow::Sync,
+                sync_setup: setup, ..AppState::default() };
+            assert_eq!(setup.rows(), rows);
+            assert!(dispatch(&mut state, Action::Activate));
+            let first = rows.iter().position(|row| row.selectable()).unwrap();
+            assert_eq!(usize::from(state.list_focus), first);
+            assert!(!dispatch(&mut state, Action::Previous));
+            for index in first + 1..rows.len() {
+                assert!(dispatch(&mut state, Action::Next));
+                assert_eq!(usize::from(state.list_focus), index);
+            }
+            assert!(!dispatch(&mut state, Action::Next));
+        }
+    }
 
     #[test]
     fn settings_navigation_uses_the_visible_rows() {
@@ -415,8 +535,16 @@ mod tests {
             ..AppState::default()
         };
         assert_eq!(state.settings_rows().contains(&SettingsRow::FirmwareSwitch), !cfg!(feature = "a4"));
+        #[cfg(feature = "hub")]
+        let last = {
+            assert!(dispatch(&mut state, Action::Next));
+            SettingsRow::Sync
+        };
+        #[cfg(not(feature = "hub"))]
+        let last = SettingsRow::QuickStart;
+        assert_eq!(state.settings_row, last);
         assert!(!dispatch(&mut state, Action::Next));
-        assert_eq!(state.settings_rows().last(), Some(&SettingsRow::QuickStart));
+        assert_eq!(state.settings_rows().last(), Some(&last));
         #[cfg(feature = "a4")]
         {
             state.frontlight = true;
@@ -424,7 +552,7 @@ mod tests {
             assert_eq!(state.settings_row, SettingsRow::Frontlight);
             assert!(!dispatch(&mut state, Action::Next));
             assert!(dispatch(&mut state, Action::Previous));
-            assert_eq!(state.settings_row, SettingsRow::QuickStart);
+            assert_eq!(state.settings_row, last);
         }
     }
 
@@ -459,7 +587,7 @@ mod tests {
     #[test]
     fn holiday_outfits_submenu_follows_sleep_screen_row_and_keeps_state_size() {
         use super::{AppState, DevicePage, SettingsNotice, SettingsRow, device_page, dispatch};
-        assert_eq!(size_of::<AppState>(), 24);
+        assert_eq!(size_of::<AppState>(), if cfg!(feature = "hub") { 28 } else { 24 });
         let mut state = AppState {
             screen: Screen::Device,
             row_open: true,

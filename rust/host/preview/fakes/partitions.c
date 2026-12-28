@@ -79,6 +79,7 @@ int32_t nb_running_image_state(uint32_t *out) {
     return 0;
 }
 int32_t nb_mark_running_image_valid(void) {
+    preview_update_trace("mark valid", "otadata");
     FILE *file = fopen(preview_path("partitions/state"), "wb");
     if (!file) return ESP_FAIL;
     fputs("2\n", file);
@@ -94,6 +95,7 @@ int32_t nb_image_partition_bytes(const void *partition, uint32_t *out) {
 }
 int32_t nb_image_partition_read(const void *partition, uint32_t at, uint8_t *out, size_t bytes) {
     const struct partition *part = partition;
+    preview_update_trace("read", part ? part->name : "unknown");
     if (!valid(part, at, bytes)) return ESP_ERR_INVALID_ARG;
     if (faulted("slot.fail", part, "read")) return ESP_FAIL;
     if (written[part - partitions] && faulted("slot.fail", part, "reread")) return ESP_FAIL;
@@ -106,12 +108,14 @@ int32_t nb_image_partition_read(const void *partition, uint32_t at, uint8_t *out
 }
 int32_t nb_image_partition_erase(const void *partition, uint32_t at, uint32_t bytes) {
     const struct partition *part = partition;
+    preview_update_trace("erase", part ? part->name : "unknown");
     if (!valid(part, at, bytes) || at % 4096 || bytes % 4096) return ESP_ERR_INVALID_ARG;
     if (faulted("slot.fail", part, "erase")) return ESP_FAIL;
     return store(part, at, NULL, 0xff, bytes);
 }
 int32_t nb_image_partition_write(const void *partition, uint32_t at, const uint8_t *input, size_t bytes) {
     const struct partition *part = partition;
+    preview_update_trace("write", part ? part->name : "unknown");
     if (!valid(part, at, bytes)) return ESP_ERR_INVALID_ARG;
     if (part != &partitions[2]) preview_freeze_at("slot.write");
     if (faulted("slot.fail", part, "write")) return ESP_FAIL;

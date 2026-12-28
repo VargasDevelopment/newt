@@ -21,6 +21,10 @@ pub enum HistoryOverview {
 /// Single-pass All time summary with explicit coverage and source verification.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct HistorySummary {
+    #[cfg(feature = "hub")]
+    pub synced: bool,
+    #[cfg(feature = "hub")]
+    pub imported_pages: u32,
     pub summary: StatsSummary,
     pub unfinished: u16,
     pub coverage: CoverageCounts,
@@ -198,6 +202,8 @@ pub fn query_history_overview(
         native_seconds: ledger.total_seconds(),
         imported_seconds: cross_ink.map_or(0, |c| c.seconds),
         import_origin: cross_ink.map_or(ImportOrigin::CrossInk, |c| c.origin),
+        #[cfg(feature = "hub")]
+        imported_pages: cross_ink.map_or(0, |c| c.pages),
         first_observed_day: DAY_UNSET,
         native_dated: ledger.oldest_month() != MONTH_NONE,
         mixed_sources: has_cross && native_any,

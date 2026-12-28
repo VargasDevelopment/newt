@@ -284,11 +284,11 @@ def short_cached_chapter_turns_without_loading(binary):
 
 EARLY_CLEARED_CANCEL = (
     'reader_image_action.rs',
-    '            Some(ReaderUiIntent::Home) => {\n'
-    '                self.reflow_anchor = None;',
-    '            Some(ReaderUiIntent::Home) => {\n'
-    '                self.reflow_anchor = None;\n'
-    '                self.closed_exit = ClosedExit::None;',
+    '        self.reflow_anchor = None;\n'
+    '        let home_exit_owed = self.recovery.as_mut()',
+    '        self.reflow_anchor = None;\n'
+    '        self.closed_exit = ClosedExit::None;\n'
+    '        let home_exit_owed = self.recovery.as_mut()',
 )
 # The exit after a stopped action skips its checkpoint.
 STOPPED_EXIT_SKIPS_CHECKPOINT = (

@@ -62,6 +62,18 @@ extern "C" std::int32_t newt_wifi_delete_loop() { return esp_event_loop_delete_d
 extern "C" std::int32_t newt_wifi_init_no_nvs() {
   wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
   init.nvs_enable = 0;
+#ifdef NEWT_HUB_ENABLED
+  // Hub images: one HTTPS stream at a time, so bound the SDK's packet buffers.
+  // The sdkconfig defaults (8 static RX, 32 dynamic RX/TX, AMPDU with a 6-frame
+  // reorder window) let an 8-record Hub reply dip the heap ~14 KB below its
+  // sampled free. lwIP's 5,760 B window keeps at most 4 segments in flight.
+  init.static_rx_buf_num = 4;
+  init.dynamic_rx_buf_num = 8;
+  init.dynamic_tx_buf_num = 8;
+  init.ampdu_rx_enable = 0;
+  init.ampdu_tx_enable = 0;
+  init.rx_ba_win = 0;
+#endif
   return esp_wifi_init(&init);
 }
 extern "C" void newt_wifi_usb_bbpll() { phy_bbpll_en_usb(true); }

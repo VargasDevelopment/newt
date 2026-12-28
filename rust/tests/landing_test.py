@@ -351,6 +351,8 @@ class LandingTest(unittest.TestCase):
                 return passed(landing.PORTABLE_TESTS - (fail == 'portable'))
             def cargo(self, ws, target, *args):
                 result = self.run(['cargo', *args, '--target-dir', target], ws)
+                if args[:5] == ('test', '-p', 'newt-core', '--test', 'record_save'):
+                    return passed(2 if fail == 'record_save' else 1)
                 if 'newt-app-image' in args and 'build' in args:
                     archive = target/landing.RV32/'release/libnewt_app_image.a'
                     archive.parent.mkdir(parents=True)
@@ -384,7 +386,8 @@ class LandingTest(unittest.TestCase):
                 self.assertFalse(evidence['complete_rust_gate'])
                 self.assertEqual(evidence['portable']['passed_tests'], landing.PORTABLE_TESTS)
                 self.assertEqual(evidence['a4_shelf']['passed_tests'], landing.A4_SHELF_TESTS)
-                self.assertIn('newt-library-current-ui', calls[1][0])
+                self.assertEqual(calls[1][0][1:6], ['test', '-p', 'newt-core', '--test', 'record_save'])
+                self.assertIn('newt-library-current-ui', calls[2][0])
                 self.assertEqual(evidence['foundation']['comparisons'], 60368)
                 self.assertEqual(evidence['archive']['features'], landing.FEATURES)
                 self.assertTrue(evidence['archive']['default_features'])
@@ -405,8 +408,8 @@ class LandingTest(unittest.TestCase):
                 self.assertIn('+zicsr,+zifencei', env['RUSTFLAGS'])
                 self.assertIn('--force-dwarf-frame-section', env['RUSTFLAGS'])
                 self.assertIn(f'--remap-path-prefix={snapshot}=.', env['RUSTFLAGS'])
-                self.assertIn('newt-parity', calls[2][0])
-                for command, cwd, env in calls[:3]:
+                self.assertIn('newt-parity', calls[3][0])
+                for command, cwd, env in calls[:4]:
                     self.assertEqual(cwd, str(snapshot/'rust'))
                     self.assertEqual(command[command.index('--target') + 1], landing.HOST)
                     self.assertEqual(command[command.index('--target-dir') + 1], str(build/'target'))
@@ -424,7 +427,7 @@ class LandingTest(unittest.TestCase):
         self.assertIn('controlled compiler diagnostic', captured.getvalue())
 
     def test_failures_never_publish_partial_receipt(self):
-        for failure in ('compile', 'portable', 'a4_shelf', 'foundation', 'native', 'seal', 'fixture'):
+        for failure in ('compile', 'portable', 'a4_shelf', 'record_save', 'foundation', 'native', 'seal', 'fixture'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 self.run_mocked(Path(directory), fail=failure)
 

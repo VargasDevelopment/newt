@@ -10,6 +10,7 @@ dependencies = [
  "newt-c3-board",
  "newt-core",
  "newt-device-ui",
+ "newt-hub-mark",
  "newt-input-policy",
  "newt-library-current",
  "newt-library-current-ui",
@@ -37,6 +38,7 @@ name = "newt-c3-board"
 version = "0.0.0"
 dependencies = [
  "newt-core",
+ "newt-hub-mark",
  "newt-input-policy",
  "newt-native-io",
  "newt-phased-reader",
@@ -51,6 +53,7 @@ name = "newt-core"
 version = "0.0.0"
 dependencies = [
  "newt-core",
+ "newt-hub-mark",
  "salamander-device",
 ]
 
@@ -59,12 +62,17 @@ name = "newt-device-ui"
 version = "0.0.0"
 dependencies = [
  "newt-core",
+ "newt-hub-mark",
  "newt-stage-home",
  "newt-system-ui",
  "newt-ui-canvas",
  "newt-wake-evidence",
  "salamander-device",
 ]
+
+[[package]]
+name = "newt-hub-mark"
+version = "0.0.0"
 
 [[package]]
 name = "newt-input-policy"
@@ -114,6 +122,7 @@ name = "newt-native-io"
 version = "0.0.0"
 dependencies = [
  "newt-core",
+ "newt-hub-mark",
  "newt-library-current",
  "newt-native-storage",
 ]
@@ -123,6 +132,7 @@ name = "newt-native-storage"
 version = "0.0.0"
 dependencies = [
  "newt-core",
+ "newt-hub-mark",
  "newt-sdk-heap",
 ]
 
@@ -180,6 +190,7 @@ version = "0.0.0"
 dependencies = [
  "newt-core",
  "newt-device-ui",
+ "newt-hub-mark",
  "newt-phased-reader",
  "newt-phased-sink",
  "newt-reader-atlas",
@@ -208,6 +219,7 @@ name = "newt-system-ui"
 version = "0.0.0"
 dependencies = [
  "newt-core",
+ "newt-hub-mark",
  "newt-ui-canvas",
 ]
 

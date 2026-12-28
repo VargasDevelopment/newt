@@ -313,9 +313,9 @@ fn a_lineage_round_trips_through_its_two_slot_record() {
     let lineage = forked();
     assert_eq!(save(&mut medium, &lineage), StatsSave::Saved);
     assert_eq!(load(&mut medium), Ok(Some(lineage)));
-    let published = lineage.without_handoffs();
-    assert_eq!(save(&mut medium, &published), StatsSave::Saved);
-    assert_eq!(load(&mut medium), Ok(Some(published)));
+    let moved = lineage.replace(creator(3), write_pack(origin(3), &sample()).1).unwrap();
+    assert_eq!(save(&mut medium, &moved), StatsSave::Saved);
+    assert_eq!(load(&mut medium), Ok(Some(moved)));
 }
 
 /// Both slots hold the newest lineage, so one damaged slot never rolls a
@@ -443,7 +443,6 @@ fn a_fork_keeps_legacy_and_chains_its_hand_offs() {
     let chained: Vec<_> = packs[1..].windows(2).map(|pair| (pair[0], pair[1])).collect();
     assert_eq!(handoffs.len(), HANDOFFS);
     assert_eq!(handoffs, chained);
-    assert_eq!(lineage.without_handoffs().handoffs().count(), 0);
 }
 
 fn hex(bytes: &[u8]) -> String {

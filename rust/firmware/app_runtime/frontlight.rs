@@ -282,7 +282,22 @@ pub(super) fn welcome_showing(ui: &Application<'_>) -> bool {
 }
 
 impl Application<'_> {
+    #[cfg(feature = "hub")]
+    pub(crate) fn set_hub_prompt(&mut self, home: &mut Home<'_>, active: bool) {
+        self.displayed.hub_prompt = active;
+        if active && let Some(drawer) = &mut self.displayed.frontlight {
+            drawer.close(home);
+        }
+    }
+
     pub(crate) fn frontlight_allowed(&self) -> bool {
+        // A drawer gesture must never intercept a Sync decision or a reading-position offer.
+        #[cfg(feature = "hub")]
+        match self.app.screen {
+            Screen::EpubReading if self.displayed.hub_prompt => return false,
+            Screen::Device if app::device_page(&self.app) == DevicePage::Sync => return false,
+            _ => {}
+        }
         self.app.frontlight && self.visit.setup_phase() == crate::computer_setup::Phase::Idle && match self.app.screen {
             Screen::Home | Screen::Reading | Screen::EpubReading | Screen::Stats => true,
             Screen::Library => !self.library.loading && self.library.add_books_page.is_none(),

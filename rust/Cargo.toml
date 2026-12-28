@@ -1,5 +1,5 @@
 [workspace]
-members = ["reader-ui", "core", "host", "target-probe", "reader-atlas", "reader-navigation", "phased-reader", "phased-sink", "target-expat", "native-storage", "ui-canvas", "system-ui", "stage-home", "library-ui", "library-current", "library-current-ui", "device-ui", "wake-evidence", "tiny-app", "firmware", "salamander/board", "salamander/input", "salamander/input-owner", "salamander/native_io", "salamander/nvs_guard", "salamander/sdk-heap", "salamander/device"]
+members = ["reader-ui", "core", "host", "target-probe", "reader-atlas", "reader-navigation", "phased-reader", "phased-sink", "target-expat", "native-storage", "ui-canvas", "system-ui", "stage-home", "library-ui", "library-current", "library-current-ui", "device-ui", "wake-evidence", "tiny-app", "firmware", "salamander/board", "salamander/input", "salamander/input-owner", "salamander/native_io", "salamander/nvs_guard", "salamander/sdk-heap", "salamander/device", "hub-mark"]
 resolver = "2"
 
 [workspace.package]

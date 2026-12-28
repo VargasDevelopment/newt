@@ -95,3 +95,11 @@ int preview_store_fault_at(const char *what, size_t step) {
 int preview_store_fault(const char *what) {
     return preview_store_fault_at(what, 0);
 }
+
+void preview_update_trace(const char *operation, const char *target) {
+    if (!preview_conf_is("update.trace", "1")) return;
+    FILE *file = fopen(preview_path("update-trace.txt"), "a");
+    if (!file) { perror("update-trace.txt"); exit(70); }
+    fprintf(file, "%s %s\n", operation, target);
+    fclose(file);
+}

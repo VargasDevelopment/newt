@@ -28,26 +28,53 @@ newt-library-current = { path = "../library-current" }
 newt-library-current-ui = { path = "../library-current-ui" }
 newt-device-ui = { path = "../device-ui" }
 newt-tiny-app = { path = "../tiny-app" }
-newt-c3-board = { path = "../salamander/board" }
-newt-input-policy = { path = "../salamander/input" }
-newt-native-input-owner = { path = "../salamander/input-owner" }
+newt-c3-board = { path = "../salamander/board", default-features = false, features = ["rust-app"] }
+newt-input-policy = { path = "../salamander/input", default-features = false, features = ["rust-app"] }
+newt-native-input-owner = { path = "../salamander/input-owner", default-features = false, features = ["native-input-task", "rust-app"] }
 newt-native-io = { path = "../salamander/native_io" }
 newt-nvs-guard = { path = "../salamander/nvs_guard" }
 newt-wake-evidence = { path = "../wake-evidence" }
+newt-hub-mark = { path = "../hub-mark", optional = true }
 
 [features]
 default = ["rust-app", "dev-usb"]
 rust-app = ["newt-c3-board/rust-app"]
 # The first bench image is reading-only by owner decision.
 wifi-update = []
+# The private Hub network boot over the Wi-Fi update boot; never shippable.
+# Before any Hub image ships: route SHA-256 and AES through a port to
+# mbedTLS's hardware implementations, behind the SDK-isolation boundary
+# (the software crates cost about 18 KB of flash or more). Before any Hub
+# image leaves this machine: remap the Hub crate and vendored crate paths
+# in --remap-path-prefix, as the panic strings name them.
+hub = ["wifi-update", "newt-device-ui/hub", "newt-reader-ui/hub-demo", "dep:newt-hub-mark", "newt-core/hub", "newt-native-storage/hub", "newt-native-io/hub", "newt-c3-board/hub"]
+# SPEC-NET-1 reviewed exception for private test images only.
+hub-reviewed-ca-date-exception = ["hub"]
 touch-ui = ["newt-input-policy/touch-ui"]
 a4 = ["touch-ui", "newt-input-policy/a4", "newt-c3-board/a4", "newt-device-ui/a4", "newt-tiny-app/a4"]
-dev-usb = ["newt-device-ui/dev-usb", "newt-core/dev-usb", "newt-native-storage/dev-usb", "newt-phased-reader/dev-usb", "newt-c3-board/dev-usb"]
+dev-usb = ["newt-device-ui/dev-usb", "newt-core/dev-usb", "newt-native-storage/dev-usb", "newt-phased-reader/dev-usb", "newt-c3-board/dev-usb", "newt-native-input-owner/dev-usb"]
 # Opt-in page-turn diagnostic trace; never enabled in shipping images.
 page-turn-trace = ["dev-usb", "newt-core/page-turn-trace", "newt-native-storage/page-turn-trace", "newt-phased-reader/page-turn-trace", "newt-c3-board/page-turn-trace"]
 # Bench-only A4 wake-to-read trace (tools/firmware-build-a4.py --wake-trace).
 a4-wake-trace = ["a4", "newt-c3-board/a4-wake-trace"]
 # Dev-only real-radio STA switch for Add books matrix; never enabled in shipping images.
 dev-add-books-sta = ["dev-usb", "wifi-update", "newt-native-io/dev-add-books-sta"]
+# Stack logging only. Remove trace_stack and its update and Hub call sites
+# when this diagnostic feature is retired.
+sim-trace = ["wifi-update"]
+# One Hub call's stack lows, in the private bench image only. Remove with
+# update_https_hub.rs's `lows` and the Hub stack row in hub_sync.rs.
+hub-trace = ["hub", "sim-trace", "newt-c3-board/hub-trace"]
+# Private fault-injection image for a reset between durable roster sectors.
+hub-adoption-bench = ["hub", "sim-trace", "newt-native-storage/hub-adoption-bench"]
+# Explicit opt-in for Virtual X3 and the private Hub bench image. Shipping
+# build feature lists omit it. Remove with the Hub dispatch in update_entry.rs, hub_sim_key,
+# hub_sim_write.rs and its mod in update_state_hub.rs, and the two trigger
+# blocks (including the framebuffer borrow) in hub_sync.rs.
+sim-hub-provision = ["hub", "sim-trace"]
+# Known-answer vectors through the device SDK in Virtual X3.
+sim-hub-crypto = ["hub"]
+# Extra timing and diagnostics for the private two-Newt demo.
+hub-demo = ["hub"]
 # Owner-excluded from the bench image; proof follows its first image check.
 embedded-sample = ["newt-c3-board/embedded-sample", "newt-reader-ui/embedded-sample"]

@@ -1,15 +1,17 @@
 """A relocated Rust image must use its own sources and patch policy."""
 import configparser
 import gzip
+import functools
 import hashlib
 from contextlib import nullcontext, redirect_stderr
 import io
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
+import re
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,7 +27,9 @@ BUILD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BUILD)
 import daily_firmware
 import gate_tier
+import optional_dependencies
 import rust_app_archive
+from cargo_fixture import cargo_build
 
 
 class AddBooksAssets(unittest.TestCase):
@@ -89,8 +93,12 @@ class CheckoutSources(unittest.TestCase):
             bundle = project / '.build/regional-dev-usb/crt/x509_crt_bundle'
             calls, loaded, exclusions = [], [], []
 
+            (project / 'rust/Cargo.toml').write_text((ROOT / 'rust/Cargo.toml').read_text())
+
             def run(command, **options):
                 calls.append((command, options))
+                if command[1:2] == ['build']:  # Cargo makes the archive
+                    return subprocess.CompletedProcess(command, 0, stdout=cargo_build(project))
                 if command[0] == 'pio' and payload != b'unit-test certificate bundle':
                     self.fail('Native link dispatched before rejecting the changed bundle')
                 if str(project / 'tools/crt_bundle.py') in command:
@@ -139,9 +147,10 @@ class CheckoutSources(unittest.TestCase):
                 if command[1] == 'build':
                     self.assertIn('--locked', command)
             for _, environment in cargo:
-                for name in ('RUSTC_WRAPPER', 'CARGO_ENCODED_RUSTFLAGS',
-                             'LD_PRELOAD', 'LD_LIBRARY_PATH', 'PYTHONOPTIMIZE'):
+                for name in ('CARGO_ENCODED_RUSTFLAGS', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'PYTHONOPTIMIZE'):
                     self.assertNotIn(name, environment)
+                self.assertEqual(environment['RUSTC_WRAPPER'], '')
+                self.assertNotIn('RUSTC_WORKSPACE_WRAPPER', environment)
                 self.assertEqual(environment['CARGO_HOME'], str(project / '.toolchain/rust/cargo-home'))
                 self.assertEqual(environment['RUSTC'], str(project / '.toolchain/rust/toolchain/bin/rustc'))
                 self.assertIn(f'--remap-path-prefix={project}=.', environment['RUSTFLAGS'])
@@ -247,7 +256,11 @@ class CheckoutSources(unittest.TestCase):
             (project / 'rust/firmware/native').mkdir(parents=True)
             (project / 'rust/firmware/native/firmware_version.h').write_bytes(
                 (ROOT / 'rust/firmware/native/firmware_version.h').read_bytes())
+            (project / 'rust/Cargo.toml').write_text((ROOT / 'rust/Cargo.toml').read_text())
+
             def run(command, **options):
+                if command[1:2] == ['build']:
+                    return subprocess.CompletedProcess(command, 0, stdout=cargo_build(project))
                 value = 'a' * 12 if command[:2] == ['git', 'rev-parse'] else ''
                 return subprocess.CompletedProcess(command, 0, stdout=value)
             with patch.object(BUILD, 'ROOT', project), \
@@ -266,7 +279,7 @@ class ArchiveClean(unittest.TestCase):
         toolchain = ROOT / '.toolchain/rust/toolchain/bin'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / 'rust').symlink_to(ROOT / 'rust')
+            optional_dependencies.copy_rust(ROOT / 'rust', root / 'rust')
             target = root / '.build/rust-app/target'
             for output in ('release/libnewt.a', f'{rust_app_archive.TARGET}/release/libnewt_app_image.a',
                            f'{rust_app_archive.TARGET}/release/deps/newt.o'):
@@ -302,6 +315,18 @@ class DailyConfiguration(unittest.TestCase):
         for identifier in ('a' * 12, 'a' * 12 + '-dirty'):
             self.write(daily_firmware.generated_configuration(self.root, identifier, '2026-11-16'))
             daily_firmware.require_generated_configuration(self.root, self.output)
+
+    def test_pq_native_source_is_strictly_hub_gated(self):
+        pq_unit = '+<rust/salamander/board/native/pq/nb_pq_mlkem.c>'
+        pq_inc = '-Irust/salamander/board/native/pq'
+        off = daily_firmware.generated_configuration(self.root, 'a' * 12, '2026-11-16', hub=False)
+        self.assertNotIn('nb_pq_mlkem.c', off['env:newt_x3']['build_src_filter'])
+        self.assertNotIn(pq_inc, off['env:newt_x3']['build_flags'])
+        hub = daily_firmware.generated_configuration(self.root, 'a' * 12, '2026-11-16', hub=True)
+        self.assertIn(pq_unit, hub['env:newt_x3']['build_src_filter'])
+        self.assertIn(pq_inc, hub['env:newt_x3']['build_flags'])
+        self.write(hub)
+        daily_firmware.require_generated_configuration(self.root, self.output, hub=True)
 
     def test_extra_flags_scripts_dependencies_or_paths_are_rejected(self):
         for section, key, value in (
@@ -469,8 +494,7 @@ class PinnedHarness(unittest.TestCase):
             self.assertRegex(host_test.stdout, r'test result: ok\. [1-9]\d* passed; 0 failed; 0 ignored')
             if gate_tier.negative_controls(__file__):
                 workspace = root / 'rust'
-                shutil.copytree(ROOT / 'rust', workspace,
-                                ignore=shutil.ignore_patterns('target', '__pycache__'))
+                optional_dependencies.copy_rust(ROOT / 'rust', workspace)
                 copy_member_check = workspace / 'core/src/member_check.rs'
                 # Control 1: removing the compile_error! guard lets bare-metal pinned-harness compile.
                 self.assertEqual(source.count(self.COMPILE_GUARD), 1)
@@ -495,5 +519,336 @@ class PinnedHarness(unittest.TestCase):
                     self._assert_bare_metal_guard(unscoped_unverified)
 
 
+# Files under test are read fresh, so a negative control can change their text.
+MUTANTS: dict[str, str] = {}
+NATIVE = ROOT / '.toolchain/platformio/packages/toolchain-riscv32-esp/bin'
+ARCHIVE = '.build/rust-app/target/riscv32imc-unknown-none-elf/release/libnewt_app_image.a'
+# The pinned firmware compiler.
+CC = f'{NATIVE}/riscv32-esp-elf-gcc -march=rv32imc -mabi=ilp32'
+HUB_FLAGS = ('-DNEWT_HUB', '-include', 'newt_hub.h')
+IMAGES = ('firmware.elf', 'firmware.relocs.elf', 'firmware.bin')
+# PlatformIO's build in miniature, run by its pinned SCons with its two jobs:
+# each unit compiled with the config's forced includes and the build's
+# defines, both links (firmware.elf, and firmware.relocs.elf by
+# tools/rust_app_link.py) without the link script's own flags, firmware.bin
+# made from firmware.elf, and the link script run as PlatformIO runs it.
+SCONSTRUCT = '''
+import json
+from pathlib import Path
+from SCons.Tool import createObjBuilders
+spec = json.loads(Path('spec.json').read_text())
+env = Environment(tools=[], BUILDERS={'Program': Builder(action='$LINKCOM')}, **spec['env'])
+# SCons filters the caller's environment. Keep compiler scratch in this temporary project.
+env['ENV']['TMPDIR'] = str(Path.cwd())
+compile_object, _ = createObjBuilders(env)
+for suffix in ('.c', '.cxx'):
+    compile_object.add_action(suffix, '$CCCOM')
+objects = []
+for name, unit in spec['units']:
+    if 'ENV' in unit:
+        unit['ENV'] = {**env['ENV'], **unit['ENV']}
+    objects.extend(env.Object(f'build/{name}.o', f'src/{name}', **unit))
+env.Append(LIBS=[env.File(each) if '/' in each else each for each in spec['libs']])
+env['PIOBUILDFILES'], env['PIOMAINPROG'] = objects, env.Program(env.subst('$PROGPATH'), objects)
+env.Alias('buildprog', env.Command('$BUILD_DIR/${PROGNAME}.bin', env['PIOMAINPROG'], Copy('$TARGET', '$SOURCE')))
+exec(compile(Path('rust_app_link.py').read_text(), 'rust_app_link.py', 'exec'), {'Import': lambda name: None, 'env': env})
+'''
+
+
+def source_of(path: str) -> str:
+    return MUTANTS.get(path) or (ROOT / path).read_text()
+
+
+def forced_includes() -> list[str]:
+    """The `-include` flags of the firmware's build_flags."""
+    config = configparser.ConfigParser(interpolation=None)
+    config.read_string(source_of('platformio-rust-app.ini'))
+    flags = shlex.split(config['env:newt_x3']['build_flags'])
+    return [flag for index, flag in enumerate(flags) if '-include' in (flag, *flags[index - 1:index])]
+
+
+def marks_of(path: str) -> str:
+    return '\n'.join(re.findall(r'^core::arch::global_asm!\(".pushsection \.newt\.hub.*$', source_of(path), re.M))
+
+
+@functools.cache
+def rust_archive(marks: str) -> bytes:
+    """The Rust archive's bytes: one object of `marks`, compiled by the pinned
+    rustc for the firmware target, with NEWT_RUST_UNIT, which the link pulls in."""
+    with tempfile.TemporaryDirectory() as directory:
+        crate, member = Path(directory) / 'lib.rs', Path(directory) / 'newt_app_image-0.rcgu.o'
+        crate.write_text(f'#![no_std]\n{marks}\n#[unsafe(no_mangle)]\npub static NEWT_RUST_UNIT: u8 = 0;\n')
+        subprocess.run([str(ROOT / '.toolchain/rust/toolchain/bin/rustc'), '--edition', '2024', '--crate-type', 'lib',
+                        '--emit', 'obj', '--target', rust_app_archive.TARGET, '-o', str(member), str(crate)], check=True)
+        subprocess.run([str(NATIVE / 'riscv32-esp-elf-ar'), 'rcs', str(member.with_name('lib.a')), str(member)], check=True)
+        return member.with_name('lib.a').read_bytes()
+
+
+def rust(hub: bool) -> bytes:
+    """The archive of rust/firmware/lib.rs's canary and, with `hub`, rust/hub-mark's mark."""
+    return rust_archive(marks_of('rust/firmware/lib.rs') + ('\n' + marks_of('rust/hub-mark/lib.rs') if hub else ''))
+
+
+@functools.cache
+def unified_archive(mark: str, unified: bool) -> bytes:
+    """A staticlib built by the pinned Cargo like the Rust archive, whose crate
+    `leaf` has a `hub` feature as the workspace's crates do (with `mark` the
+    mark crate's source). The top crate never asks for `hub`; with `unified`,
+    another of its dependencies does, and Cargo's feature unification turns it on."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        profile = tomllib.loads(source_of('rust/Cargo.toml'))['profile']['release']
+        crates = {
+            'Cargo.toml': '[workspace]\nmembers = ["mark", "leaf", "other", "top"]\nresolver = "2"\n[profile.release]\n'
+                          + ''.join(f'{key} = {json.dumps(value)}\n' for key, value in profile.items()
+                                    if not isinstance(value, dict)),
+            'mark/Cargo.toml': '[package]\nname = "newt-hub-mark"\nversion = "0.0.0"\nedition = "2024"\n[lib]\npath = "lib.rs"\n',
+            'mark/lib.rs': mark,
+            'leaf/Cargo.toml': '[package]\nname = "leaf"\nversion = "0.0.0"\nedition = "2024"\n[features]\n'
+                               'hub = ["dep:newt-hub-mark"]\n[dependencies]\n'
+                               'newt-hub-mark = { path = "../mark", optional = true }\n',
+            'leaf/src/lib.rs': '#![no_std]\n#![forbid(unsafe_code)]\n#[cfg(feature = "hub")]\nextern crate newt_hub_mark;\n'
+                               'pub fn leaf() -> u8 { 1 }\n',
+            'other/Cargo.toml': '[package]\nname = "other"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\n'
+                                'leaf = { path = "../leaf", features = ["hub"] }\n',
+            'other/src/lib.rs': '#![no_std]\n',
+            'top/Cargo.toml': '[package]\nname = "top"\nversion = "0.0.0"\nedition = "2024"\n[lib]\n'
+                              'crate-type = ["staticlib"]\n[dependencies]\nleaf = { path = "../leaf" }\n'
+                              + ('other = { path = "../other" }\n' if unified else ''),
+            'top/src/lib.rs': f'#![no_std]\n{marks_of("rust/firmware/lib.rs")}\n#[unsafe(no_mangle)]\n'
+                              'pub static NEWT_RUST_UNIT: u8 = 0;\n#[unsafe(no_mangle)]\npub extern "C" fn top() -> u8 '
+                              '{ leaf::leaf() }\n#[panic_handler]\nfn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n'}
+        for path, text in crates.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+        toolchain = ROOT / '.toolchain/rust/toolchain/bin'
+        subprocess.run([str(toolchain / 'cargo'), 'build', '--offline', '--release', '-p', 'top', '--target',
+                        rust_app_archive.TARGET], cwd=root, check=True, capture_output=True,
+                       env=archive_tool().build_environment(ROOT, toolchain, {}))
+        return (root / f'target/{rust_app_archive.TARGET}/release/libtop.a').read_bytes()
+
+
+def archive_tool() -> types.ModuleType:
+    module = types.ModuleType('rust_app_archive')
+    exec(compile(source_of('tools/rust_app_archive.py'), 'rust_app_archive.py', 'exec'), module.__dict__)
+    return module
+
+
+class HubUnits(unittest.TestCase):
+    """Each unit compiled with Hub on marks the image's ELF, so the link stops
+    unless an image has Hub marks exactly when its build has the switch."""
+
+    @staticmethod
+    def linked(hub, *units, rust_bytes=None, files=None, targets=('buildprog',), **link):
+        """Builds `targets` with SCONSTRUCT in a fresh project, with the Hub
+        switch when `hub`: a unit is its Object's construction variables, with
+        TEXT its source and NAME its file (a plain C unit unless given); `link`
+        sets construction variables, with a Path in LIBS as a file.
+        `rust_bytes` is the Rust archive (rust(hub) unless given). `files` are
+        more project files. The result has `images`, the names of the images
+        it left, and `elf`, firmware.elf's bytes if it is left."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / ARCHIVE
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(rust(hub) if rust_bytes is None else rust_bytes)
+            forced = forced_includes()
+            files = {**{path: source_of(path) for path in forced[1::2]}, **(files or {}),
+                     'rust_app_link.py': source_of('tools/rust_app_link.py'), 'SConstruct': SCONSTRUCT}
+            named = []
+            for index, unit in enumerate(units):
+                unit = dict(unit)
+                named.append((unit.pop('NAME', f'unit{index}.c'), unit))
+                files[f'src/{named[-1][0]}'] = unit.pop('TEXT', 'static int unit;\n')
+            for path, text in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            libraries = [str(each) for each in link.pop('LIBS', ())]
+            (root / 'spec.json').write_text(json.dumps({'units': named, 'libs': libraries, 'env': {
+                'PROJECT_DIR': str(root), 'BUILD_DIR': str(root / 'build'), 'PROGNAME': 'firmware', 'PROGSUFFIX': '.elf',
+                'PROGPATH': '$BUILD_DIR/${PROGNAME}${PROGSUFFIX}', 'CC': CC, 'CCFLAGS': [],
+                'FORCED': forced, 'CPPDEFINES': ['NEWT_HUB=1'] if hub else [], 'CPPDEFPREFIX': '-D', 'CPPDEFSUFFIX': '',
+                'CCCOM': '$CC -o $TARGET -c $FORCED $_CPPDEFFLAGS $CCFLAGS $SOURCES',
+                'LIBDIRPREFIX': '-L', 'LIBDIRSUFFIX': '', 'LIBLINKPREFIX': '-l', 'LIBLINKSUFFIX': '', 'LINKEXTRA': '',
+                'LINKCOM': f'{NATIVE}/riscv32-esp-elf-gcc -nostdlib -Wl,-e,0 -Wl,-u,hubby -Wl,-u,NEWT_RUST_UNIT '
+                           '$LINKEXTRA -o $TARGET $SOURCES $_LIBDIRFLAGS $_LIBFLAGS', **link}}))
+            result = subprocess.run([sys.executable, str(ROOT / '.toolchain/platformio/packages/tool-scons/scons.py'),
+                                     '-s', '-Q', '-j2', *targets], cwd=root, capture_output=True, text=True)
+            result.images = {name for name in IMAGES if (root / 'build' / name).exists()}
+            result.elf = (root / 'build/firmware.elf').read_bytes() if 'firmware.elf' in result.images else None
+            return result
+
+    def stops(self, result, marks, hub=False):
+        """The build failed, each link that ran said its image has `marks`
+        (each letter once, in any order), and no image is left."""
+        marks = '|'.join(map(''.join, itertools.permutations(marks)))
+        self.assertNotEqual(result.returncode, 0)
+        lines = set(result.stdout.splitlines())
+        self.assertTrue(lines, result.stderr)
+        for line in lines:
+            self.assertRegex(line, rf"^Hub mismatch: \S*build/firmware(\.relocs)?\.elf has the Hub marks b'({marks})', "
+                                   rf"but this build is Hub-{'on' if hub else 'off'}$")
+        self.assertEqual(result.images, set())
+
+    def passes(self, result, images=IMAGES):
+        self.assertEqual((result.returncode, result.stdout, result.images), (0, '', set(images)), result.stderr)
+
+    @staticmethod
+    def library(folder: Path, flags=()) -> Path:
+        """libhubby.a in `folder`: one unit that defines hubby (which the link
+        pulls in), compiled with `flags` beside newt_hub.h."""
+        folder.mkdir()
+        (folder / 'hubby.c').write_text('int hubby;\n')
+        (folder / 'newt_hub.h').write_text(source_of('rust/firmware/native/newt_hub.h'))
+        subprocess.run([*shlex.split(CC), *flags, '-c', 'hubby.c', '-o', 'hubby.o'], cwd=folder, check=True)
+        subprocess.run([str(NATIVE / 'riscv32-esp-elf-ar'), 'rcs', 'libhubby.a', 'hubby.o'], cwd=folder, check=True)
+        return folder / 'libhubby.a'
+
+    def routes(self, folder: Path):
+        """(route, units, link): ways a unit compiled with Hub on reaches a Hub-off image."""
+        yield 'one unit', [{}, {'CCFLAGS': ['-DNEWT_HUB']}], {}
+        # Only some of its code is referenced, and the rest collected.
+        yield 'unit after --gc-sections', [{'CCFLAGS': ['-DNEWT_HUB', '-ffunction-sections', '-fdata-sections'],
+                                            'TEXT': 'int hubby;\nint hub_unused(void) { return 1; }\n'}], \
+            {'LINKEXTRA': '-Wl,--gc-sections'}
+        library = self.library(folder / 'plain', HUB_FLAGS)
+        yield 'library named by -l', [{}], {'LIBS': ['hubby'], 'LIBPATH': [str(library.parent)]}
+        yield 'prebuilt archive', [{}], {'LIBS': [library]}
+
+    def test_a_build_passes_when_its_marks_match_its_switch(self):
+        self.passes(self.linked(False, {}, {}))
+        self.passes(self.linked(True, {}, {}))
+        # Hub code whose every byte the link collects leaves no mark.
+        self.passes(self.linked(False, {'CCFLAGS': ['-DNEWT_HUB', '-ffunction-sections'],
+                                        'TEXT': 'int hub_unused(void) { return 1; }\n'}, LINKEXTRA='-Wl,--gc-sections'))
+        # Names that are not NEWT_HUB, and NEWT_HUB undefined again.
+        self.passes(self.linked(False, {}, CPPDEFINES=['NEWT_HUB_TEST_DIAL=1']))
+        self.passes(self.linked(False, {'CCFLAGS': ['-DNEWT_HUB', '-UNEWT_HUB']}))
+
+    def test_hub_code_in_a_hub_off_build_stops_the_link(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for route, units, link in self.routes(Path(directory)):
+                with self.subTest(route):
+                    self.stops(self.linked(False, *units, **link), 'CN')
+        with self.subTest('the Rust archive'):
+            self.stops(self.linked(False, {}, rust_bytes=rust(True)), 'NR')
+
+    def test_newt_hub_0_builds_hub_off(self):
+        zero = self.linked(False, {}, CPPDEFINES=['NEWT_HUB=0'])
+        self.passes(zero)
+        self.assertEqual(zero.elf, self.linked(False, {}).elf)
+
+    def test_a_hub_on_build_missing_either_mark_stops_the_link(self):
+        # A stale Hub-off Rust archive, and C units that missed newt_hub.h.
+        self.stops(self.linked(True, {}, rust_bytes=rust(False)), 'CN', hub=True)
+        self.stops(self.linked(True, {'FORCED': []}), 'NR', hub=True)
+
+    def test_a_lost_hub_section_stops_the_link(self):
+        discard = 'SECTIONS { /DISCARD/ : { *(.newt.hub) } } INSERT AFTER .text;\n'
+        for case, link, left in (('orphans discarded', {'LINKEXTRA': '-Wl,--orphan-handling=discard'}, ''),
+                                 ('a /DISCARD/ rule', {'LINKEXTRA': '-Wl,-T,discard.ld', 'files': {'discard.ld': discard}}, ''),
+                                 ('no canary', {'rust_bytes': rust_archive('')}, 'C')):
+            for hub in (False, True):
+                with self.subTest(case, hub=hub):
+                    self.stops(self.linked(hub, {}, **link), left if hub else '', hub)
+
+    def test_a_crate_whose_hub_feature_another_turns_on_marks_the_archive(self):
+        mark = source_of('rust/hub-mark/lib.rs')
+        self.passes(self.linked(False, {}, rust_bytes=unified_archive(mark, False)))
+        self.stops(self.linked(False, {}, rust_bytes=unified_archive(mark, True)), 'NR')
+
+    def test_every_hub_feature_of_the_workspace_brings_the_mark(self):
+        # The pattern the test above proves, on each of the workspace's crates:
+        # Hub code is reached only through `hub`, which links the mark crate.
+        for member in tomllib.loads(source_of('rust/Cargo.toml'))['workspace']['members']:
+            manifest = tomllib.loads(source_of(f'rust/{member}/Cargo.toml'))
+            features = manifest.get('features', {})
+            with self.subTest(member):
+                for name, dependency in manifest.get('dependencies', {}).items():
+                    if name.startswith('newt-hub-'):
+                        self.assertTrue(dependency.get('optional'), name)
+                for name, enables in features.items():
+                    if name != 'hub' and 'hub' in (name + str(enables)):
+                        self.assertIn('hub', enables, name)
+                if 'hub' in features:
+                    self.assertIn('dep:newt-hub-mark', features['hub'])
+                    root = manifest.get('lib', {}).get('path', 'src/lib.rs')
+                    self.assertIn('\n#[cfg(feature = "hub")]\nextern crate newt_hub_mark;\n',
+                                  source_of(f'rust/{member}/{root}'))
+
+    def test_the_side_link_is_checked_on_its_own(self):
+        self.stops(self.linked(False, {}, {'CCFLAGS': ['-DNEWT_HUB']}, targets=('build/firmware.relocs.elf',)), 'CN')
+
+    def test_only_the_marker_reads_or_defines_newt_hub(self):
+        # Each would compile Hub code with no mark, or read a stale marker.
+        for case, unit, files, error in (
+                ('a .cxx source', {'NAME': 'unit.cxx', 'TEXT': '#define NEWT_HUB 1\n'}, {}, 'poisoned'),
+                ('a header CPATH finds after the marker', {'TEXT': '#include "board_config.h"\n',
+                 'ENV': {'CPATH': 'shadow'}}, {'shadow/board_config.h': '#ifdef NEWT_HUB\n#endif\n'}, 'poisoned'),
+                ('a stale newt_hub.h on the include path', {'TEXT': '#include "newt_hub.h"\n', 'CCFLAGS': ['-Ishadow']},
+                 {'shadow/newt_hub.h': '#ifdef NEWT_HUB\nint hub_code;\n#endif\n'}, 'poisoned'),
+                ('NEWT_HUB_ENABLED from a flag', {'CCFLAGS': ['-DNEWT_HUB_ENABLED=1']}, {},
+                 'NEWT_HUB_ENABLED comes only from newt_hub.h')):
+            with self.subTest(case):
+                result = self.linked(False, {}, unit, files=files)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertEqual((result.stdout, result.images), ('', set()))
+
+
+# Each (file, old, new, test): the rule the test pins, broken.
+CONTROLS = (
+    # Every unit compiled with Hub on carries its mark.
+    ('rust/firmware/native/newt_hub.h', '#if defined(__ELF__) && defined(NEWT_HUB_ENABLED)', '#if 0',
+     'test_hub_code_in_a_hub_off_build_stops_the_link'),
+    ('platformio-rust-app.ini', '\t-include rust/firmware/native/newt_hub.h\n', '',
+     'test_hub_code_in_a_hub_off_build_stops_the_link'),
+    ('rust/hub-mark/lib.rs', '.ascii \\"R\\"', '.ascii \\"\\"',
+     'test_a_crate_whose_hub_feature_another_turns_on_marks_the_archive'),
+    ('rust/core/Cargo.toml', '["dep:newt-hub-mark"]', '[]', 'test_every_hub_feature_of_the_workspace_brings_the_mark'),
+    ('rust/core/src/lib.rs', 'extern crate newt_hub_mark;', '', 'test_every_hub_feature_of_the_workspace_brings_the_mark'),
+    ('rust/firmware/Cargo.toml', 'hub-trace = ["hub", ', 'hub-trace = [',
+     'test_every_hub_feature_of_the_workspace_brings_the_mark'),
+    # Nothing else reads NEWT_HUB, and only a set, nonzero NEWT_HUB is Hub-on.
+    ('rust/firmware/native/newt_hub.h', '#pragma GCC poison NEWT_HUB', '', 'test_only_the_marker_reads_or_defines_newt_hub'),
+    ('rust/firmware/native/newt_hub.h', '#error "NEWT_HUB_ENABLED comes only from newt_hub.h"', '',
+     'test_only_the_marker_reads_or_defines_newt_hub'),
+    ('rust/firmware/native/newt_hub.h', '#if NEWT_HUB\n', '#ifdef NEWT_HUB\n', 'test_newt_hub_0_builds_hub_off'),
+    ('tools/rust_app_link.py', '(=1)?', r'(=\S*)?', 'test_newt_hub_0_builds_hub_off'),
+    ('tools/rust_app_link.py', r"-DNEWT_HUB(=1)?(?!\S)", '-DNEWT_HUB', 'test_a_build_passes_when_its_marks_match_its_switch'),
+    # Every image holds the canary, so a lost section can't pass for Hub-off.
+    ('rust/firmware/lib.rs', '.ascii \\"N\\"', '.ascii \\"\\"',
+     'test_a_build_passes_when_its_marks_match_its_switch'),
+    ('tools/rust_app_link.py', 'if set(marks) == set(', 'if set(marks) <= set(', 'test_a_lost_hub_section_stops_the_link'),
+    # Each link's marks match the one switch, and a failed image is gone.
+    ('tools/rust_app_link.py', "== set(b'NCR' if hub else b'N')", "<= set(b'NCR')",
+     'test_hub_code_in_a_hub_off_build_stops_the_link'),
+    ('tools/rust_app_link.py', "set(b'NCR' if hub", "set(b'NC' if hub", 'test_a_hub_on_build_missing_either_mark_stops_the_link'),
+    ('tools/rust_app_link.py', "set(b'NCR' if hub", "set(b'NR' if hub", 'test_a_hub_on_build_missing_either_mark_stops_the_link'),
+    ('tools/rust_app_link.py', '    image.unlink(missing_ok=True)\n', '', 'test_hub_code_in_a_hub_off_build_stops_the_link'),
+    ('tools/rust_app_link.py', '    for program in programs:\n', '    for program in programs[:1]:\n',
+     'test_the_side_link_is_checked_on_its_own'),
+)
+
+def negative_controls():
+    for path, old, new, test in CONTROLS:
+        source = (ROOT / path).read_text()
+        if source.count(old) != 1:
+            raise RuntimeError(f'Negative control anchor drift: {path}: {old}')
+        MUTANTS[path] = source.replace(old, new)
+        try:
+            result = unittest.TextTestRunner(stream=io.StringIO()).run(
+                unittest.defaultTestLoader.loadTestsFromName(test, HubUnits))
+        finally:
+            MUTANTS.clear()
+        # Only a failed assertion catches the broken rule; an error could come from anything.
+        if result.errors or not result.failures:
+            raise RuntimeError(f'Negative control not caught by an assertion: {test} with {path}: '
+                               f'{old!r} -> {new!r}: {[str(error) for _, error in result.errors][:1]}')
+        print(f'PASS negative control: {test} ({path}: {old!r} -> {new!r})', flush=True)
+
 if __name__ == '__main__':
-    unittest.main()
+    if not unittest.main(exit=False).result.wasSuccessful():
+        sys.exit(1)
+    if gate_tier.negative_controls(__file__):
+        negative_controls()

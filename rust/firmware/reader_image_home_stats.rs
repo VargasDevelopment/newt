@@ -28,7 +28,7 @@ impl Runtime {
     // The first job to claim an idle tick leaves all other work for later.
     #[inline(never)]
     pub(super) fn service_home_reading_stats_image(&mut self, home: &mut Home<'_>,
-        ui: &Application<'_>, events: &Events<'_, '_>,
+        ui: &mut Application<'_>, events: &Events<'_, '_>,
     ) -> bool {
         if !matches!(ui.app.screen, Screen::Home | Screen::Device) { return false; }
         let condition = self.statistics.condition;
@@ -47,6 +47,8 @@ impl Runtime {
             seed_stats(store, None, Some(&mut cancelled))
         }).unwrap_or(StatsReport { kind: StatsKind::Seed, result: StatsResult::Unavailable,
             ..StatsReport::default() });
+        #[cfg(feature = "hub")]
+        if report.result == StatsResult::Done { Self::mount_stats(home, ui); }
         if report.result != StatsResult::Cancelled {
             let condition = match report.result {
                 StatsResult::Unseeded => StatsCondition::Unseeded,

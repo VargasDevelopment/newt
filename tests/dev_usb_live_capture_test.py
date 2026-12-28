@@ -15,7 +15,6 @@ Settings `ERROR capture-expired`, and cancelled-PUT tail-stall regressions.
 import importlib.util
 import json
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import time
@@ -23,6 +22,7 @@ import time
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
+import optional_dependencies
 from gate_tier import negative_controls
 
 BINARY = 'dev_usb_live_capture'
@@ -226,12 +226,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix='run-', dir=scratch) as directory:
         output = Path(directory)
         workspace = output / 'rust'
-        shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+        optional_dependencies.copy_rust(ROOT / 'rust', workspace)
         (output / 'logs').mkdir()
         run = support.Run(output / 'logs', support.verify_tools(), time.monotonic() + 300)
-        # This core test includes the firmware bridge directly. Its touch
-        # feature is known to rustc here, but remains off for the X3 model.
-        run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1 --check-cfg=cfg(feature,values("touch-ui"))'
+        # Both firmware-only features stay disabled in this X3 bridge harness.
+        check_cfg = '--check-cfg=cfg(feature,values("touch-ui","hub-adoption-bench"))'
+        run.env['RUSTFLAGS'] = f'-Dwarnings -Ccodegen-units=1 {check_cfg}'
         target = output / 'target'
         try:
             result = run.run([test_binary(run, workspace, target)], workspace)
@@ -240,7 +240,7 @@ def main():
             print('PASS DEV USB live capture flushes 64-byte HWCDC tail boundaries without stalls or lease expiry',
                   flush=True)
             if negative_controls(__file__):
-                run.env['RUSTFLAGS'] = '-Ccodegen-units=1'
+                run.env['RUSTFLAGS'] = f'-Ccodegen-units=1 {check_cfg}'
                 for row in CONTROLS:
                     control(run, workspace, target, support, *row)
             run.env['RUSTFLAGS'] = '-Dwarnings -Ccodegen-units=1'

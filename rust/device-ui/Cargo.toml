@@ -10,9 +10,11 @@ publish = false
 default = []
 a4 = ["newt-core/a4"]
 host-probe = []
+hub = ["newt-core/hub", "newt-system-ui/hub", "dep:newt-hub-mark"]
 dev-usb = ["dep:newt-wake-evidence"]
 
 [dependencies]
+newt-hub-mark = { path = "../hub-mark", optional = true }
 newt-wake-evidence = { path = "../wake-evidence", optional = true }
 newt-core = { path = "../core" }
 salamander-device = { path = "../salamander/device" }

@@ -16,6 +16,7 @@ spec = importlib.util.spec_from_file_location("firmware_build", ROOT / "tools/fi
 build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
 import daily_firmware
+from cargo_fixture import cargo_build
 
 
 def verify_relocated_driver() -> None:
@@ -55,6 +56,10 @@ def run_native_main(driver, project, arguments):
 
     def run(command, **kwargs):
         calls.append(command)
+        if command[1:2] == ['build']:  # Cargo makes the archive in its workspace
+            (project / 'rust').mkdir(exist_ok=True)
+            (project / 'rust/Cargo.toml').write_bytes((ROOT / 'rust/Cargo.toml').read_bytes())
+            return subprocess.CompletedProcess(command, 0, stdout=cargo_build(project))
         if str(project / 'tools/crt_bundle.py') in command:
             bundle = project / '.build/regional-dev-usb/crt/x509_crt_bundle'
             bundle.parent.mkdir(parents=True, exist_ok=True)

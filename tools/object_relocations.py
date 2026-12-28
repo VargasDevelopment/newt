@@ -56,7 +56,7 @@ def object_metadata(path, read, cache, project_root):
     return cache[path]
 
 
-# Only generated atlas arrays may have literal words in the lent-RAM range.
+# Only generated numeric atlas tables may contain these data-address lookalikes.
 # Check original read-only section flags and overlapping relocations below.
 ATLAS_NUMBERS = re.compile(
     r"\.rodata\._ZN17newt_reader_atlas(?:6native6NATIVE|"
@@ -70,8 +70,8 @@ ATLAS_NUMBERS = re.compile(
 def chance_words(image, read, project_root=Path.cwd(), *, lent=range(0)) -> set:
     """Address-shaped words proved literal by their original object sections.
 
-    Function starts use the existing object check. Lent-RAM lookalikes in
-    atlas arrays need a read-only input section and no overlapping relocation.
+    Numeric atlas words can resemble function pointers, pointers to a table,
+    or lent RAM. Require a read-only input and no overlapping relocation.
     """
     starts = {node["address"] for node in image.nodes if node["kind"] == "code"}
     paths = {(entry["name"], entry["address"]): entry["path"] for entry in image.inputs}
@@ -83,14 +83,17 @@ def chance_words(image, read, project_root=Path.cwd(), *, lent=range(0)) -> set:
         section = node["name"]
         atlas_numbers = ATLAS_NUMBERS.fullmatch(section)
         for at, value in image.words(node):
-            if value not in starts and not (atlas_numbers and value in lent):
+            referent = image.node_at(value) if atlas_numbers else None
+            atlas_address = atlas_numbers and (value in lent or (
+                referent is not None and image.nodes[referent]["kind"] == "data"))
+            if value not in starts and not atlas_address:
                 continue
             metadata = object_metadata(path, read, objects, project_root)
             if metadata is None:
                 continue
             offset = at - node["address"]
             relocated = metadata["relocations"].get(section, set())
-            if value in lent:
+            if atlas_address:
                 flags = set(metadata["flags"].get(section, ""))
                 if "A" not in flags or flags & {"W", "X"}:
                     continue

@@ -745,6 +745,14 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
                 DevicePage::SleepScreen => state.list_focus < 3,
                 DevicePage::HolidayOutfits | DevicePage::Developer => true,
                 DevicePage::FirmwareSwitch => info.firmware_switch != FirmwareSwitch::Missing,
+                // update_entry.rs: Forget, the Forget row, and selectable setup rows act.
+                #[cfg(feature = "hub")]
+                DevicePage::Sync => {
+                    use newt_core::app::SyncSetup;
+                    let forget = if state.sync_setup == SyncSetup::Available { 2 } else { 1 };
+                    state.sync_forget || state.list_focus == forget
+                        || matches!(state.sync_setup, SyncSetup::Available | SyncSetup::Main | SyncSetup::MainUpgrade | SyncSetup::Details)
+                }
                 _ => false,
             };
         if firmware_activate {
@@ -779,6 +787,8 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
         SettingsRow::Wifi,
         SettingsRow::About,
         SettingsRow::QuickStart,
+        #[cfg(feature = "hub")]
+        SettingsRow::Sync,
     ];
     for row in rows {
         for slot in [FirmwareSwitch::Available, FirmwareSwitch::Missing] {
@@ -900,6 +910,26 @@ fn device_page_button_contracts_match_dispatch_and_catch_drift() {
     for (developer, name) in [(false, "FirstNewt"), (true, "Developer")] {
         let state = AppState { screen: Screen::Device, first_newt: true, developer, ..AppState::default() };
         assert_eq!(device_page_contract(&state, &base_info).verify_dispatch(|a| handles(&state, &base_info, a)), Ok(()), "{name}");
+    }
+    #[cfg(feature = "hub")]
+    {
+        use newt_core::app::SyncSetup;
+        for sync_setup in [SyncSetup::Available, SyncSetup::Main, SyncSetup::MainUpgrade, SyncSetup::On, SyncSetup::Off,
+            SyncSetup::Unavailable, SyncSetup::Details] {
+            let last = match sync_setup {
+                SyncSetup::MainUpgrade => 3,
+                SyncSetup::Available | SyncSetup::Main => 2,
+                _ => 1,
+            };
+            for (list_focus, sync_forget) in (0..=last).map(|f| (f, false)).chain([(0, true)]) {
+                let state = AppState { screen: Screen::Device, row_open: true, settings_row: SettingsRow::Sync,
+                    sync_setup, sync_forget, list_focus, ..AppState::default() };
+                let c = device_page_contract(&state, &base_info);
+                let label = format!("{sync_setup:?} focus={list_focus} forget={sync_forget}");
+                assert_eq!(c.verify_dispatch(|a| handles(&state, &base_info, a)), Ok(()), "{label}");
+                assert_eq!(c.verify_physical_dispatch(|i| handles(&state, &base_info, i.system_action())), Ok(()), "{label}");
+            }
+        }
     }
     let diag = AppState { screen: Screen::Device, row_open: true, settings_row: SettingsRow::Diagnostics, ..AppState::default() };
     assert_eq!(device_page_contract(&diag, &base_info).verify_dispatch(|a| handles(&diag, &base_info, a)), Ok(()));

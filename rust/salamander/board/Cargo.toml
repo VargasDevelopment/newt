@@ -12,18 +12,23 @@ path = "lib.rs"
 [dependencies]
 salamander-device = { path = "../device" }
 newt-core = { path = "../../core" }
-newt-input-policy = { path = "../input" }
+newt-input-policy = { path = "../input", default-features = false, features = ["rust-app"] }
 newt-native-io = { path = "../native_io" }
 newt-reader-ui = { path = "../../reader-ui" }
 newt-phased-reader = { path = "../../phased-reader" }
 newt-phased-sink = { path = "../../phased-sink" }
 newt-sdk-heap = { path = "../sdk-heap" }
+newt-hub-mark = { path = "../../hub-mark", optional = true }
 
 [features]
 a4 = ["salamander-device/a4", "newt-core/a4", "newt-input-policy/a4"]
 default = ["rust-app"]
 rust-app = []
 dev-usb = []
+# The private Hub network boot's HTTPS leaves; never in shippable images.
+hub = ["rust-app", "newt-core/hub", "newt-reader-ui/hub-demo", "dep:newt-hub-mark"]
+# Stack logging for the private Hub bench image only.
+hub-trace = ["hub"]
 embedded-sample = []
 page-turn-trace = []
 # Bench-only A4 wake-to-read trace; never enabled in shipping images.

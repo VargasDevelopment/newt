@@ -225,7 +225,7 @@ def main():
             for name, source, statement in (
                 ("restore", "update_state.rs",
                  "light.restore(&mut crate::nvs::NvsBlobBackend::new(&mut self.nvs), board);"),
-                ("retry", "update_mode.rs", "light.poll(ui.bus.board.millis(), &mut ui.bus.board);"),
+                ("retry", "update_ui.rs", "self.light.poll(self.bus.board.millis(), &mut self.bus.board);"),
                 ("shutdown", "update_mode.rs", "ui.bus.board.apply(Frontlight::DEFAULT);"),
             ):
                 control = rust_preview.build([(source, statement, f"if false {{ {statement} }}")], a4=True)

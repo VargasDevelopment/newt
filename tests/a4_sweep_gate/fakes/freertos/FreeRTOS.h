@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <cstdint>
+#include <mutex>
 
 typedef int BaseType_t;
 typedef unsigned UBaseType_t;
@@ -15,3 +16,7 @@ struct StaticSemaphore_t {
     void* impl;
 };
 typedef StaticSemaphore_t* SemaphoreHandle_t;
+using portMUX_TYPE = std::mutex;
+#define portMUX_INITIALIZER_UNLOCKED {}
+inline void portENTER_CRITICAL(portMUX_TYPE* lock) { lock->lock(); }
+inline void portEXIT_CRITICAL(portMUX_TYPE* lock) { lock->unlock(); }

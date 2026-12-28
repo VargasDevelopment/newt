@@ -1,16 +1,30 @@
 // SPDX-License-Identifier: MIT
-//! Short file/hash/terminal observations share the open's one UI stack profile.
+//! Short file/hash/terminal observations share the open's one profile.
 use newt_core::reader_work_profile::{ReaderWorkProfile, ReaderIoOperation, ReaderHashOperation,
     ReaderOpenTerminal, TraceSink, trace_reader_details, trace_reader_work};
 use newt_c3_board::MonotonicClock;
 use crate::{reader_selected_source::FileObserver, reader_hash::SourceHashObserver,
     serial_console::SerialConsole};
 
-#[cfg(feature = "dev-usb")]
+#[cfg(all(feature = "dev-usb", not(feature = "hub")))]
 pub(super) fn with_profile<R>(work: impl FnOnce(Option<&ReaderWorkProfile>) -> R) -> R {
     let profile = ReaderWorkProfile::default();
     work(Some(&profile))
 }
+#[cfg(all(feature = "dev-usb", feature = "hub"))]
+pub(super) fn with_profile<R>(work: impl FnOnce(Option<&ReaderWorkProfile>) -> R) -> R {
+    let profile = allocate_profile();
+    work(profile.as_deref())
+}
+
+// DEV observations are optional under heap pressure. Return from construction
+// before opening the book so its large counters stay off the layout stack.
+#[cfg(all(feature = "dev-usb", feature = "hub"))]
+#[inline(never)]
+fn allocate_profile() -> Option<newt_sdk_heap::Fixed<ReaderWorkProfile>> {
+    newt_sdk_heap::Fixed::try_new_with(ReaderWorkProfile::default)
+}
+
 #[cfg(not(feature = "dev-usb"))]
 pub(super) fn with_profile<R>(work: impl FnOnce(Option<&ReaderWorkProfile>) -> R) -> R { work(None) }
 
@@ -29,6 +43,9 @@ impl TraceSink for SerialConsole {
         self.write_bytes(bytes)
     }
 }
+
+// Keep DEV trace formatting out of the Hub reader's book-open frame.
+#[cfg_attr(all(feature = "hub", feature = "dev-usb"), inline(never))]
 pub(super) fn finish(runtime: &super::Runtime, profile: &ReaderWorkProfile,
     snapshot: newt_input_policy::Snapshot, log: &mut SerialConsole,
 ) {

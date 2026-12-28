@@ -13,6 +13,10 @@ pub type UpdateView<'a> = update::UpdateView<'a, SecretBytes<PASSWORD_BYTES>, Se
 
 /// Called once before Root places the owner in its final no-move scope.
 /// All fills, mixing and UI calls occur only after that placement.
+/// Hub images keep it out of line, as the shipping build already compiles
+/// it, so the Hub dispatch beside run_started leaves the caller's frame as
+/// it was.
+#[cfg_attr(feature = "hub", inline(never))]
 pub fn empty_view(running: &CStr) -> UpdateView<'_> {
     UpdateView::new(running, SecretBytes::empty(), SecretBytes::empty())
 }

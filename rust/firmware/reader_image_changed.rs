@@ -100,7 +100,11 @@ impl Runtime {
         let filename = CStr::from_bytes_until_nul(&name).ok();
         super::profile::with_profile(|profile| {
             let digest = if adopted.is_some() { adopted } else if removed {
-                filename.and_then(|name| self.prepare_image(home, ui, logical, events, name, None, profile,
+                filename.and_then(|name| self.prepare_image(home, ui, logical, events,
+                    #[cfg(not(feature = "hub"))] name,
+                    #[cfg(not(feature = "hub"))] None,
+                    #[cfg(feature = "hub")] Some(name),
+                    profile,
                     OpenOrigin::Background).ok())
             } else { None };
             let imported = digest.is_some_and(|digest| {

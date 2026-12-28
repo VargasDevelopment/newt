@@ -345,8 +345,38 @@ fn exit_metadata_guard_and_steps() {
     assert!(!keep && !capture.estimated && !capture.identified,
         "non-cancelled storage refusal must not spin");
 }
+/// Reader boot never touches Hub key material (TEST-S7-01): a planted
+/// sealing key and journal stay unopened through the shipped cold restore
+/// and a Home state transaction.
+fn hub_canary(tokens: &mut [u8; 2]) {
+    use newt_core::durable::Backend;
+    const JOURNAL: &str = "/newt-sd/Newt/State/newt-hub.nhj";
+    let key = vec![0x5a; 32];
+    let mut flash = Flash { free_entries: 16, ..Flash::default() };
+    flash.spaces.insert("newt_hub".into(), BTreeMap::from([("key".into(), key.clone())]));
+    let card = Card::new();
+    {
+        let mut model = card.0.borrow_mut();
+        model.dirs.insert("/newt-sd/Newt/State".into());
+        let bytes = vec![0xa5; 4096];
+        model.files.insert(JOURNAL.into(), model::File { durable: bytes.clone(), readable: bytes });
+    }
+    let mut home = start(tokens, flash, card.clone(), true);
+    home.with_state_store(|_, store| {
+        let _ = store.begin("newt_prefs", true);
+        store.end();
+    });
+    assert!(!home.nvs.opened.iter().any(|name| name == "newt_hub"), "reader boot opened the Hub key namespace");
+    assert_eq!(home.nvs.spaces["newt_hub"]["key"], key, "reader boot changed the Hub key");
+    drop(home);
+    let model = card.0.borrow();
+    assert!(!model.trace.iter().any(|line| line.contains("newt-hub") && !line.starts_with("readdir")),
+        "reader boot touched the Hub journal");
+    assert_eq!(model.files[JOURNAL].durable, vec![0xa5; 4096], "reader boot changed the Hub journal");
+}
 fn main() {
     let tokens = &mut [0; 2];
+    hub_canary(tokens);
     // Each fallback must differ from defaults, or a lost record would pass:
     // a full bar for the landscapes and the 30 px fallback (a v2 record).
     let counterclockwise = ViewSettings { orientation: Orientation::LandscapeCcw, slim_progress_bar: false, ..Default::default() };

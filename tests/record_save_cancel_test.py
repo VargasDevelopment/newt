@@ -12,6 +12,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from gate_tier import negative_controls
+import optional_dependencies
 
 CONTROLS = (
     ('cancelled_replacement_restores_the_canonical_record',
@@ -60,7 +61,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='run-', dir=scratch) as directory:
         output = Path(directory)
         workspace = output / 'rust'
-        shutil.copytree(ROOT / 'rust', workspace, ignore=shutil.ignore_patterns('target', '__pycache__'))
+        optional_dependencies.copy_rust(ROOT / 'rust', workspace)
         logs = output / 'logs'
         logs.mkdir()
         run = support.Run(logs, support.verify_tools(), time.monotonic() + 120)

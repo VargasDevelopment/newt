@@ -54,7 +54,13 @@ impl Sdk {
         // config, destroys any created station, and unregisters observers or halts.
         unsafe {
             wifi_station::with_join(move |token| {
-                let mut scope = JoinScope { token, clock, state: 0 };
+                let mut scope = JoinScope {
+                    token,
+                    clock,
+                    state: 0,
+                    #[cfg(feature = "hub")]
+                    power_save_off: None,
+                };
                 work(&mut scope)
             })
         }
@@ -181,6 +187,8 @@ pub(crate) struct JoinScope<'scope> {
     token: JoinToken<'scope>,
     clock: MonotonicClock,
     state: u8,
+    #[cfg(feature = "hub")]
+    power_save_off: Option<i32>,
 }
 
 impl JoinPorts for JoinScope<'_> {
@@ -268,6 +276,18 @@ impl JoinPorts for JoinScope<'_> {
             self.state &= !WIFI_REG;
         }
         result
+    }
+}
+
+/// Hub boot only: turn Wi-Fi power save off once the station starts, before
+/// connect_station, and record the SDK status for hub_entropy::open.
+#[cfg(feature = "hub")]
+impl JoinScope<'_> {
+    pub fn disable_power_save(&mut self) {
+        self.power_save_off = Some(newt_c3_board::hub_radio::power_save_off());
+    }
+    pub fn power_save_status(&self) -> i32 {
+        self.power_save_off.unwrap_or(-1)
     }
 }
 

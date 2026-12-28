@@ -82,6 +82,7 @@ time or never referenced.
 | esp-rs Rust 1.93.0.0 (`esp-1.93.0.0`, commit `2b43689c53a5`) `core`, `alloc` and `compiler_builtins` 0.1.160, built from its `rust-src` | MIT OR Apache-2.0 (`compiler_builtins`: MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)) | no (locked toolchain, `docs/toolchain-a4-linux-lock.json`) | A4 only (`core`, `alloc` in `libnewt_app_image.a`) | no |
 | Cadence Xtensa HAL (`libxt_hal.a`), ESP-IDF's `xtensa` component and FreeRTOS's Xtensa port, with the macros they expand from the Xtensa headers and `xt_asm_utils.h` | MIT (Cadence Design Systems, Tensilica; FreeRTOS `port.c` also Amazon); `xt_asm_utils.h`: Apache-2.0 (Intel, from Zephyr) | no (locked toolchain download) | A4 only | no |
 | Mozilla CA list, from certifi 2026.7.22 | MPL-2.0 | no (`tools/crt_bundle.py` pins its SHA-256) | yes | no |
+| [mlkem-native](https://github.com/pq-code-package/mlkem-native/tree/4d69d6b0358e678e3a694ea1bb8404a41770f68e) v2.1.0 (`4d69d6b0358e`) | Apache-2.0 OR ISC OR MIT (used under MIT; §17 of `NOTICES.txt`) | unmodified 33-file C99 library and `LICENSE` under `rust/salamander/board/native/pq/mlkem/` | not linked in Hub-off `newt.bin` (feature-gated Hub builds only) | no |
 | esptool-js 0.7.1 | Apache-2.0 | no (`installer/pnpm-lock.yaml` pins it) | no | yes |
 | Flasher stubs inside esptool-js (from esp-flasher-stub v1.2.2) | Apache-2.0 or MIT | no | no | yes |
 | pako 2.2.0, with zlib's notice | MIT, zlib | no | no | yes |
@@ -391,3 +392,26 @@ generator v1.8.0 (MIT), commit
 [`720f62bddb72`](https://github.com/nayuki/QR-Code-generator/tree/720f62bddb7226106071d4728c292cb1df519ceb/c).
 Its two source files, including the full license notice, live under
 `rust/salamander/add-books/vendor/qrcodegen/`.
+
+## Post-quantum ML-KEM-768 and FIPS-202 (`mlkem-native`)
+
+Feature-gated Hub builds compile the unmodified single-CU portable C99 sources
+of [`pq-code-package/mlkem-native`](https://github.com/pq-code-package/mlkem-native/tree/4d69d6b0358e678e3a694ea1bb8404a41770f68e)
+v2.1.0 (commit `4d69d6b0358e678e3a694ea1bb8404a41770f68e`, tarball SHA-256
+`ae8d178cc14c15721644898cbe36234a434568306e8d5e3000e36b538f41d598`, `LICENSE`
+SHA-256 `1c730e3c2cd4f70e058519ef3e910d8bdd4ed822ae2ce689f3c63d32fc52314b`),
+licensed under `Apache-2.0 OR ISC OR MIT` (used under MIT; §17 of
+`NOTICES.txt`). All 33 upstream source files and the combined `LICENSE` live
+verbatim under `rust/salamander/board/native/pq/mlkem/` and are configured via
+`nb_pq_mlkem_config.h` (`MLK_CONFIG_PARAMETER_SET=768`,
+`MLK_CONFIG_SERIAL_FIPS202_ONLY`, `MLK_CONFIG_CUSTOM_ALLOC_FREE`,
+`MLK_CONFIG_CUSTOM_ZEROIZE`, zero native assembly backends, zero heap, `0 B`
+static RAM). Hub-off firmware builds never compile or link `nb_pq_mlkem.c`.
+
+Host KAT fixtures under `tests/fixtures/pq/` hold the ML-KEM-768 subset of the
+official NIST ACVP FIPS 203 test vectors (`usnistgov/ACVP-Server` commit
+`c719d09ba78c58c8a2083f0967c23fafb2e088bc`, U.S. Government Public Domain) and
+the official IETF X-Wing (`0x647a`) test vectors
+(`dconnolly/draft-connolly-cfrg-xwing-kem` commit
+`984c2f7a93b8f8d8f8073ebb53f9f4ce50b5babd`, MIT). Neither fixture is linked
+into any firmware image.

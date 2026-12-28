@@ -39,6 +39,7 @@ bool nh_http_open(void *opaque) {
         swapped = true;
     }
     struct client *client = opaque;
+    preview_update_trace("HTTP open", client->name);
     char relative[600];
     snprintf(relative, sizeof relative, "http/%s", client->name);
     client->file = fopen(preview_path(relative), "rb");

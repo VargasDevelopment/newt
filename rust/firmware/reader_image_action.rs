@@ -10,6 +10,12 @@ enum ActionOutcome {
     SaveSettings(u32),
 }
 
+enum ArmedAction {
+    Intent(Option<ReaderUiIntent>, u32),
+    Reopen,
+    Done(bool),
+}
+
 impl Runtime {
     /// Keep reader-action locals out of the shared work dispatch frame.
     #[inline(never)]
@@ -207,6 +213,43 @@ impl Runtime {
         logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
         retry_exit: bool, pending: &mut bool,
     ) -> ActionOutcome {
+        let (intent, at) = match self.decide_reader_action(home, ui, logical, events, action) {
+            ArmedAction::Intent(intent, at) => (intent, at),
+            ArmedAction::Reopen => return ActionOutcome::Repaint(self.reopen_after_index_damage(home, ui, logical, events)),
+            ArmedAction::Done(repaint) => return ActionOutcome::Repaint(repaint),
+        };
+        match intent {
+            Some(ReaderUiIntent::SaveSettings) => return ActionOutcome::SaveSettings(at),
+            Some(ReaderUiIntent::Home) => {
+                self.leave_for_home_image(home, ui, logical, events, at, retry_exit, pending);
+            }
+            #[cfg(feature = "hub")]
+            Some(ReaderUiIntent::HubSync) => self.hub_press_image(home, ui, logical, events),
+            #[cfg(feature = "hub")]
+            Some(ReaderUiIntent::HubStay) => self.hub_stay_image(home, ui, logical, events),
+            #[cfg(feature = "hub")]
+            Some(ReaderUiIntent::HubGo) => self.hub_go(),
+            Some(ReaderUiIntent::Sleep) => {
+                #[cfg(feature = "hub")]
+                self.hub.clear_notice_timer();
+                if self.memory.has_sample() { self.update_home_image(home, events.action); }
+                ui.app.resume_screen = Screen::EpubReading;
+                ui.app.screen = Screen::Sleeping;
+            }
+            _ => {}
+        }
+        self.publish_notice_image(ui);
+        ActionOutcome::Repaint(true)
+    }
+
+    // Release the layout workspace before a Hub effect opens or saves a page.
+    #[cfg_attr(feature = "hub", inline(never))]
+    #[cfg_attr(not(feature = "hub"), inline(always))]
+    fn decide_reader_action(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
+    ) -> ArmedAction {
+        #[cfg(feature = "hub")]
+        self.hub.clear_return_offer_fast();
         let action_at = millis();
         let before = self.book().map(|book| book.reader.info());
         let had_progress = self.has_progress();
@@ -216,7 +259,7 @@ impl Runtime {
         #[cfg(not(feature = "embedded-sample"))]
         let sample_result: Option<(Option<ReaderUiIntent>, u32)> = None;
         let (intent, at) = if let Some(result) = sample_result {
-            if result.0 == Some(ReaderUiIntent::None) { return ActionOutcome::Repaint(false); }
+            if result.0 == Some(ReaderUiIntent::None) { return ArmedAction::Done(false); }
             result
         } else if self.closed_exit == ClosedExit::Cancelled {
             // A live turn/jump was cancelled by Back or Power. Ignore any older
@@ -250,13 +293,13 @@ impl Runtime {
                     if events.control.cancelled() && !events.control.timed_out()
                         && (!self.opened() || before == after) {
                         self.finish_cancelled_action_image(home, ui, events, had_progress, action_at);
-                        return ActionOutcome::Repaint(true);
+                        return ArmedAction::Done(true);
                     }
                     self.note_closed_exit_image(events, had_progress, was_live);
                     if (index_removed || exit.index_removed) && had_progress && !events.control.cancelled()
                         && !matches!(exit.intent, Some(ReaderUiIntent::Home | ReaderUiIntent::Sleep))
                         && self.book().is_some_and(|book| !book.owner.state.index_reopened()) {
-                        return ActionOutcome::Repaint(self.reopen_after_index_damage(home, ui, logical, events));
+                        return ArmedAction::Reopen;
                     }
                     self.finish_pending_mark_image(home, ui, logical, events, &mut exit);
                     self.observe_operation(&exit);
@@ -279,77 +322,77 @@ impl Runtime {
                 Err(error) => {
                     if events.control.cancelled() && !events.control.timed_out() {
                         self.finish_cancelled_action_image(home, ui, events, had_progress, action_at);
-                        return ActionOutcome::Repaint(true);
+                        return ArmedAction::Done(true);
                     }
                     self.open_failed(error);
                     self.note_closed_exit_image(events, had_progress, was_live);
                     self.publish_notice_image(ui);
-                    return ActionOutcome::Repaint(true);
+                    return ArmedAction::Done(true);
                 }
             }
         };
-        match intent {
-            Some(ReaderUiIntent::SaveSettings) => return ActionOutcome::SaveSettings(at),
-            Some(ReaderUiIntent::Home) => {
-                self.reflow_anchor = None;
-                let home_exit_owed = self.recovery.as_mut()
-                    .is_some_and(|pending| core::mem::take(&mut pending.home_exit_owed));
-                events.action.boundary(crate::reader_action::ActionStage::MarkClose as u8);
-                let _exit = events.action.scope(crate::reader_action::ActionStage::READER_EXIT);
-                if self.has_progress() {
-                    if self.memory.has_sample() { self.update_home_image(home, events.action); }
-                    self.leave_for_exit_image(at);
-                    self.acknowledge_exit_verification_image(home, ui, logical, events);
-                    self.finish_verification_image(home, ui, logical, events, false);
-                    // Verification can itself reopen a changed source.
-                    #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
-                    let close = crate::reader_heap::Stage::start("close");
-                    match self.finish_paused_exit_image(home, millis(), false, events.action, retry_exit, super::exit::Keep::Capture) {
-                        super::exit::ExitOutcome::Refused(
-                            crate::reader_book::ExitRefusal::Deadline | crate::reader_book::ExitRefusal::Unavailable,
-                        ) => *pending = true,
-                        super::exit::ExitOutcome::Complete { picture: true } => {
-                            #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
-                            drop(close);
-                            self.save_picture_image(home, ui, logical, events);
-                        }
-                        super::exit::ExitOutcome::Complete { picture: false } => {}
-                    }
-                } else {
-                    self.finish_saved_home_image(home, home_exit_owed);
-                    // The closed exit already settled recovery, including on timeout.
-                    *pending = true;
-                }
-                self.publish_notice_image(ui);
-                #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
-                let _heap = crate::reader_heap::Stage::start("release");
-                let _release = events.action.scope(crate::reader_action::ActionStage::READER_RELEASE);
-                if let Some(memory) = self.memory.external_mut() {
-                    memory.lend(|memory| {
-                        let book = &mut *memory.runtime;
-                        book.owner.close(&mut book.reader);
-                    });
-                }
-                self.reader_ui.panel = ReaderPanel::Page;
-                self.reader_ui.selected = 0;
-                self.reader_ui.notice = ReaderUiNotice::None;
-                self.memory = ReaderBacking::Closed;
-                self.standalone_status = newt_core::zip_container::Status::NotFound;
-                self.restore_failure = newt_reader_ui::RestoreFailure::None;
-                drop(_release);
-                ui.app.screen = Screen::Home; ui.app.selected = 0;
-            }
-            Some(ReaderUiIntent::Sleep) => {
-                if self.memory.has_sample() { self.update_home_image(home, events.action); }
-                ui.app.resume_screen = Screen::EpubReading;
-                ui.app.screen = Screen::Sleeping;
-            }
-            _ => {}
-        }
-        self.publish_notice_image(ui);
-        ActionOutcome::Repaint(true)
+        ArmedAction::Intent(intent, at)
     }
 
+    #[cfg_attr(feature = "hub", inline(never))]
+    #[cfg_attr(not(feature = "hub"), inline(always))]
+    fn leave_for_home_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
+        logical: &mut Frame, events: &mut Events<'_, '_>, at: u32, retry_exit: bool, pending: &mut bool,
+    ) {
+        self.reflow_anchor = None;
+        let home_exit_owed = self.recovery.as_mut()
+            .is_some_and(|pending| core::mem::take(&mut pending.home_exit_owed));
+        events.action.boundary(crate::reader_action::ActionStage::MarkClose as u8);
+        let _exit = events.action.scope(crate::reader_action::ActionStage::READER_EXIT);
+        if self.has_progress() {
+            if self.memory.has_sample() { self.update_home_image(home, events.action); }
+            self.leave_for_exit_image(at);
+            self.acknowledge_exit_verification_image(home, ui, logical, events);
+            self.finish_verification_image(home, ui, logical, events, false);
+            // Verification can itself reopen a changed source.
+            #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+            let close = crate::reader_heap::Stage::start("close");
+            match self.finish_paused_exit_image(home, millis(), false, events.action, retry_exit, super::exit::Keep::Capture) {
+                super::exit::ExitOutcome::Refused(
+                    crate::reader_book::ExitRefusal::Deadline | crate::reader_book::ExitRefusal::Unavailable,
+                ) => *pending = true,
+                super::exit::ExitOutcome::Complete { picture: true } => {
+                    #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+                    drop(close);
+                    self.save_picture_image(home, ui, logical, events);
+                }
+                super::exit::ExitOutcome::Complete { picture: false } => {}
+            }
+        } else {
+            self.finish_saved_home_image(home, home_exit_owed);
+            // The closed exit already settled recovery, including on timeout.
+            *pending = true;
+        }
+        self.publish_notice_image(ui);
+        #[cfg(all(feature = "dev-usb", not(feature = "a4")))]
+        let _heap = crate::reader_heap::Stage::start("release");
+        let _release = events.action.scope(crate::reader_action::ActionStage::READER_RELEASE);
+        if let Some(memory) = self.memory.external_mut() {
+            memory.lend(|memory| {
+                let book = &mut *memory.runtime;
+                book.owner.close(&mut book.reader);
+            });
+        }
+        self.reader_ui.panel = ReaderPanel::Page;
+        self.reader_ui.selected = 0;
+        self.reader_ui.notice = ReaderUiNotice::None;
+        #[cfg(feature = "hub")]
+        self.hub.clear_notice_timer();
+        self.memory = ReaderBacking::Closed;
+        self.standalone_status = newt_core::zip_container::Status::NotFound;
+        self.restore_failure = newt_reader_ui::RestoreFailure::None;
+        drop(_release);
+        ui.app.screen = Screen::Home; ui.app.selected = 0;
+    }
+
+    // Keep slow-turn retry locals out of decide_reader_action on Hub builds;
+    // tools/rust_open_stack.py caps both frames on X3 Hub images.
+    #[cfg_attr(feature = "hub", inline(never))]
     fn finish_slow_turn_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, action: Action,
         before: Option<newt_phased_reader::PageInfo>, cache_first: bool, exit: &mut BookExit,
@@ -384,6 +427,9 @@ impl Runtime {
         }
     }
 
+    // Keep Mark finished locals out of decide_reader_action on Hub builds;
+    // tools/rust_open_stack.py caps both frames on X3 Hub images.
+    #[cfg_attr(feature = "hub", inline(never))]
     fn finish_pending_mark_image(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
         logical: &mut Frame, events: &mut Events<'_, '_>, exit: &mut BookExit,
     ) {

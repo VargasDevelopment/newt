@@ -48,7 +48,7 @@ impl OsNative<'_> {
     }
     pub fn close_raw(&mut self, fd: i32) -> core::result::Result<(), i32> {
         // SAFETY: one close; the caller consumes ownership even on failure.
-        status(unsafe { newt_download_close(fd) })
+        status(crate::closed(unsafe { newt_download_close(fd) }))
     }
     /// Free bytes on the FAT volume mounted at `base`, or its errno.
     pub fn free_bytes_raw(&mut self, base: &CStr) -> core::result::Result<u64, i32> {

@@ -6,7 +6,7 @@ pub use crate::app_runtime::run_loop::run;
 use crate::{
     app_runtime::{AppRuntime, Press, card_app::{self, Prompt}, display::{self, DisplayReceipt}, home_cover::HomeCover,
         home_refresh::HomeRefresh, installed_app::InstalledApp},
-    dev_usb::{Bridge, Diagnostics, PanelRing},
+    dev_usb::Diagnostics,
     home_startup::{FirmwareCard, HomeRuntime},
     nvs::NvsBlobBackend,
     rest_app::{Dispatch, RestApp, VisitState, Work},
@@ -14,6 +14,8 @@ use crate::{
     sdk::Sdk552,
     serial_console::SerialConsole,
 };
+#[cfg(feature = "dev-usb")]
+use crate::dev_usb::{Bridge, PanelRing};
 use core::fmt::Write;
 use newt_c3_board::{Board, Error, Probe, hardware::{HardwareError, HardwareReader}};
 use newt_core::{
@@ -163,7 +165,9 @@ impl<'sdk> Application<'sdk> {
         #[cfg(feature = "dev-usb")] bridge: &'static mut core::mem::MaybeUninit<Bridge>,
         #[cfg(feature = "dev-usb")] panels: &'static mut core::mem::MaybeUninit<PanelRing>,
     ) -> Result<Self, HardwareError> {
-        let mut hardware = board.hardware_reader();
+        let hardware = board.hardware_reader();
+        #[cfg(feature = "dev-usb")]
+        let mut hardware = hardware;
         #[cfg(feature = "dev-usb")]
         let boot = hardware.random_word()?;
         #[cfg(feature = "dev-usb")]
@@ -410,6 +414,15 @@ impl<'sdk> Application<'sdk> {
             }
             true
         } else if stats {
+            // Load the 24 B synced view before paint_system_ready puts ReadingHistoryView on stack.
+            // On first entry to Stats this may run once before an opening Year landing discards it.
+            #[cfg(feature = "hub")]
+            let synced = runtime.rest.visit.reading_all_time().then(|| home.synced_all_time_view()).flatten();
+            #[cfg(feature = "hub")]
+            let mut read_stats = |shown: &mut _, count, view: &mut _| {
+                home.read_stats_screen(shown, count, home_refresh, view, synced.as_ref())
+            };
+            #[cfg(not(feature = "hub"))]
             let mut read_stats = |shown: &mut _, count, view: &mut _| home.read_stats_screen(shown, count, home_refresh, view);
             if let Some(touch) = displayed.touch.get() {
                 runtime.paint_system_ready_to(prepared, info, Some(logical), None,

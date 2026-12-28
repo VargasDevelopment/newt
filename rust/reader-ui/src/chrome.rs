@@ -318,6 +318,85 @@ pub fn render_chapter_failure(
         }
     }
 }
+#[cfg(feature = "hub-demo")]
+pub fn hub_sync_notice_text(notice: ReaderUiNotice) -> Option<&'static [u8]> {
+    match notice {
+        ReaderUiNotice::HubSyncSent => Some(b"Synced. Your place was sent."),
+        ReaderUiNotice::HubSyncUpToDate => Some(b"Synced. You're up to date."),
+        ReaderUiNotice::HubSyncEpochUpdated => Some(b"Sync access updated. Sync again to share your place."),
+        ReaderUiNotice::HubSyncUnreachable => Some(b"Sync didn't finish. Couldn't reach Newt Hub."),
+        ReaderUiNotice::HubSyncAbsent => Some(b"Sync stopped. Newt Hub doesn't have this book's place."),
+        ReaderUiNotice::HubSyncStopped => Some(b"Sync stopped."),
+        // Only a 403 on the challenge lands here, which the Hub sends for a
+        // Newt it no longer accepts, as after Remove a Newt. Busy or failing
+        // Hubs answer 503 and end as Unconfirmed.
+        ReaderUiNotice::HubSyncUnknownNewt =>
+            Some(b"Newt Hub refused Sync. Your place is still here. If this Newt was removed, choose Forget Sync on this Newt in Settings, Sync, then Add this Newt."),
+        ReaderUiNotice::HubSyncOfficialTrust =>
+            Some(b"Couldn't verify Newt Hub. Check for a Newt update or try again later."),
+        ReaderUiNotice::HubSyncCouldNotStart => Some(b"Sync couldn't start. Try again."),
+        ReaderUiNotice::HubSyncWifiNeeded => Some(b"Add Wi-Fi in Settings to sync."),
+        ReaderUiNotice::HubSyncSetupNeeded => Some(b"Set up Sync in Settings."),
+        ReaderUiNotice::HubSyncBookNotReady => Some(b"Book not ready to sync. Try again."),
+        ReaderUiNotice::HubSyncLocalSaveUnconfirmed => Some(b"Save unconfirmed. Try Sync again."),
+        ReaderUiNotice::HubSyncResultUnconfirmed => Some(b"Sync couldn't be confirmed. Try again."),
+        _ => None,
+    }
+}
+
+pub fn render_verification_notice(
+    notice: ReaderUiNotice,
+    settings: ViewSettings,
+    ready: bool,
+    frame: Option<&mut Frame>,
+) {
+    let Some(frame) = frame else { return };
+    let g = newt_core::preferences::geometry(settings);
+    let (w, h, m, bottom) = (
+        i32::from(g.width),
+        i32::from(g.height),
+        i32::from(g.margin),
+        i32::from(g.content_bottom),
+    );
+    let mut c = UiCanvas::new(Some(frame), w, h);
+    #[cfg(feature = "hub-demo")]
+    if ready {
+        if let Some(line) = hub_sync_notice_text(notice) {
+            let card_x = (m - 4).max(12);
+            let card_w = w - 2 * card_x;
+            let text_w = card_w - 28;
+            let lines = newt_ui_canvas::paragraph_rows(Some(line), 21, text_w).clamp(1, 4);
+            let card_h = 16 + lines * 30;
+            let card_y = bottom - card_h - 4;
+            c.panel(card_x, card_y, card_w, card_h);
+            c.clip(card_x, card_y, card_w, card_h);
+            c.fixed_complete_paragraph(
+                card_x + 14,
+                card_y + 10,
+                Some(line),
+                21,
+                text_w,
+                card_y + card_h - 4,
+            );
+            return;
+        }
+    }
+    let line: &[u8] = match notice {
+        ReaderUiNotice::VerificationTimedOut => b"Book check timed out. Press again.",
+        ReaderUiNotice::VerificationFailed if !ready => b"Could not check book. Press Back to reopen.",
+        ReaderUiNotice::SavedPlaceChapter =>
+            b"Couldn't find your saved place. Opened at the start of the chapter. Your saved place is kept.",
+        ReaderUiNotice::SavedPlaceApproximate => b"Opened near your saved place.",
+        ReaderUiNotice::SavedPlaceBook =>
+            b"Couldn't find your saved place. Opened at the start of the book. Your saved place is kept.",
+        _ => return,
+    };
+    if notice != ReaderUiNotice::VerificationFailed {
+        c.rect(m, bottom - 64, w - 2 * m, 64, false);
+    }
+    c.fixed_complete_paragraph(m, bottom - 64, Some(line), 21, w - 2 * m, bottom);
+}
+
 #[cfg(test)]
 mod footer_bound_tests {
     use super::*;

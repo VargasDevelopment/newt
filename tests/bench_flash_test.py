@@ -29,7 +29,7 @@ import bench_device as transport
 import bench_flash as tool
 import bench_lease as safety
 from release_assets import TargetInput, TargetRelease
-from bench_flash_fixtures import APP0, APP1, BENCH_INSTALL, BUILD, Fake, IDENTITY, MAC, REVISION, RULE, app_bytes, make_candidate, select
+from bench_flash_fixtures import APP0, APP1, BENCH_INSTALL, BUILD, Fake, IDENTITY, MAC, OTHER_MAC, REVISION, RULE, app_bytes, make_candidate, select
 from device_profiles import A4, X3, REGISTRY, partition_table
 import x3_slots
 
@@ -55,22 +55,23 @@ class BenchHarness(unittest.TestCase):
         self.root = Path(self.scratch.name).resolve()
         self.shared = self.root / 'common-git/newt-bench'
         self.rule = self.root / 'owner.rules'
-        self.rule.write_text(RULE)
-        self.rule.chmod(0o444)
+        self.reader_rule = self.root / 'reader-a.rules'
+        self.unowned_rule = self.root / 'unowned.rules'
+        for rule in (self.reader_rule, self.rule, self.unowned_rule):
+            rule.write_text(RULE)
+            rule.chmod(0o444)
         original_fstat = os.fstat
         def owner_stat(fd):
             result = original_fstat(fd)
-            try:
-                info = self.rule.stat()
-            except FileNotFoundError:
-                return result
-            if (result.st_dev, result.st_ino) == (info.st_dev, info.st_ino):
-                values = list(result)
-                values[4] = 0  # The one injected owner rule, never an agent config.
-                return os.stat_result(values)
+            for rule, uid in ((self.rule, 0), (self.reader_rule, 0), (self.unowned_rule, 1000)):
+                if rule.is_file() and os.path.samestat(result, rule.stat()):
+                    values = list(result)
+                    values[4] = uid  # Inject ownership only for the scratch rules.
+                    return os.stat_result(values)
             return result
         for guard in (patch.object(tool, 'host_boot_id', return_value='fake-host-boot'),
                       patch.object(safety, 'UDEV_RULE', self.rule),
+                      patch.object(safety, 'READER_A_RULE', self.reader_rule),
                       patch.object(safety, 'shared_state_root', side_effect=lambda: self.shared),
                       patch.object(safety.os, 'fstat', side_effect=owner_stat)):
             guard.start()
@@ -87,14 +88,16 @@ class BenchHarness(unittest.TestCase):
     def unit_dir(self):
         return self.shared / MAC.replace(':', '')
 
-    def invoke(self, session=None, directory=None, pin=None, action='install', rule=None, repair=False, profile=X3):
+    def invoke(self, session=None, directory=None, pin=None, action='install', rule=None, repair=False, profile=X3, private=False, reader_a=False):
         session = self.session if session is None else session
         directory = self.root / 'candidate' if directory is None else directory
         argv = ['bench_flash.py', action, str(directory), '--manifest-sha256', pin or self.pin,
                 '--session', str(session)] + \
-               (['--repair-invalid'] if repair else [])
+               (['--repair-invalid'] if repair else []) + (['--private-hub'] if private else [])
         if action == 'slots':
             argv = ['bench_flash.py', action, '--session', str(session)]
+        if reader_a:
+            argv.append('--reader-a')
         if rule is not None:
             argv += ['--identity-rule', str(rule)]
         if profile != X3:
@@ -244,7 +247,7 @@ class BenchTests(CandidateCases, OtherFirmwareCases, CancelCases, SessionCases, 
                 self.device.memory[0x510000 + len(image) - 1] ^= 1
             with self.subTest(seq=seq, state=state), patch('builtins.input', return_value='HOME'), \
                     patch.object(self.device, 'confirm_window'), self.assertRaisesRegex(ValueError, 'VALID|differs|pending'):
-                tool.factory_boot(self.device, lambda name, action: action(), 1, expected, image)
+                tool.readback_boot(self.device, lambda name, action: action(), 1, expected, image)
         self.assertEqual(self.device.writes, [])
 
     def test_factory_refuses_active_slot_and_changed_table_before_writing(self):
@@ -254,6 +257,76 @@ class BenchTests(CandidateCases, OtherFirmwareCases, CancelCases, SessionCases, 
         self.device.memory[0x8000] ^= 1
         select(self.device.memory, 0xf000, 8)
         self.refused_untouched('selected A4 slot', **args)
+
+    def test_private_flags_enforce_the_independent_reader_rule_before_connection(self):
+        alias = self.root / 'linked.rules'
+        alias.symlink_to(self.reader_rule)
+        for options in ({'reader_a': True}, {'private': True}):
+            for path, error in ((self.root / 'missing.rules', FileNotFoundError), (alias, OSError),
+                                (self.unowned_rule, ValueError)):
+                with self.subTest(options=options, path=path), patch.object(safety, 'READER_A_RULE', path):
+                    with self.assertRaises(error):
+                        self.invoke(**options)
+            self.reader_rule.chmod(0o666)
+            with self.assertRaisesRegex(ValueError, 'root-owned'):
+                self.invoke(**options)
+            self.reader_rule.chmod(0o644)
+            self.rule.chmod(0o644)
+            self.rule.write_text(RULE.replace(MAC.upper(), OTHER_MAC.upper()))
+            with self.assertRaisesRegex(ValueError, 'Reader A only'):
+                self.invoke(rule=self.rule, **options)
+            self.rule.write_text(RULE)
+        self.assertEqual(self.device.connects, 0)
+        self.assertEqual(self.seen_identities, [])
+        self.invoke(action='slots', reader_a=True)
+        self.assertEqual(self.seen_identities, [IDENTITY])
+
+    def founder_unit(self):
+        """Reader A with Newt in both slots, app1 running, and a Founder candidate."""
+        directory, pin, build, _, _ = self.private_candidate(variant=candidate.HUB_FOUNDER_VARIANT)
+        self.device.memory[APP0:APP0 + 0x10000] = b'\xff' * 0x10000
+        older = app_bytes('older-newt')
+        self.device.memory[APP0:APP0 + len(older)] = older
+        return dict(directory=directory, pin=pin, private=True), (directory / 'firmware.bin').read_bytes()
+
+    def test_founder_install_is_proven_by_its_own_confirmation_without_a_bridge(self):
+        args, image = self.founder_unit()
+        # A first screen behind a slow title lookup passes the plain 30 s hold.
+        self.device.confirm_seconds = 45
+        running = bytes(self.device.memory[APP1:APP1 + 0x10000])
+        self.invoke(**args)
+        self.assertEqual((self.device.hellos, self.device.boots), ([], [0, 0]))
+        self.assertEqual(self.device.writes, [(APP0, 4096), (0xe000, 4096)])
+        self.assertTrue(self.device.memory[APP1:APP1 + 0x10000] == running)
+        result = json.loads(next(self.session.glob('*/receipt.json')).read_text())['result']
+        self.assertEqual((result['boot'], result['running_slot'], result['boot_proof'], result['bin_sha256']),
+                         ('VALID', 'app0', 'slot-readback', candidate.sha(image)))
+        self.assertNotIn('home', result)
+        self.assertFalse((self.unit_dir / 'STOP').exists())
+
+    def test_founder_that_never_confirms_fails_the_install_and_stops_the_bench(self):
+        args, _ = self.founder_unit()
+        self.device.confirms = False
+        with self.assertRaisesRegex(ValueError, 'pending selection'):
+            self.invoke(**args)
+        self.assertEqual(self.device.hellos, [])
+        self.assertTrue((self.unit_dir / 'STOP').exists())
+        # The bootloader returns to the Newt that ran before the install.
+        self.device.boot()
+        self.assertEqual(self.device.boots[-1], 1)
+
+    def test_an_already_selected_founder_is_never_reported_as_booted(self):
+        args, _ = self.founder_unit()
+        self.invoke(**args)
+        self.device.writes.clear()
+        # Its earlier VALID record would read back whether or not this boot works.
+        self.device.confirms = False
+        session = self.root / 'again'
+        self.invoke(**args, session=session, action='boot-newt')
+        result = json.loads(next(session.glob('*/receipt.json')).read_text())['result']
+        self.assertEqual(result['boot'], {'hello': 'not available: already selected; boot identity unconfirmed'})
+        self.assertNotIn('boot_proof', result)
+        self.assertEqual(self.device.writes, [])
 
     def test_factory_transport_limits_both_writes(self):
         self.factory_unit()
@@ -570,12 +643,12 @@ with lease_unit(sys.argv[2], state_root=Path(sys.argv[3])) as unit:
     def test_agent_written_config_ignored(self):
         path = self.root / '.build/bench/config.json'
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({'mac': 'aa:bb:cc:dd:ee:ff', 'port': '/dev/never-open'}))
+        path.write_text(json.dumps({'mac': OTHER_MAC, 'port': '/dev/never-open'}))
         self.invoke()
         self.assertEqual(self.seen_identities, [IDENTITY])
 
     def test_missing_or_ambiguous_rule_before_device_calls(self):
-        for contents in (None, '', RULE + RULE, RULE.rstrip() + ', ATTRS{serial}=="aa:bb:cc:dd:ee:ff"\n'):
+        for contents in (None, '', RULE + RULE, RULE.rstrip() + f', ATTRS{{serial}}=="{OTHER_MAC}"\n'):
             with self.subTest(contents=contents):
                 if contents is None:
                     self.rule.unlink()
@@ -587,10 +660,8 @@ with lease_unit(sys.argv[2], state_root=Path(sys.argv[3])) as unit:
                 self.assertEqual(self.seen_identities, [])
 
     def test_rule_owner_and_mode_required(self):
-        other = self.root / 'agent.rules'
-        other.write_text(RULE)
         with self.assertRaisesRegex(ValueError, 'root-owned'):
-            safety.load_identity(other)
+            safety.load_identity(self.unowned_rule)
         self.rule.chmod(0o666)
         with self.assertRaisesRegex(ValueError, 'root-owned'):
             safety.load_identity(self.rule)
@@ -708,7 +779,7 @@ except ValueError as error:
                                  detect_flash_size=lambda esp: size, attach_flash=lambda esp: None))
 
     def test_wrong_mac_value_refused(self):
-        with patch.dict(sys.modules, esptool=self.fake_esptool(actual_mac='aa:bb:cc:dd:ee:ff')):
+        with patch.dict(sys.modules, esptool=self.fake_esptool(actual_mac=OTHER_MAC)):
             with patch.object(transport, 'usb_identity'), self.assertRaisesRegex(ValueError, 'MAC differs'):
                 transport.Device(IDENTITY).connect()
 
@@ -736,7 +807,7 @@ except ValueError as error:
         with patch.object(Path, 'resolve', fake_resolve):
             (usb / 'serial').write_text(MAC.upper())
             transport.usb_identity(IDENTITY)
-            (usb / 'serial').write_text('aa:bb:cc:dd:ee:ff')
+            (usb / 'serial').write_text(OTHER_MAC)
             with self.assertRaisesRegex(ValueError, 'USB descriptor'):
                 transport.usb_identity(IDENTITY)
 
@@ -762,6 +833,10 @@ except ValueError as error:
 
 
 CONTROLS = [
+    ('bench_flash.py', 'if args.reader_a or args.private_hub:', 'if False:',
+     'test_private_flags_enforce_the_independent_reader_rule_before_connection'),
+    ('bench_lease.py', 'require(identity == load_identity(READER_A_RULE),', 'require(True,',
+     'test_private_flags_enforce_the_independent_reader_rule_before_connection'),
     ('bench_flash.py', 'require(sys.stdin.isatty(),', 'require(True,',
      'test_factory_noninteractive_install_stops_before_connection'),
     ('bench_device.py', 'require(current.seq == max(r.seq for r in records if r.usable),', 'require(True,',
@@ -788,6 +863,20 @@ CONTROLS = [
      'test_a4_refuses_changed_factory_table_before_slot_reads'),
     ('bench_candidate.py', 'write_span(profile.slots[0], len(image), profile)', 'write_span(SLOTS[0], len(image))',
      'test_a4_candidate_respects_the_reserved_sectors'),
+    ('bench_candidate.py', "len(self.image) <= limit", 'len(self.image)',
+     'test_private_candidate_enforces_flash_ceiling'),
+    ('bench_candidate.py', "baseline['resources'][variant]['flash_bytes']", "baseline['resources'][HUB_FOUNDER_VARIANT]['flash_bytes']",
+     'test_private_candidate_enforces_flash_ceiling'),
+    ('bench_candidate.py', "identity['features'] == features and gate.get('features') == features,", 'True,',
+     'test_a_dev_hub_image_cannot_claim_the_founder_variant'),
+    ('bench_candidate.py', "variant == HUB_VARIANT and self.build ==", 'self.build ==',
+     'test_a_dev_hub_image_cannot_claim_the_founder_variant'),
+    ('bench_flash.py', 'HELLO_BUDGET if silent and profile != A4 else CONFIRM_SECONDS', 'CONFIRM_SECONDS',
+     'test_founder_install_is_proven_by_its_own_confirmation_without_a_bridge'),
+    ('bench_flash.py', 'silent and (selection or profile == A4)', 'silent',
+     'test_an_already_selected_founder_is_never_reported_as_booted'),
+    ('bench_candidate.py', 'profile != A4 and variant != HUB_FOUNDER_VARIANT', 'profile != A4',
+     'test_founder_install_is_proven_by_its_own_confirmation_without_a_bridge'),
     ('bench_candidate.py', "build.encode() + b'\\0' in image and", 'True and',
      'test_candidate_requires_the_one_build_identity'),
     ('bench_candidate.py', "(build + '-dirty').encode() not in image", 'True',
@@ -851,7 +940,7 @@ CONTROLS = [
     ('x3_slots.py', "        refuse(len(other) == 1, 'Both slots hold another firmware; neither is Newt\\'s')", '        pass', 'test_two_other_firmwares_refuse_write'),
     ('bench_flash.py', "        step('newt-slot-md5', lambda: verify_md5(device, layout.newt_offset, image))", '        pass', 'test_boot_newt_selects_the_installed_candidate_only'),
     ('bench_flash.py', "    ota, layout = step('slot-identity', lambda: read_layout(device, repair))", "    ota = device.read(X3.otadata, OTADATA_SIZE); layout = x3_slots.Layout(0, 1, 1, (x3_slots.Image('other'), x3_slots.Image('newt')))", 'test_unclear_slot_identity_refuses_write'),
-    ('bench_flash.py', "    step('reset', device.reset)\n    written", "    step('reset', device.reset)\n    device.close()\n    written", 'test_new_selection_survives_its_first_boot'),
+    ('bench_flash.py', "    written = ([fallback", "    device.close()\n    written = ([fallback", 'test_new_selection_survives_its_first_boot'),
     ('bench_device.py', 'self.esp.WRITE_FLASH_ATTEMPTS = 1', 'pass', 'test_transport_disables_esptool_write_retries'),
     ('bench_device.py', 'esptool.loader.WRITE_BLOCK_ATTEMPTS = 1', 'pass', 'test_transport_disables_esptool_write_retries'),
     ('bench_device.py', 'usb_identity(self.identity)  # Must pass before the port is opened.', 'pass', 'test_usb_guard_precedes_port_open'),

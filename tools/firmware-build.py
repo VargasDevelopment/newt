@@ -21,7 +21,7 @@ from freeink_sdk_routes import FIRMWARE_BUILD
 import native_toolchain
 from native_output import owned_directory, owned_file, owned_output_tree, write_text
 from release_tools import git_output, source_identity
-from daily_firmware import (FEATURES, IMAGE, generated_configuration,
+from daily_firmware import (FEATURES, HUB_FEATURES, HUB_FOUNDER_FEATURES, IMAGE, generated_configuration,
                             require_configuration, require_generated_configuration)
 from rust_app_archive import build_archive, build_environment as rust_environment, verify_toolchain
 
@@ -138,19 +138,29 @@ def main() -> None:
     parser.add_argument("--clean", action="store_true", help="clean build outputs before compiling")
     parser.add_argument("--check-config", action="store_true", help="read-only approved configuration preflight; no toolchain required")
     parser.add_argument("--health-report", action="store_true", help="verify the RAM/flash/stack ceilings and write a source-bound receipt; requires --clean")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--hub", action="store_true", help="private Hub builds: the same build with the hub feature; with --health-report it needs this tree's fresh hub-off report first")
+    profile.add_argument("--hub-founder", action="store_true", help="private founder-testing Hub image without DEV USB")
+    profile.add_argument("--hub-adoption-bench", action="store_true",
+                        help="private Hub fault-injection image with a mid-save roster marker")
     parser.add_argument("--dev-usb", "--regional-home", dest="retired", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.retired:
         parser.error("there is one firmware build (regional DEV); drop --dev-usb and --regional-home")
     if args.check_config:
-        if args.clean or args.health_report:
+        if args.clean or args.health_report or args.hub or args.hub_adoption_bench or args.hub_founder:
             parser.error("--check-config checks only the authored configuration")
         require_configuration(ROOT)
         print("PASS: pinned full Rust daily dependency and build configuration")
         return
     if args.health_report and not args.clean:
         parser.error("--health-report requires --clean so every compiler stack report is fresh")
-    variant = FIRMWARE_BUILD
+    hub = args.hub or args.hub_adoption_bench or args.hub_founder
+    features = HUB_FEATURES if hub else FEATURES
+    if args.hub_adoption_bench:
+        features = (*features, "hub-adoption-bench")
+    if args.hub_founder:
+        features = HUB_FOUNDER_FEATURES
     env = build_environment()
     prepare_daily_lane(env)
     executable = require_toolchain()
@@ -162,23 +172,42 @@ def main() -> None:
     # configuration, generated headers and authored app inputs still do.
     dirty = release_source["dirty"]
     identifier = checkpoint + ("-dirty" if dirty else "")
+    if args.hub_adoption_bench:
+        identifier += "-adoption-cut"
     # About shows the captured revision's commit date, never the compile clock.
     date = git_output(ROOT, "show", "-s", "--format=%cs", release_source["git_revision"])
-    config = generated_configuration(ROOT, identifier, date)
+    config = generated_configuration(ROOT, identifier, date, hub=hub,
+                                     adoption_bench=args.hub_adoption_bench, founder=args.hub_founder)
+    variant = FIRMWARE_BUILD
+    hub_off = None
+    if hub:
+        from code_health import read_baseline
+        from code_health_flash_policy import HUB_FOUNDER_VARIANT, HUB_VARIANT
+        import hub_inputs
+        variant = HUB_FOUNDER_VARIANT if args.hub_founder else HUB_VARIANT
+        hub_inputs.bound_files(ROOT)
+        if args.health_report:
+            # This build replaces the hub-off outputs, so they are measured first.
+            with native_toolchain.quiescent(ROOT):
+                private_baseline = hub_inputs.with_private_limits(ROOT, read_baseline(ROOT))
+                hub_off = hub_inputs.off_evidence(ROOT, private_baseline)
     effective_config = generated_config_destination()
     stream = io.StringIO()
     config.write(stream)
     write_text(ROOT, effective_config, stream.getvalue())
-    require_generated_configuration(ROOT, effective_config)
+    require_generated_configuration(ROOT, effective_config, hub=hub,
+                                    adoption_bench=args.hub_adoption_bench, founder=args.hub_founder)
     command += ["--project-conf", str(effective_config)]
     if args.health_report:
-        receipt = owned_file(ROOT, ROOT / f"artifacts/code-health-{variant}.json", create_parents=True)
         from code_health import base_failures, read_baseline
-        from code_health_resources import build_identity, build_report, check_resources
+        from code_health_resources import build_identity, build_report, check_resources, receipt_path
+        receipt = owned_file(ROOT, receipt_path(ROOT, variant), create_parents=True)
         baseline = read_baseline(ROOT)
         moved = base_failures(ROOT, baseline)
         if moved:
             raise RuntimeError("Resource ratchet failed:\n" + "\n".join(moved))
+        if hub:
+            baseline = hub_inputs.with_private_limits(ROOT, baseline)
     if args.clean:
         with native_toolchain.cleaning(ROOT):
             subprocess.run([*command, "-t", "clean"], cwd=ROOT, env=env, check=True)
@@ -193,7 +222,7 @@ def main() -> None:
             expected_identity = build_identity(ROOT, variant, effective_config)
         started_ns = time.time_ns()
     nvs_guard = [sys.executable, "-B", str(ROOT / "tools/verify-nvs-guard.py"), '--rust-app']
-    wifi_link = [sys.executable, "-B", str(ROOT / "tools/verify-wifi-link.py"), '--rust-app']
+    wifi_link = [sys.executable, "-B", str(ROOT / "tools/verify-wifi-link.py"), '--rust-app', *(['--hub'] if hub else [])]
     next_boot = [sys.executable, "-B", str(ROOT / "tools/verify-next-boot.py")]
     # The build and its report hold the lock together: no other build's
     # framework edit falls between them.
@@ -201,27 +230,51 @@ def main() -> None:
         rust_env = rust_environment(ROOT, rust_tools, {
             'NEWT_DEV_BUILD_ID': identifier,
             'NEWT_DEV_BUILD_DATE': date})
+        cargo_config = ()
+        manifest = None
+        if hub:
+            import hub_workspace
+            manifest = hub_workspace.prepare(ROOT, ROOT / ".build/rust-app", rust_env)
+            # Fit pairing and the full reader image under the private flash ceiling.
+            rust_env["CARGO_PROFILE_RELEASE_OPT_LEVEL"] = "z"
+            cargo_config = (
+                'profile.release.package.newt-core.opt-level="z"',
+                'profile.release.package.newt-phased-reader.opt-level="z"',
+                'profile.release.package.newt-reader-atlas.opt-level="z"',
+            )
+            # Keep sleep and RTC operations in their linked guard boundaries.
+            rust_env["RUSTFLAGS"] += " -Cllvm-args=--enable-machine-outliner=never"
+        if args.hub_founder:
+            rust_env["RUSTFLAGS"] += hub_inputs.founder_remaps(ROOT)
         build_archive(ROOT, rust_tools, rust_env, clean=args.clean,
-                      package='newt-app-image', features=','.join(FEATURES))
+                      package='newt-app-image', features=','.join(features), cargo_config=cargo_config,
+                      default_features=not args.hub_founder, manifest=manifest)
         subprocess.run(command, cwd=ROOT, env=env, check=True)
         subprocess.run(nvs_guard, cwd=ROOT, env=env, check=True)
         subprocess.run(wifi_link, cwd=ROOT, env=env, check=True)
         subprocess.run(next_boot, cwd=ROOT, env=env, check=True)
+        if hub and not args.health_report:
+            hub_inputs.bound_files(ROOT)
         if args.health_report:
-            report = build_report(ROOT, variant, effective_config, started_ns, expected_identity)
+            report = build_report(ROOT, variant, effective_config, started_ns, expected_identity, hub_off)
             write_text(ROOT, receipt, json.dumps(report, indent=2, sort_keys=True) + "\n")
             failures = check_resources(ROOT, baseline, variant)
     if args.health_report:
+        if hub:
+            keys = baseline["resources"][variant]["stack_bytes"]
+            tree = release_source["git_revision"][:12] + ("-dirty" if dirty else "")
+            print("\n".join(hub_inputs.cost_lines(hub_inputs.read_pins(ROOT), hub_inputs.selected(report, keys),
+                                                  hub_off, tree)), flush=True)
         if failures:
             raise RuntimeError("Resource ratchet failed:\n" + "\n".join(failures))
         if source_identity(ROOT) != release_source:
             raise RuntimeError("Release source identity changed during compilation")
         image = OUTPUT + "/build/newt_x3/firmware.bin"
         release_receipt = {**release_source, "variant": variant, "build_id": identifier,
-                           'image': IMAGE, 'features': list(FEATURES),
+                           'image': IMAGE, 'features': list(features),
                            "binary_sha256": report["artifacts"][image],
                            "resource_identity": report["identity"]}
-        write_text(ROOT, ROOT / f"artifacts/firmware-identity-{variant}.json",
+        write_text(ROOT, receipt.with_name(f"firmware-identity-{variant}.json"),
                    json.dumps(release_receipt, indent=2, sort_keys=True) + "\n")
         print(f"PASS: {variant} RAM/flash/selected static-stack ceilings; {receipt.relative_to(ROOT)}")
 

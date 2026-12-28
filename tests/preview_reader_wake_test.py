@@ -756,7 +756,7 @@ CASES = [
     (card_returns_after_wake_open, [
         ('reader_image_action.rs',
          'self.recovery.as_mut()\n'
-         '                    .is_some_and(|pending| core::mem::take(&mut pending.home_exit_owed))',
+         '            .is_some_and(|pending| core::mem::take(&mut pending.home_exit_owed))',
          'self.recovery.is_some()'),
         ('reader_image_home.rs',
          '            if io.port().stat("/newt-sd/Newt", false).is_err() { return; }\n',

@@ -48,6 +48,61 @@ impl<L: Write, N, P> HomeRuntime<'_, L, N, P> {
 }
 
 impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
+    #[cfg(feature = "hub")]
+    pub(crate) fn with_sync_stats<T>(&mut self, use_card: impl FnOnce(
+        &mut OsNative<'_>, &mut newt_native_storage::reading_state::StateFacts, &[u8; 32],
+        newt_core::reading_stats_sync::Creator, &mut [u8],
+    ) -> Option<T>) -> Option<T> {
+        let mut use_card = Some(use_card);
+        let mut out = None;
+        self.with_sync_stats_dyn(&mut |port, facts, collection, creator, scratch| {
+            if let Some(call) = use_card.take() {
+                out = call(port, facts, collection, creator, scratch);
+            }
+        });
+        out
+    }
+
+    #[cfg(feature = "hub")]
+    #[inline(never)]
+    fn with_sync_stats_dyn(&mut self, use_card: &mut dyn FnMut(
+        &mut OsNative<'_>, &mut newt_native_storage::reading_state::StateFacts, &[u8; 32],
+        newt_core::reading_stats_sync::Creator, &mut [u8],
+    )) {
+        use newt_native_storage::{hub_reading, hub_stats, reading_state::FIRMWARE_STATE};
+        use newt_phased_reader::phase_storage::BuildLoan;
+        let Some(identity) = crate::hub_keys::public_identity(&mut self.nvs) else { return; };
+        let Some(creator) = hub_stats::creator(&identity.device) else { return; };
+        let _ = self.with_reader_io(|scope| {
+            let _ = scope.bus.panel.with_parse(|scratch| {
+                let mut port = scope.io.port();
+                if hub_reading::active_collection(&mut port, scope.facts, FIRMWARE_STATE, scratch).ok()
+                    != Some(identity.collection)
+                {
+                    return;
+                }
+                use_card(&mut port, scope.facts, &identity.collection, creator, scratch);
+            });
+        });
+    }
+
+    /// Load the validated 24-byte synced All-time view before `paint_system_ready`
+    /// places `ReadingHistoryView` on the loop-task stack.
+    #[cfg(feature = "hub")]
+    #[inline(never)]
+    pub(crate) fn synced_all_time_view(&mut self) -> Option<newt_native_storage::hub_stats::View> {
+        if !self.facts.barrier_owed() {
+            self.with_sync_stats(|port, facts, collection, creator, scratch| {
+                newt_native_storage::hub_stats::load_view(
+                    port, facts, newt_native_storage::reading_state::FIRMWARE_STATE,
+                    collection, scratch, creator,
+                )
+            })
+        } else {
+            None
+        }
+    }
+
     #[inline(never)]
     pub(crate) fn with_history_store(&mut self, read: &mut dyn for<'s, 'io> FnMut(
         &mut ReadingStateRouter<'s, NvsBlobBackend<'s, N>, OsNative<'io>,
@@ -95,6 +150,7 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
     pub fn read_stats_screen(
         &mut self, visit: &mut HistoryVisit, count: u8, cache: &mut HomeRefresh,
         view: &mut ReadingHistoryView,
+        #[cfg(feature = "hub")] synced: Option<&newt_native_storage::hub_stats::View>,
     ) {
         let clock = visit.observe_clock(|| {
             read_stats_session_clock(&mut self.bus.board, self.clock.zone(), None)
@@ -113,6 +169,17 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             StatsResult::Unsupported => StatsAvailability::Newer,
             _ => StatsAvailability::Unavailable,
         };
+        #[cfg(feature = "hub")]
+        if result == StatsResult::Done && let HistoryContent::AllTime(summary) = &mut view.content
+            && let Some(synced) = synced
+        {
+            let now = [summary.native_seconds, summary.summary.pages.saturating_sub(summary.imported_pages)];
+            let imports = [summary.imported_seconds, summary.imported_pages];
+            let [seconds, turns] = synced.apply(now, imports);
+            summary.summary.total_seconds = seconds;
+            summary.summary.pages = turns;
+            summary.synced = true;
+        }
         if view.availability != StatsAvailability::Ready {
             if result == StatsResult::Unseeded {
                 *cache = HomeRefresh::Counting;

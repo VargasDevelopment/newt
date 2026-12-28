@@ -39,8 +39,7 @@ def read_baseline(root, revision=None):
         return json.loads(text, object_pairs_hook=unique_keys)
     baseline = json.loads((root / BASELINE).read_text(), object_pairs_hook=unique_keys)
     exact_keys(baseline, ("version", "policy", "large_files", "resources", "floors", "records"), "baseline")
-    if baseline["version"] != 2 or isinstance(baseline["version"], bool):
-        raise ValueError("Unsupported code-health baseline version")
+    validate_limits(baseline)
     if baseline["policy"] != POLICY:
         raise ValueError("Code-health policy drift requires a reviewed policy and baseline change")
     if not isinstance(baseline["large_files"], dict):
@@ -51,9 +50,15 @@ def read_baseline(root, revision=None):
                 or isinstance(ceiling, bool) or not isinstance(ceiling, int)
                 or ceiling <= POLICY["line_thresholds"][category]):
             raise ValueError(f"Invalid oversized-file baseline: {path}")
-    from code_health_resources import validate_budgets
-    validate_budgets(baseline)
     return baseline
+
+
+def validate_limits(baseline):
+    """Refuse a baseline whose version, limits or records are not the current format's."""
+    from code_health_resources import validate_budgets
+    if baseline["version"] != 2 or isinstance(baseline["version"], bool):
+        raise ValueError("Unsupported code-health baseline version")
+    validate_budgets(baseline)
 
 
 def base_failures(root, baseline):
@@ -64,7 +69,33 @@ def base_failures(root, baseline):
         bases = destination_bases(root, "HEAD")
     except ValueError as error:
         raise ValueError(f"The limit check against the base commit cannot find it: {error}") from error
-    return [failure for base in bases for failure in changes(read_baseline(root, base), baseline)]
+    return ([failure for base in bases for failure in changes(read_baseline(root, base), baseline)]
+            + hub_failures(root, baseline, bases))
+
+
+def hub_failures(root, baseline, bases):
+    """Check each private ceiling change against the previous reviewed limits."""
+    from code_health_flash_policy import changes
+    import hub_inputs
+    if not bases:
+        return []
+    log = subprocess.run(["git", "log", "--first-parent", "--reverse", "--format=%H", "HEAD", "--not", *bases,
+                          "--", BASELINE, hub_inputs.LIMITS], cwd=root, check=True,
+                         capture_output=True, text=True).stdout.split()
+    previous = hub_inputs.with_private_limits(root, read_baseline(root, bases[0]), bases[0])
+    failures = []
+    for revision in [*log, None]:
+        try:
+            public = read_baseline(root, revision) if revision else baseline
+            current = hub_inputs.with_private_limits(root, public, revision)
+            validate_limits(current)
+            failures.extend(changes(previous, current, hub=True))
+            previous = current
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
+            label = revision[:12] if revision else "working tree"
+            failures.append(f"{BASELINE} at {label}: {error}")
+            break
+    return failures
 
 
 def classify(path):
@@ -119,9 +150,9 @@ def verify_existing_inputs(root):
 
 
 def main():
-    from code_health_flash_policy import VARIANTS
+    from code_health_flash_policy import RESOURCE_VARIANTS
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--variant", choices=VARIANTS, help="also require the one build's fresh verified C3 evidence")
+    parser.add_argument("--variant", choices=RESOURCE_VARIANTS, help="also require the build's fresh verified C3 evidence")
     parser.add_argument("--adopt", metavar="BASE", help="with --variant: bind ceilings raised since BASE to this build")
     args = parser.parse_args()
     if args.adopt and not args.variant:
@@ -134,6 +165,12 @@ def main():
     if args.variant:
         from code_health_resources import check_resources
         base = read_baseline(ROOT, args.adopt) if args.adopt else None
+        from code_health_flash_policy import HUB_VARIANTS
+        if args.variant in HUB_VARIANTS:
+            import hub_inputs
+            baseline = hub_inputs.with_private_limits(ROOT, baseline)
+            if args.adopt:
+                base = hub_inputs.with_private_limits(ROOT, base, args.adopt)
         failures.extend(check_resources(ROOT, baseline, args.variant, base))
     if failures:
         raise ValueError("Code-health checks failed:\n" + "\n".join(failures))

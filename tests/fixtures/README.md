@@ -98,3 +98,18 @@ Meta records written by the official X3 image (`2be2e865cf39`) on a fresh
 Virtual X3. Skip Quick Start, open the CC0 fixture as `Test.epub`, turn
 three pages and return to Home. The test supplies a synthetic cover and
 compares both screens with a fresh card at the same page.
+
+## Post-quantum cryptographic KAT fixtures (`pq/`)
+
+`pq/` holds public-domain / standards-published test vectors for the private Hub
+ML-KEM-768 and X-Wing (`0x647a`) board primitives (`tools/hub-pq-controls.py`):
+
+- `pq/mlkem768-acvp-fips203.json`: 80 official NIST ACVP FIPS 203 ML-KEM-768
+  test vectors (25 `keyGen`, 25 `encapsulation`, 5 valid + 5 corrupted-ciphertext
+  `decapsulation`, 10 `encapsulationKeyCheck`, and 10 `decapsulationKeyCheck`),
+  extracted verbatim from `usnistgov/ACVP-Server` `v1.1.0.38`
+  (`ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203`).
+- `pq/xwing-0x647a.json`: all 3 official IETF `draft-connolly-cfrg-xwing-kem`
+  (`0x647a`) test vectors (`test-vectors.json`).
+
+See [source provenance](../../docs/provenance.md#post-quantum-ml-kem-768-and-fips-202-mlkem-native).

@@ -18,11 +18,11 @@ CONFIRM_SECONDS = 30
 HELLO_BUDGET = 60
 
 
-def factory_selection(ota):
+def settled_selection(ota):
     """A pending first boot would make boot_record report the fallback, not the running slot."""
     records = x3_slots.selections(ota)
     current = records[x3_slots.boot_record(ota)]
-    require(current.seq == max(r.seq for r in records if r.usable), 'A4 has a newer pending selection')
+    require(current.seq == max(r.seq for r in records if r.usable), 'The reader has a newer pending selection')
     return current
 
 
@@ -75,7 +75,7 @@ class Device:
             require(layout.newt != layout.boot or offset not in A4.slots,
                     'Never overwrite the selected A4 slot')
             ota = self.read(A4.otadata, x3_slots.OTADATA_SIZE)
-            require((factory_selection(ota).seq - 1) % 2 == layout.boot, 'A4 boot selection changed')
+            require((settled_selection(ota).seq - 1) % 2 == layout.boot, 'A4 boot selection changed')
             if offset in (A4.otadata, A4.otadata + SECTOR):
                 require((offset, image) == x3_slots.selection_record(ota, 1 - layout.boot, profile=A4),
                         'Expected one fresh selection in the inactive A4 sector')
@@ -98,19 +98,19 @@ class Device:
         self.esp.WRITE_FLASH_ATTEMPTS = 1
         esptool.cmds.write_flash(self.esp, [(offset, image)], no_progress=True)
 
-    def reset(self):
+    def reset(self, hold=CONFIRM_SECONDS):
         from esptool.reset import HardReset
         self.defer_cancellation()
         # Even a reset error may have reached the unit. Keep its handle and
         # lease for the confirmation window before a close can reset it again.
-        self.close_after = time.monotonic() + CONFIRM_SECONDS
+        self.close_after = time.monotonic() + hold
         try:
             # ESP32-C3's pinned hard_reset uses HardReset(port, False).
             # Call its sequence once: ResetStrategy.__call__ retries by closing
             # and reopening the port on OSError, too early for confirmation.
             HardReset(self.esp._port).reset()
         finally:
-            self.close_after = time.monotonic() + CONFIRM_SECONDS
+            self.close_after = time.monotonic() + hold
 
     def confirm_window(self):
         """Give the new app time to confirm its selection: Newt at its

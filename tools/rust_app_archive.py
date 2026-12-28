@@ -23,6 +23,9 @@ def build_environment(root: Path, toolchain: Path, metadata: dict[str, str]) -> 
     environment.update(CARGO_HOME=str(root / '.toolchain/rust/cargo-home'),
                        CARGO_NET_OFFLINE='true', CARGO_BUILD_JOBS='2',
                        CARGO_INCREMENTAL='0', RUSTC=str(toolchain / 'rustc'),
+                       # Empty overrides a wrapper a parent .cargo/config.toml names. Not
+                       # RUSTC_WORKSPACE_WRAPPER: even empty, it changes the crates' hashes.
+                       RUSTC_WRAPPER='',
                        RUSTDOC=str(toolchain / 'rustdoc'),
                        RUSTFLAGS=('-Dwarnings -Ctarget-feature=+zicsr,+zifencei '
                                   '-Cllvm-args=--force-dwarf-frame-section '
@@ -42,13 +45,16 @@ def clean_archive(root: Path, toolchain: Path, environment: dict[str, str]) -> N
 
 
 def build_archive(root: Path, toolchain: Path, environment: dict[str, str], *,
-                  clean: bool, package: str, features: str) -> None:
+                  clean: bool, package: str, features: str, cargo_config: tuple[str, ...] = (),
+                  default_features: bool = True, manifest: Path | None = None) -> None:
     target = root / '.build/rust-app/target'
-    manifest = root / 'rust/Cargo.toml'
+    manifest = manifest or root / 'rust/Cargo.toml'
     if clean:
         clean_archive(root, toolchain, environment)
     subprocess.run([str(toolchain / 'cargo'), 'build', '--offline', '--locked', '--release',
                     '--manifest-path', str(manifest), '--target', TARGET,
                     '--target-dir', str(target), '-p', package, '--lib', '--jobs', '2',
-                    *(['--features', features] if features else [])],
+                    *([] if default_features else ['--no-default-features']),
+                    *(['--features', features] if features else []),
+                    *(arg for value in cargo_config for arg in ('--config', value))],
                    cwd=root, env=environment, check=True)

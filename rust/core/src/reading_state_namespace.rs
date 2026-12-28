@@ -38,6 +38,10 @@ pub fn numbered_namespace(name: &str, prefix: [u8; 2], digits: usize, hex: bool)
 /// CrossInk import (`newt_stats_ci`, `newt_import`, `ci<13 hex>`) and the
 /// CrossPoint import (`newt_stats_cp`).
 pub fn stats_namespace(name: &str) -> bool {
+    #[cfg(feature = "hub")]
+    if name == crate::reading_stats_sync::lineage::NAMESPACE {
+        return true;
+    }
     name == LEDGER_NAMESPACE
         || name == STREAK_NAMESPACE
         || numbered_namespace(name, *b"sm", 6, false)
@@ -67,6 +71,14 @@ pub fn reading_state_namespace(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lineage_only_routes_with_hub() {
+        let name = "newt_stats_sy";
+        assert_eq!(stats_namespace(name), cfg!(feature = "hub"), "Stats lineage gate");
+        assert_eq!(reading_state_namespace(name), cfg!(feature = "hub"));
+        assert!(!stats_namespace("sy0123456789abc"));
+    }
 
     #[test]
     fn grammar_matches_the_pinned_routing_table() {

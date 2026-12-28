@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Host preview tests and negative controls for #125 (Mark as finished during pending verification)."""
+import argparse
 import binascii
 import hashlib
 import os
@@ -602,90 +603,115 @@ CASES = (
     cancelled_and_error_notices_stay_honest,
 )
 
-CONTROLS = (
-    (stale_label, 'reader_stats_title.rs',
-     'read(revision) && revision.producer_receipt_live()', 'revision.with_held_source(read).unwrap_or(false)'),
-    (mark_identity, 'reader_image_action.rs',
-     'self.receipt_reload_owed |= events.control.cancelled();', ''),
-    # Couple a new label to the spine walk again. The index stall must
-    # expose the missing save before any identity can be committed.
-    (stats_content_id.interrupted_identity, 'reader_stats_title.rs',
-     '&& title.has_title();',
-     '&& title.has_title() && compute_id(source, digest, resources.pages, &mut resources.parser, '
-     '&stop, None, scratch).is_some();'),
-    (mark_finished_immediately_across_open_paths, 'reader_image_action.rs',
-     '        if needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {',
-     '        if false && needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {'),
-    (mark_finished_immediately_across_open_paths, 'reader_image_action.rs',
-     '        if progress_owed && !self.keeps_saved_place() {',
-     '        if progress_owed {'),
-    (last_page_fast_open_preserves_requested_mark, 'reading_stats_runtime.rs',
-     '        let finish = mark == StatsMark::Finished;',
-     '        let finish = ui.finish != ReaderFinishRow::Undo;'),
-    (books_no_nb_commits_progress_and_destination, 'reader_image_action.rs',
-     '        if progress_owed && !self.keeps_saved_place() {',
-     '        if self.checkpoint.acknowledged_for(&before_digest).is_none() {'),
-    (mark_finished_immediately_across_open_paths, 'reading_stats_runtime.rs',
-     'if self.condition == StatsCondition::Unseeded && !page_unconfirmed {',
-     'if false && self.condition == StatsCondition::Unseeded && !page_unconfirmed {'),
-    (menu_does_not_stall_background_verification, 'reader_image_verification.rs',
-     'let optional = ui.displayed.valid',
-     'let optional = ui.displayed.valid && self.book().is_some_and(|b| b.ui.panel == newt_reader_ui::ReaderPanel::Page)'),
-    (menu_verification_reopens_changed_book, 'reader_image_verification.rs',
-     'let optional = ui.displayed.valid',
-     'let optional = ui.displayed.valid && self.book().is_some_and(|b| b.ui.panel == newt_reader_ui::ReaderPanel::Page)'),
-    (cancelled_and_error_notices_stay_honest, 'reader_image_action.rs',
-     '                self.reader_ui.notice = if still_pending {\n                    ReaderUiNotice::FinishOpening',
-     '                self.reader_ui.notice = if still_pending {\n                    ReaderUiNotice::FinishSaveFailed'),
-    (cancelled_and_error_notices_stay_honest, 'reading_stats_runtime.rs',
-     '        if report.result == StatsResult::Done {\n'
-     '            show_finish(ui, report.finish);\n'
-     '        }\n'
-     '        ui.notice = match report.result {',
-     '        show_finish(ui, if finish { BookFinish::Yes } else { BookFinish::No });\n'
-     '        ui.notice = match StatsResult::Done {'),
-    (cancelled_and_error_notices_stay_honest, 'reading_stats_runtime.rs',
-     '                ui.notice = if seeded.result == StatsResult::Unconfirmed {\n'
-     '                    ReaderUiNotice::FinishUnconfirmed',
-     '                ui.notice = if seeded.result == StatsResult::Unconfirmed {\n'
-     '                    ReaderUiNotice::FinishSaveFailed'),
-    (cancelled_and_error_notices_stay_honest, 'reader_image_action.rs',
-     '        if *self.selection.digest() != before_digest\n'
-     '            || self.reader_ui.notice == ReaderUiNotice::BookChanged\n'
-     '            || !self.opened() {',
-     '        if !self.opened() {'),
-)
+CONTROL_PARTS = {
+    '1/2': (
+        (stale_label, 'reader_stats_title.rs',
+         'read(revision) && revision.producer_receipt_live()', 'revision.with_held_source(read).unwrap_or(false)'),
+        (mark_identity, 'reader_image_action.rs',
+         'self.receipt_reload_owed |= events.control.cancelled();', ''),
+        # Couple a new label to the spine walk again. The index stall must
+        # expose the missing save before any identity can be committed.
+        (stats_content_id.interrupted_identity, 'reader_stats_title.rs',
+         '&& title.has_title();',
+         '&& title.has_title() && compute_id(source, digest, resources.pages, &mut resources.parser, '
+         '&stop, None, scratch).is_some();'),
+        (mark_finished_immediately_across_open_paths, 'reader_image_action.rs',
+         '        if needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {',
+         '        if false && needs_verify && !self.finish_verification_core(home, ui, logical, events, false, false) {'),
+        (mark_finished_immediately_across_open_paths, 'reader_image_action.rs',
+         '        if progress_owed && !self.keeps_saved_place() {',
+         '        if progress_owed {'),
+        (last_page_fast_open_preserves_requested_mark, 'reading_stats_runtime.rs',
+         '        let finish = mark == StatsMark::Finished;',
+         '        let finish = ui.finish != ReaderFinishRow::Undo;'),
+    ),
+    '2/2': (
+        (books_no_nb_commits_progress_and_destination, 'reader_image_action.rs',
+         '        if progress_owed && !self.keeps_saved_place() {',
+         '        if self.checkpoint.acknowledged_for(&before_digest).is_none() {'),
+        (mark_finished_immediately_across_open_paths, 'reading_stats_runtime.rs',
+         'if self.condition == StatsCondition::Unseeded && !page_unconfirmed {',
+         'if false && self.condition == StatsCondition::Unseeded && !page_unconfirmed {'),
+        (menu_does_not_stall_background_verification, 'reader_image_verification.rs',
+         'let optional = ui.displayed.valid',
+         'let optional = ui.displayed.valid && self.book().is_some_and(|b| b.ui.panel == newt_reader_ui::ReaderPanel::Page)'),
+        (menu_verification_reopens_changed_book, 'reader_image_verification.rs',
+         'let optional = ui.displayed.valid',
+         'let optional = ui.displayed.valid && self.book().is_some_and(|b| b.ui.panel == newt_reader_ui::ReaderPanel::Page)'),
+        (cancelled_and_error_notices_stay_honest, 'reader_image_action.rs',
+         '                self.reader_ui.notice = if still_pending {\n                    ReaderUiNotice::FinishOpening',
+         '                self.reader_ui.notice = if still_pending {\n                    ReaderUiNotice::FinishSaveFailed'),
+        (cancelled_and_error_notices_stay_honest, 'reading_stats_runtime.rs',
+         '        if report.result == StatsResult::Done {\n'
+         '            show_finish(ui, report.finish);\n'
+         '        }\n'
+         '        ui.notice = match report.result {',
+         '        show_finish(ui, if finish { BookFinish::Yes } else { BookFinish::No });\n'
+         '        ui.notice = match StatsResult::Done {'),
+        (cancelled_and_error_notices_stay_honest, 'reading_stats_runtime.rs',
+         '                ui.notice = if seeded.result == StatsResult::Unconfirmed {\n'
+         '                    ReaderUiNotice::FinishUnconfirmed',
+         '                ui.notice = if seeded.result == StatsResult::Unconfirmed {\n'
+         '                    ReaderUiNotice::FinishSaveFailed'),
+        (cancelled_and_error_notices_stay_honest, 'reader_image_action.rs',
+         '        if *self.selection.digest() != before_digest\n'
+         '            || self.reader_ui.notice == ReaderUiNotice::BookChanged\n'
+         '            || !self.opened() {',
+         '        if !self.opened() {'),
+    ),
+}
+CONTROLS = tuple(row for rows in CONTROL_PARTS.values() for row in rows)
 
 
-def main():
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description='Preview tests and negative controls for #125.')
+    parser.add_argument('binary', nargs='?', help='optional prebuilt newt-preview binary')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--cases-only', action='store_true', help='run only the positive cases')
+    mode.add_argument('--controls-only', action='store_true', help='run only the compiled negative controls')
+    parser.add_argument('--part', choices=tuple(CONTROL_PARTS), help='run one partition of the negative controls')
+    args = parser.parse_args(argv)
+    if args.part and args.cases_only:
+        parser.error('--part cannot be combined with --cases-only')
+    return args
+
+
+def run_controls(part=None):
+    rows = CONTROL_PARTS[part] if part else CONTROLS
+    built = {}
+    for case, source, old, new in rows:
+        key = (source, old, new)
+        if key not in built:
+            edits = [key]
+            if case is last_page_fast_open_preserves_requested_mark:
+                # A kept position no longer performs the prerequisite save
+                # that used to change this row. Supply the stale row at the
+                # mark boundary and retain the original mutation.
+                old_line = '        let finish = mark == StatsMark::Finished;'
+                stale = ('        ui.finish = if mark == StatsMark::Finished { ReaderFinishRow::Undo }\n'
+                         '            else { ReaderFinishRow::Mark };\n')
+                witness = rust_preview.control([(source, old_line, stale + old_line)])
+                assert case(witness) is None, 'a stale finish row overrode the requested mark'
+                edits = [(source, old_line, stale + new)]
+            built[key] = rust_preview.control(edits)
+        problem = case(built[key])
+        if not problem:
+            raise SystemExit(f'FAIL control {source} -> {case.__name__} did not notice the mutation')
+        print(f'PASS control {source} -> {case.__name__}: {problem}')
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
     # The gate passes its one preview CLI; raw runs use its compiled firmware binary.
-    binary = rust_preview.FIRMWARE if len(sys.argv) == 2 else rust_preview.build()
-    for case in CASES:
-        problem = case(binary)
-        if problem:
-            raise SystemExit(f'FAIL {case.__name__}: {problem}')
-        print(f'PASS {case.__name__}')
-    if negative_controls(__file__):
-        built = {}
-        for case, source, old, new in CONTROLS:
-            key = (source, old, new)
-            if key not in built:
-                edits = [key]
-                if case is last_page_fast_open_preserves_requested_mark:
-                    # A kept position no longer performs the prerequisite save
-                    # that used to change this row. Supply the stale row at the
-                    # mark boundary and retain the original mutation.
-                    old_line = '        let finish = mark == StatsMark::Finished;'
-                    stale = ('        ui.finish = if mark == StatsMark::Finished { ReaderFinishRow::Undo }\n'
-                             '            else { ReaderFinishRow::Mark };\n')
-                    witness = rust_preview.control([(source, old_line, stale + old_line)])
-                    assert case(witness) is None, 'a stale finish row overrode the requested mark'
-                    edits = [(source, old_line, stale + new)]
-                built[key] = rust_preview.control(edits)
-            problem = case(built[key])
-            if not problem:
-                raise SystemExit(f'FAIL control {source} -> {case.__name__} did not notice the mutation')
-            print(f'PASS control {source} -> {case.__name__}: {problem}')
+    if not args.controls_only:
+        binary = rust_preview.FIRMWARE if args.binary else rust_preview.build()
+        for case in CASES:
+            problem = case(binary)
+            if problem:
+                raise SystemExit(f'FAIL {case.__name__}: {problem}')
+            print(f'PASS {case.__name__}')
+    if not args.cases_only and (args.controls_only or args.part or negative_controls(__file__)):
+        run_controls(args.part)
     print('PASS preview_reader_finish_test')
 
 

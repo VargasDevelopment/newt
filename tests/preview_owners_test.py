@@ -33,7 +33,7 @@ PREVIEW = ROOT / "rust/host/preview"
 FILES = frozenset({"update_fixtures.py"})
 FAKES = ("fakes/", (".c", ".h"))
 HELPERS = ("preview_", "fixture_")
-NATIVE = re.compile(r"\bfn ((?:nb|np|nsc|nh|newt)_\w+)\s*[(<]")
+NATIVE = re.compile(r"\bfn ((?:nb|np|nsc|nh|nhub|newt)_\w+)\s*[(<]")
 # A top-level, non-static C function definition.
 DEFINED = re.compile(r"^(?!static\b)(?:[A-Za-z_][\w \*]*?[\s\*])(\w+)\s*\([^;{]*\)\s*\{", re.M)
 

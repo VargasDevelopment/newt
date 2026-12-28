@@ -9,14 +9,15 @@ import struct
 import subprocess
 import sys
 from python_runtime import runtime_identity
-from code_health_flash_policy import (APP_PARTITION_CAPACITY, VARIANTS, adoption_failures, usable_flash,
-                                     validate_records)
-from freeink_sdk_routes import (SDK_LIBRARIES, reader_patch_order, reader_sdk,
+from code_health_flash_policy import (APP_PARTITION_CAPACITY, HUB_FOUNDER_VARIANT, HUB_VARIANT, HUB_VARIANTS, RESOURCE_VARIANTS, VARIANTS,
+                                     adoption_failures, usable_flash, validate_records)
+from freeink_sdk_routes import (FIRMWARE_BUILD, SDK_LIBRARIES, reader_patch_order, reader_sdk,
                                 reader_sdk_provenance, require_sdk_dependency_routes)
 from freeink_sdk_provenance import validate_reader_copy
 from code_health_sram import RAM_CAPACITY, ram_measurements
 from daily_firmware import SOURCE_CONFIGURATION
 from rust_resource_inputs import ARCHIVE, archive_dependencies, generated_inputs, native_sources
+import hub_inputs
 import rust_image_measurements as rust_image
 
 SHARED_DATA_INPUT = "rust/device-ui/whats_new_notes.h"
@@ -25,11 +26,11 @@ PROCEDURE_NAMES = (
     "release_tools.py", "code_health.py", "code_health_resources.py", "code_health_flash_policy.py",
     "python_runtime.py", "native_output.py", "native_toolchain.py", "toolchain-share.py",
     "verify-nvs-guard.py", "rust_open_stack.py", "crash_output_guard.py", "crash_console_guard.py", "linked_code.py",
-    "code_health_sram.py", "wifi-sections.py", "crt_bundle.py", "verify-wifi-link.py", "wifi_link_image.py",
+    "code_health_sram.py", "wifi-sections.py", "crt_bundle.py", "verify-wifi-link.py", "hub-p256-stack.py", "wifi_link_image.py",
     "object_relocations.py", "wifi_lent_heap.py", "verify-next-boot.py", "make-builtin-app.py", "newt_package.py",
     "make-reader-fixture.py", "make-stage-backdrop.py", "brand_source.py", "pack-reader-atlas.py",
     "make-native-reader-sizes.py", "reader_atlas_bits.py", "import-reader-font.py", "apply-freeink-patch.py", "daily_firmware.py", "rust_app_archive.py",
-    "rust-toolchain.py", "rust_app_link.py", "rust_resource_inputs.py", "rust_image_measurements.py")
+    "rust-toolchain.py", "rust_app_link.py", "rust_resource_inputs.py", "rust_image_measurements.py", "hub_inputs.py", "hub_workspace.py")
 
 # Absolute budget bound for the explicitly declared existing X3 build target.
 # Actual capacity is measured from the generated table, never overridden here.
@@ -39,16 +40,26 @@ X3_PARTITIONS = ((b"nvs",1,2,0x9000,0x5000,0), (b"otadata",1,0,0xe000,0x2000,0),
 LIMITATION = "Shared SRAM occupancy includes linker padding; the lent Wi-Fi range is wifi_lent_bytes, not ram_bytes; RTC is separate. Individual compiler frames exclude heap, call chains and runtime peaks. Flash capacity is enforced from the generated table for the declared existing X3 layout. The table is not installed; fresh device preflight remains required."
 
 
-def build_directory(root, variant):
-    if variant not in VARIANTS:
+def lane(variant):
+    """The one build's output paths: each Hub variant is that build with the hub feature."""
+    if variant not in RESOURCE_VARIANTS:
         raise ValueError(f"Unknown resource variant: {variant}")
-    return Path(root) / ".pio" / variant / "build/newt_x3"
+    return FIRMWARE_BUILD
+
+
+def build_directory(root, variant):
+    return Path(root) / ".pio" / lane(variant) / "build/newt_x3"
 
 
 def configuration(root, variant):
     """The generated configuration that adds the build ID to the authored one."""
-    build_directory(root, variant)
-    return Path(root) / ".build" / variant / "platformio.ini"
+    return Path(root) / ".build" / lane(variant) / "platformio.ini"
+
+
+def receipt_path(root, variant):
+    """The Hub receipt stays in the ignored build tree, away from release artifacts."""
+    name = f"code-health-{variant}.json"
+    return Path(root) / (".build/hub-health" if variant in HUB_VARIANTS else "artifacts") / name
 
 
 def sha256(path):
@@ -110,10 +121,10 @@ def identity_inputs(root, variant):
     root, owned_roots = Path(root), []
     build_directory(root, variant)
     try:
-        validate_reader_copy(root, variant)
+        validate_reader_copy(root, lane(variant))
     except RuntimeError as error:
         raise ValueError(f"Invalid composed reader SDK: {error}") from error
-    directories = ["rust", "assets", "apps", "patches", "vendor/freeink-sdk", reader_sdk(variant)]
+    directories = ["rust", "assets", "apps", "patches", "vendor/freeink-sdk", reader_sdk(lane(variant))]
     inputs = []
     for directory in directories:
         inputs.extend(input_files(root / directory, owned_roots=owned_roots))
@@ -125,7 +136,7 @@ def identity_inputs(root, variant):
                 or not notes.resolve().is_relative_to(root.resolve())):
             raise ValueError("Shared update notes must be an owned ordinary input")
         inputs.append(notes)
-    provenance = root / reader_sdk_provenance(variant)
+    provenance = root / reader_sdk_provenance(lane(variant))
     if provenance.is_symlink() or not provenance.is_file() or not provenance.resolve().is_relative_to(root.resolve()):
         raise ValueError("Missing or symlinked reader SDK provenance")
     inputs.append(provenance)
@@ -159,6 +170,9 @@ def identity_inputs(root, variant):
     if not inputs or len(toolchain_inputs) < 2:
         raise ValueError("Missing compiled input or pinned toolchain manifests")
     groups = {"inputs_sha256": inputs, "compiler_sha256": compiler_paths, "toolchain_sha256": toolchain_inputs}
+    if variant in HUB_VARIANTS:
+        # Verified against the pins; outside the project for the Hub crate.
+        groups["hub_sha256"] = hub_inputs.bound_files(root)
     # Listed files resolve inside their canonical roots: check each root once and
     # resolve only individually named inputs.
     project_root = root.resolve()
@@ -219,14 +233,17 @@ def build_identity(root, variant, config_path=None):
     config = configuration(root, variant)
     if config_path is not None and Path(config_path).resolve() != config.resolve():
         raise ValueError("Resource evidence requires the canonical variant configuration")
+    hub_inputs.require_variant_configuration(config, variant)
     groups = identity_inputs(root, variant)
+    # identity_inputs just verified every Hub file against the pins.
+    hub = {"hub_sha256": hub_inputs.identity(root)} if groups.pop("hub_sha256", None) else {}
     identity = {"variant": variant,
             "authored_config_sha256": sha256(root / SOURCE_CONFIGURATION),
             "config_sha256": sha256(config),
             "procedures_sha256": tree_hash(root, procedure_files(root, variant)),
             "python_interpreter": interpreter_identity(root),
             "procedure_python": runtime_identity(),
-            **{key: tree_hash(root, files) for key, files in groups.items()}}
+            **{key: tree_hash(root, files) for key, files in groups.items()}, **hub}
     return identity
 
 
@@ -333,7 +350,7 @@ def require_dependency_ownership(root, variant, paths):
     dependencies.update(archive_dependencies(root))
     owned.update(path.resolve() for path in generated_inputs(root) if path in paths)
     # Diagnose a wrong SDK lane/source before the general ownership rejection.
-    require_sdk_dependency_routes(root, variant, dependencies)
+    require_sdk_dependency_routes(root, lane(variant), dependencies)
     for path in dependencies:
         if path not in owned or not path.is_file():
             raise ValueError(f"Unbound or missing compiler dependency: {path}")
@@ -368,7 +385,7 @@ def measure_outputs(root, variant, paths):
                             **rust_image.open_frame(root, directory / 'firmware.elf')}}
 
 
-def build_report(root, variant, config_path, started_ns, expected_identity):
+def build_report(root, variant, config_path, started_ns, expected_identity, hub_off=None):
     """Measure fresh outputs of the successful canonical clean build; writes nothing."""
     root = Path(root)
     identity = build_identity(root, variant, config_path)
@@ -379,9 +396,11 @@ def build_report(root, variant, config_path, started_ns, expected_identity):
         if not path.is_file() or path.stat().st_mtime_ns < started_ns:
             raise ValueError(f"Missing or stale build output: {path.relative_to(root)}; use --clean")
     measured = measure_outputs(root, variant, outputs)
+    if hub_off is not None:
+        hub_inputs.require_same_tree(hub_off, identity)
     return {"schema": 1, "identity": identity,
             "artifacts": {path.relative_to(root).as_posix(): sha256(path) for path in outputs},
-            **measured, "limitations": LIMITATION}
+            **measured, **({} if hub_off is None else {"hub_off": hub_off}), "limitations": LIMITATION}
 
 
 def nonnegative(value):
@@ -391,7 +410,7 @@ def nonnegative(value):
 def validate_budgets(baseline):
     """Validate every reviewed variant even when only structural checks are requested."""
     variants = baseline.get("resources")
-    if not isinstance(variants, dict) or set(variants) != set(VARIANTS):
+    if not isinstance(variants, dict) or set(variants) - set(HUB_VARIANTS) != set(VARIANTS):
         raise ValueError("Resource budgets must declare exactly the one firmware build")
     for variant, budgets in variants.items():
         if not isinstance(budgets, dict) or set(budgets) - {"wifi_lent_bytes"} != {"ram_bytes", "flash_bytes", "stack_bytes"}:
@@ -412,6 +431,11 @@ def validate_budgets(baseline):
                     or path.as_posix() != source
                     or not signature or any(char in key for char in "\n\r\t") or not nonnegative(ceiling)):
                 raise ValueError(f"Invalid selected stack budget: {key}")
+    hub, founder = variants.get(HUB_VARIANT), variants.get(HUB_FOUNDER_VARIANT)
+    if hub and not variants[FIRMWARE_BUILD]["stack_bytes"].keys() <= hub["stack_bytes"].keys():
+        raise ValueError("The Hub variant must keep every selected stack of the one firmware build")
+    if founder and (not hub or {**founder, "flash_bytes": hub["flash_bytes"]} != hub):
+        raise ValueError("The Founder budget must be the Hub budget apart from flash")
     validate_records(baseline)
 
 
@@ -421,9 +445,10 @@ def check_resources(root, baseline, variant, adoption_base=None):
     adoption_base, the destination tip's baseline, binds raised ceilings to this build."""
     root = Path(root)
     validate_budgets(baseline)
-    report = json.loads((root / f"artifacts/code-health-{variant}.json").read_text())
+    report = json.loads(receipt_path(root, variant).read_text())
+    hub = variant in HUB_VARIANTS
     expected_keys = {"schema", "identity", "artifacts", "ram_sections", "ram_bytes", "ram_capacity_bytes", "ram_alignment_bytes", "wifi_lent_bytes", "rtc_sections", "rtc_bytes",
-                     "flash_bytes", "flash_capacity_bytes", "stack_bytes", "limitations"}
+                     "flash_bytes", "flash_capacity_bytes", "stack_bytes", "limitations", *(("hub_off",) if hub else ())}
     if set(report) != expected_keys or report["schema"] != 1 or report["limitations"] != LIMITATION:
         raise ValueError("Invalid resource report schema")
     if report["identity"] != build_identity(root, variant):
@@ -451,6 +476,8 @@ def check_resources(root, baseline, variant, adoption_base=None):
         raise ValueError("Invalid absolute budget: flash exceeds generated partition reserve")
     if measured["flash_bytes"] > usable:
         diagnostics.append(f"{variant} flash_bytes: {measured['flash_bytes']} exceeds generated partition usable limit {usable} (10% sector-rounded reserve)")
+    if hub:
+        diagnostics += hub_inputs.receipt_failures(root, report)
     for name in ("ram_bytes", "flash_bytes"):
         ceiling = budgets[name]
         if ceiling > report[name.replace("_bytes", "_capacity_bytes")]:

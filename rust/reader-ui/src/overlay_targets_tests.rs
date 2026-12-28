@@ -22,7 +22,7 @@ fn targets(ui: &ReaderUiState, ready: bool, screen: Screen) -> HitTargets {
 
 fn render(ui: &ReaderUiState, settings: ViewSettings, ready: bool, fill: u8) -> Box<Frame> {
     let mut frame = Box::new([fill; FRAME_BYTES]);
-    render_reader_overlay(ui, settings, Some(b"Book"), &Progress::default(), ready, Some(&mut frame), None, None, None);
+    render_reader_overlay(ui, settings, Some(b"Book"), &Progress::default(), ready, Some(&mut frame), None, #[cfg(feature = "hub-demo")] &Default::default(), None, None);
     frame
 }
 
@@ -68,9 +68,12 @@ fn assert_back_surrounds(targets: &HitTargets, card: LayoutRect) {
 
 #[test]
 fn x3_rows_and_card_are_drawn_where_they_are_tapped() {
+    // Sync is the last row, and like Mark it needs a ready book.
+    let hidden = &[0, 1, 2, 3, 5, #[cfg(feature = "hub-demo")] 6][..];
+    let undo = &[0, 1, 2, 3, 4, 5, #[cfg(feature = "hub-demo")] 6][..];
     let panels = [
-        (ReaderPanel::Menu, ReaderFinishRow::Hidden, true, &[0, 1, 2, 3, 5][..]),
-        (ReaderPanel::Menu, ReaderFinishRow::Undo, true, &[0, 1, 2, 3, 4, 5][..]),
+        (ReaderPanel::Menu, ReaderFinishRow::Hidden, true, hidden),
+        (ReaderPanel::Menu, ReaderFinishRow::Undo, true, undo),
         (ReaderPanel::Menu, ReaderFinishRow::Mark, false, &[2, 5][..]),
         (ReaderPanel::Settings, ReaderFinishRow::Hidden, true, &[0, 1, 2, 3, 4, 5, 6][..]),
         (ReaderPanel::Statistics, ReaderFinishRow::Hidden, true, &[][..]),
@@ -119,15 +122,24 @@ fn a4_overlays_fit_their_capacity_in_every_orientation() {
                 let ui = ReaderUiState { panel, finish: ReaderFinishRow::Mark, ..ReaderUiState::default() };
                 listed.push((panel, targets(&ui, true, screen)));
             }
+            #[cfg(feature = "hub-demo")]
+            for panel in [ReaderPanel::Offer, ReaderPanel::OfferMissing, ReaderPanel::StayUnconfirmed] {
+                let ui = ReaderUiState { panel, ..ReaderUiState::default() };
+                listed.push((panel, targets(&ui, true, screen)));
+            }
             with_chapters(7, |view| listed.push((ReaderPanel::Chapters, chapter_targets(true, Some(&view), screen))));
             for (panel, targets) in listed {
                 let card = overlay_in(screen).for_panel(panel).rect_in(screen);
                 assert_back_surrounds(&targets, card);
                 let shown = rows(&targets);
                 let expected = match panel {
-                    ReaderPanel::Menu => 6,
+                    ReaderPanel::Menu => if cfg!(feature = "hub-demo") { 7 } else { 6 },
                     ReaderPanel::Settings => SettingsRow::ALL.len(),
                     ReaderPanel::Chapters => 5,
+                    #[cfg(feature = "hub-demo")]
+                    ReaderPanel::Offer => 2,
+                    #[cfg(feature = "hub-demo")]
+                    ReaderPanel::OfferMissing | ReaderPanel::StayUnconfirmed => 1,
                     _ => 0,
                 };
                 assert_eq!(shown.len(), expected, "{panel:?} {orientation:?}");
@@ -204,7 +216,7 @@ fn render_chapters(focus: u32, settings: ViewSettings) -> Box<Frame> {
     let ui = ReaderUiState { panel: ReaderPanel::Chapters, ..ReaderUiState::default() };
     let mut frame = Box::new([0; FRAME_BYTES]);
     with_chapters(focus, |view| render_reader_overlay(&ui, settings, Some(b"Book"), &Progress::default(), true,
-        Some(&mut frame), Some(view), None, None));
+        Some(&mut frame), Some(view), #[cfg(feature = "hub-demo")] &Default::default(), None, None));
     frame
 }
 
@@ -394,5 +406,21 @@ fn menu_rows_tile_card_with_zero_gaps_and_never_fall_through_to_back() {
                 }
             });
         }
+    }
+}
+
+#[cfg(feature = "hub-demo")]
+#[test]
+fn offer_uses_the_target_and_only_its_own_section_length() {
+    use newt_core::progress::Locator;
+    let page = newt_phased_reader::PageInfo { spine: 3, char_start: 500, total_chars: 1000, ..Default::default() };
+    for (spine, character, label) in [
+        (3, 370, "Your other Newt is behind in Section 4, 37% through it"),
+        (4, 370, "Your other Newt is ahead in Section 5"),
+        (3, 1001, "Your other Newt is ahead in Section 4"),
+    ] {
+        let mut out = [0; 64];
+        super::offer_location(Locator { spine, character }, &page, &mut out);
+        assert_eq!(cstr(&out), label.as_bytes());
     }
 }

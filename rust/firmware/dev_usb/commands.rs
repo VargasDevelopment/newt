@@ -73,6 +73,11 @@ impl Bridge {
             self.panel(id, device.panel_ring());
             return;
         }
+        #[cfg(feature = "hub-adoption-bench")]
+        if count == 6 && tokens[4] == "ROSTER" {
+            self.roster_chunk(id, number(tokens[5]), device);
+            return;
+        }
         if count == 5 && tokens[4] == "PUT" {
             // A granted lease sends its own first reply (newt_core::dev_put).
             self.capture = false;
@@ -106,6 +111,26 @@ impl Bridge {
         } else {
             self.reply(id, b"ERROR command");
         }
+    }
+
+    #[cfg(feature = "hub-adoption-bench")]
+    fn roster_chunk(&mut self, id: u32, offset: Option<u32>, device: &mut dyn Device) {
+        use newt_core::hub_roster_state::FILE_BYTES;
+        let Some(offset) = offset.filter(|&at| (at as usize) < FILE_BYTES && at % CHUNK_BYTES as u32 == 0)
+            else { self.reply(id, b"ERROR roster-offset"); return; };
+        let mut bytes = [0; CHUNK_BYTES];
+        let len = CHUNK_BYTES.min(FILE_BYTES - offset as usize);
+        if !device.roster(offset, &mut bytes[..len]) {
+            self.reply(id, b"ERROR roster-unavailable");
+            return;
+        }
+        let mut reply = [0; 2 * CHUNK_BYTES + 28];
+        let mut text = Text::new(&mut reply);
+        let _ = write!(text, "ROSTER {offset} ");
+        for byte in &bytes[..len] {
+            let _ = write!(text, "{byte:02x}");
+        }
+        self.reply(id, text.written());
     }
 
     fn hello(&mut self, build: &str, now: u32) {

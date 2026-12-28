@@ -25,6 +25,7 @@ from freeink_sdk_routes import FIRMWARE_BUILD as BUILD
 import native_output
 import native_toolchain
 import history_fixtures
+from cargo_fixture import cargo_build
 
 
 def load(name):
@@ -109,8 +110,13 @@ class NativeOutputTests(unittest.TestCase):
             locks.append((step, native_toolchain.held(root)))
             return result
 
+        (root / 'rust').mkdir(exist_ok=True)
+        (root / 'rust/Cargo.toml').write_bytes((ROOT / 'rust/Cargo.toml').read_bytes())
+
         def run(command, **kwargs):
             calls.append(command)
+            if command[1:2] == ['build']:  # Cargo makes the archive
+                return subprocess.CompletedProcess(command, 0, stdout=cargo_build(root))
             if str(root / 'tools/crt_bundle.py') in command and driver is build:
                 bundle = root / '.build/regional-dev-usb/crt/x509_crt_bundle'
                 bundle.parent.mkdir(parents=True, exist_ok=True)

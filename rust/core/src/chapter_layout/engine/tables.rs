@@ -175,7 +175,8 @@ struct CellPlacement {
     x: i16,
     width: i16,
     end_y: i16,
-    first_run: usize,
+    // Storage::validate bounds the number of runs by u16::MAX.
+    first_run: u16,
     border: u8,
     align: u8,
 }
@@ -703,7 +704,7 @@ impl EngineState<'_> {
                     x,
                     width,
                     end_y: self.y,
-                    first_run,
+                    first_run: first_run as u16,
                     border: decl.table_border(),
                     align: decl.table_vertical(),
                 };
@@ -730,10 +731,11 @@ impl EngineState<'_> {
                     3 => free,
                     _ => 0,
                 };
-                for run in &mut self.storage.runs[cell.first_run..end] {
+                let first_run = usize::from(cell.first_run);
+                for run in &mut self.storage.runs[first_run..end] {
                     run.baseline += dy;
                 }
-                end = cell.first_run;
+                end = first_run;
                 let mut border = cell.border;
                 if i == 0 {
                     border |= outer & css::BORDER_LEFT;

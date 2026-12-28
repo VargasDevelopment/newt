@@ -9,9 +9,18 @@ publish = false
 [dependencies]
 newt-core = { path = "../core" }
 newt-sdk-heap = { path = "../salamander/sdk-heap" }
+newt-hub-mark = { path = "../hub-mark", optional = true }
 
 [features]
 dev-usb = ["newt-core/dev-usb"]
 page-turn-trace = ["newt-core/page-turn-trace"]
 default = []
 native-host = []
+# The Hub activation journal and sealing key; private network-boot builds only.
+hub = ["dep:newt-hub-mark", "newt-core/hub"]
+hub-adoption-bench = ["hub"]
+
+# Development only: card files for a seeded test reader.
+[[example]]
+name = "hub-seed-journal"
+required-features = ["hub"]

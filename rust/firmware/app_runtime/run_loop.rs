@@ -4,7 +4,6 @@ use crate::{
     app_image::{Application, Events, Home, PressState, Reader, TaskAccess},
     computer_setup::{self, Phase},
     board_clock::BoardBus,
-    dev_usb,
     home_startup::{FirmwareCard, HomeRuntime},
     rest_app::Work,
     retained_runtime::record::BootSnapshot,
@@ -12,6 +11,8 @@ use crate::{
     serial_console::SerialConsole,
     start_failure::{RETAINED, stop},
 };
+#[cfg(feature = "dev-usb")]
+use crate::dev_usb;
 use core::{convert::Infallible, fmt::Write};
 use newt_c3_board::{Board, Error, PendingInput, Probe, hardware::HardwareError, wake_mark};
 use newt_core::{app::{self, Action, Screen}, frame::{INPUT_CAPS, InteractionModality}, update_confirm};
@@ -41,8 +42,11 @@ impl From<TaskNotRunning> for ImageError {
     fn from(error: TaskNotRunning) -> Self { Self::InputTask(error) }
 }
 
+// The update boot shares the deferred input callback. Keep the reading
+// owners out of that callback's live frame on a Hub network boot.
+#[cfg_attr(feature = "hub", inline(never))]
 pub fn run<'sdk>(mut board: Board<'sdk>, pending: PendingInput<'sdk>, start: InputStart<'_>,
-    probe: Probe, mut log: SerialConsole, logical: &mut Frame, boot: BootSnapshot, mut nvs: Sdk552,
+    probe: Probe, mut log: SerialConsole, logical: &mut Frame, boot: &BootSnapshot, mut nvs: Sdk552,
     wifi_lend: crate::wifi_memory::WifiLend,
     storage: crate::reading_storage::ReadingStorage, action: crate::reader_action::Owner,
     return_to_books: bool,
@@ -67,7 +71,9 @@ pub fn run<'sdk>(mut board: Board<'sdk>, pending: PendingInput<'sdk>, start: Inp
         // Reader restore cannot depend on an input queue/task that does not
         // exist yet. Both one-shot magics are consumed once after arbitration.
         let trace = crate::reader_action::Trace::borrow(&action, home.bus.board.monotonic_clock());
-        let restored = reader.boot(&mut home, &mut ui, &boot, logical, trace);
+        let restored = reader.boot(&mut home, &mut ui, boot, logical, trace);
+        #[cfg(feature = "hub")]
+        if boot.hub_settings { app::open_sync_settings(&mut ui.app); }
         #[cfg(feature = "a4")]
         {
             // Reader restore can replace AppState. The light probe belongs to this boot.
@@ -111,7 +117,9 @@ fn after_input<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: 
     else {
         let Application { app, quick_start, .. } = ui;
         let before = home.preferences.settings();
-        if home.begin_quick_start(app, quick_start, &mut newt_core::quick_start::Facts::default(), false)
+        // Done on a Sync result chose Settings: an unfinished Quick Start waits for the next boot.
+        let chosen = cfg!(feature = "hub") && app.screen == Screen::Device;
+        if home.begin_quick_start(app, quick_start, &mut newt_core::quick_start::Facts::default(), chosen)
             && home.preferences.settings() != before
         {
             reader.preferences_result(!home.preferences.unavailable(), home.preferences.settings());

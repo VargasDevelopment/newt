@@ -15,6 +15,7 @@ newt-device-ui = { path = "../device-ui" }
 
 newt-phased-sink = { path = "../phased-sink" }
 newt-target-expat = { path = "../target-expat" }
+newt-hub-mark = { path = "../hub-mark", optional = true }
 
 [dev-dependencies]
 salamander-device = { path = "../salamander/device" }
@@ -23,3 +24,8 @@ salamander-device = { path = "../salamander/device" }
 default = []
 native-host = []
 embedded-sample = []
+# Hub code in this crate is reached only through `hub`, which links the mark:
+# a Hub-off image that enabled it fails its link (tools/rust_app_link.py).
+hub = ["newt-core/hub", "newt-device-ui/hub", "dep:newt-hub-mark"]
+# The private Hub demo: a Sync row in the menu and the offer of another place.
+hub-demo = ["hub"]

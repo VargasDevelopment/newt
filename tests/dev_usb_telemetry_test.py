@@ -224,6 +224,27 @@ def firmware_row_validation():
                     {'row': 'usb_link', 'blips': 3, 'lost': 1, 'latched': 2, 'skipped': 4, 'end_link': 1,
                      'end_idle': 0, 'end_tx': 5, 'end_tail': 0}], rows
     assert 'Book' not in repr(peer.firmware_rows.report())
+    hub = Peer(b'Newt Hub boot: status active\n'
+               b'Newt Hub boot: join 0, reason 0, error 0, stop-ms 41, sessions 1, kept 0, call Some(Err(Trust(Pin)))\n'
+               b'Newt Hub stack: base 9000, trust 8000, open 7000, write 0, read 0, frame low 800\n'
+               b'Newt Hub bench memory: adoption-sector heap-min 45292 largest 40000 stack-min 3090\n'
+               b'Newt Hub bench memory: Book heap-min 45292 largest 40000 stack-min 3090\n'
+               b'Newt Hub pass: kept calls 3, ms 812, end Err(Closed)\n'
+               b'Newt Hub pass: kept calls 3, ms 812, end Err(Book)\n'  # unknown result
+               b'Newt Hub sim: Clean ForgetReport { journal: Saved, key: Saved }, removed 1\n'
+               b'Newt Hub sim: Clean Some Book\n'  # a name
+               b'Newt Hub boot: join 0, reason 0, error 0, stop-ms 41, sessions 1, kept 0, call Some(Book)\n'  # unknown result
+               b'Newt Hub stack: base 9000, trust 8000, open 7000, write 0, read 0\n')  # missing field
+    module.listen(hub.record, 0.3, module.ProtocolTimeout)
+    assert [(row['row'], row.get('call'), row.get('open'), row.get('result')) for row in hub.firmware_rows.rows] == [
+        ('hub_status', None, None, None), ('hub_call', 'Some(Err(Trust(Pin)))', None, None),
+        ('hub_stack', None, 7000, None),
+        ('hub_bench_memory', None, None, None),
+        ('hub_pass', None, None, None),
+        ('hub_sim', None, None, 'ForgetReport { journal: Saved, key: Saved }, removed 1')], hub.firmware_rows.rows
+    sample = hub.firmware_rows.rows[3]
+    assert (sample['phase'], sample['heap_min'], sample['largest'], sample['stack_min']) == (
+        'adoption-sector', 45292, 40000, 3090)
     capped = Peer(census * 259)
     module.listen(capped.record, 0.5, module.ProtocolTimeout)
     assert capped.firmware_rows.report()['firmware_rows_dropped'] == 3

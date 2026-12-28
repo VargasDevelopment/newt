@@ -301,8 +301,8 @@ REFLOW_SKIPPED = (
 # Back used to leave the recovery and the reading destination in place.
 SKIP_SAVED_HOME = (
     'reader_image_action.rs',
-    '                    self.finish_saved_home_image(home, home_exit_owed);\n',
-    '                    let _ = home_exit_owed;\n',
+    '            self.finish_saved_home_image(home, home_exit_owed);\n',
+    '            let _ = home_exit_owed;\n',
 )
 
 

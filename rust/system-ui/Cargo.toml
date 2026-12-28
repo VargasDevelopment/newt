@@ -9,7 +9,9 @@ publish = false
 [features]
 default = []
 host-probe = []
+hub = ["dep:newt-hub-mark"]
 
 [dependencies]
+newt-hub-mark = { path = "../hub-mark", optional = true }
 newt-core = { path = "../core" }
 newt-ui-canvas = { path = "../ui-canvas" }

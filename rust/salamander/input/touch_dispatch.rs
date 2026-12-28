@@ -165,6 +165,10 @@ impl TouchDispatch {
         }
     }
 
+    pub fn publishes_back(&self) -> bool {
+        self.phase == Phase::Published && self.targets.as_slice().iter().any(|target| target.action == Action::Back)
+    }
+
     /// Retire the current epoch before a transition or transient paint.
     pub fn invalidate(&mut self) {
         let base = match self.phase {

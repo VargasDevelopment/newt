@@ -2,6 +2,36 @@
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
+#[cfg(feature = "hub")]
+extern crate newt_hub_mark;
+#[cfg(feature = "hub")]
+mod hub_file;
+#[cfg(feature = "hub")]
+pub mod hub_enrollment;
+#[cfg(feature = "hub")]
+pub mod hub_forget;
+#[cfg(feature = "hub")]
+pub mod hub_cutover;
+#[cfg(feature = "hub")]
+pub mod hub_journal;
+#[cfg(feature = "hub")]
+pub mod hub_loan;
+#[cfg(feature = "hub")]
+pub mod hub_one_book;
+#[cfg(feature = "hub")]
+mod hub_pin;
+#[cfg(feature = "hub")]
+pub mod hub_records;
+#[cfg(feature = "hub")]
+pub mod hub_reading;
+#[cfg(feature = "hub")]
+pub mod hub_setup;
+#[cfg(feature = "hub")]
+pub mod hub_store;
+#[cfg(feature = "hub")]
+pub mod hub_stats;
+#[cfg(feature = "hub")]
+pub mod hub_wire;
 pub mod reading_state;
 pub mod sd_source;
 pub mod source_file;
@@ -73,6 +103,15 @@ pub trait Native {
     fn fstat(&mut self, fd: i32) -> Result<Stat>;
     fn stat(&mut self, path: &str, no_follow: bool) -> Result<Stat>;
     fn mkdir(&mut self, path: &str) -> Result<()>;
+    /// Borrow a terminated path without the native path scratch copy.
+    #[cfg(feature = "hub")]
+    fn stat_cstr(&mut self, path: &core::ffi::CStr, no_follow: bool) -> Result<Stat> {
+        self.stat(path.to_str().map_err(|_| Error::Other)?, no_follow)
+    }
+    #[cfg(feature = "hub")]
+    fn mkdir_cstr(&mut self, path: &core::ffi::CStr) -> Result<()> {
+        self.mkdir(path.to_str().map_err(|_| Error::Other)?)
+    }
     fn unlink(&mut self, path: &str) -> Result<()>;
     fn rename(&mut self, from: &str, to: &str) -> Result<()>;
     /// Borrowed terminated paths; adapters may avoid copying their backing.

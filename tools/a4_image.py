@@ -7,6 +7,7 @@ import struct
 import subprocess
 
 from device_profiles import A4, NEWT_MARK_AT
+from wifi_link_image import elf_sections
 from x3_slots import NEWT_IDENTITY_AT, NEWT_BUILD_BYTES, NEWT_VERSION_BYTES, require_flash_header
 
 WIRE_SYMBOL = re.compile(
@@ -27,6 +28,18 @@ WIFI_UPDATE_SYMBOLS = (
     'esp_wifi_init',
     'esp_http_client_init',
 )
+HUB_SYMBOLS = (
+    'nhub_open', 'nhub_connect', 'nhub_close',
+    'nb_hub_aes256_block', 'nb_hub_sha_init',
+    'esp_aes_crypt_ecb', 'esp_aes_acquire_hardware',
+    'mbedtls_sha256_update', 'esp_sha_acquire_hardware',
+    'mbedtls_ecp_mul_restartable', 'mbedtls_mpi_mul_mpi',
+    'esp_mpi_mul_mpi_hw_op',
+    'nb_mlkem768_ek_from_seed', 'nb_mlkem768_check_pk',
+    'nb_mlkem768_encaps_from_seed', 'nb_mlkem768_decaps_from_seed',
+    'nb_fips202_shake256', 'nb_fips202_sha3_256',
+)
+PRIVATE_HUB_SYMBOL = re.compile(r'\s(?:nhub_\w+|nb_hub_\w+|nb_mlkem768_\w+|nb_fips202_\w+)$')
 OFFLINE_FORBIDDEN_SYMBOLS = re.compile(r'\s(?:esp_wifi_init|esp_http_client_init)$')
 STRONG_TIMER_TASK_SYMBOL = re.compile(r'^[0-9a-f]+\s+[Tt]\s+xTimerCreateTimerTask$', re.MULTILINE)
 # The bench-only wake trace's C++ namespace, Rust module and Rust-to-C entry.
@@ -39,15 +52,14 @@ def require_wire_free(symbols: str) -> None:
         raise ValueError('Arduino Wire symbols in A4 ELF:\n' + '\n'.join(forbidden))
 
 
-def require_s3_link_boundaries(symbols: str, *, wifi_update: bool = False) -> None:
+def require_s3_link_boundaries(symbols: str, *, wifi_update: bool = False, hub: bool = False) -> None:
     forbidden = [line for line in symbols.splitlines() if FORBIDDEN_S3_SYMBOLS.search(line)]
     if forbidden:
         raise ValueError('Forbidden X3 Wi-Fi lending, timer-override, or allocator-swap symbols in A4 ELF:\n'
                          + '\n'.join(forbidden))
-    if wifi_update:
-        missing = [name for name in WIFI_UPDATE_SYMBOLS
-                   if not re.search(rf'^[0-9a-f]+\s+[ABDGNRSTVWabdgnrstvw]\s+{re.escape(name)}$',
-                                    symbols, re.MULTILINE)]
+    defined = set(re.findall(r'^[0-9a-f]+\s+[ABDGNRSTVWabdgnrstvw]\s+(\S+)$', symbols, re.MULTILINE))
+    if wifi_update or hub:
+        missing = [name for name in WIFI_UPDATE_SYMBOLS if name not in defined]
         if missing:
             raise ValueError('A4 Wi-Fi/Update ELF is missing required defined symbols: ' + ', '.join(missing))
     else:
@@ -56,6 +68,20 @@ def require_s3_link_boundaries(symbols: str, *, wifi_update: bool = False) -> No
         leaked = [line for line in symbols.splitlines() if OFFLINE_FORBIDDEN_SYMBOLS.search(line)]
         if leaked:
             raise ValueError('Offline A4 ELF unexpectedly links Wi-Fi/HTTPS symbols:\n' + '\n'.join(leaked))
+    if hub:
+        missing = [name for name in HUB_SYMBOLS if name not in defined]
+        if missing:
+            raise ValueError('A4 Founder ELF is missing required defined Hub symbols: ' + ', '.join(missing))
+    else:
+        leaked = [line for line in symbols.splitlines() if PRIVATE_HUB_SYMBOL.search(line)]
+        if leaked:
+            raise ValueError('Non-Founder A4 ELF unexpectedly links Hub symbols:\n' + '\n'.join(leaked))
+
+
+def require_hub_marks(marks: bytes, *, hub: bool) -> None:
+    expected = set(b'NCR' if hub else b'N')
+    if set(marks) != expected:
+        raise ValueError(f'Wrong native/Rust Hub build marks in A4 ELF: {marks!r}')
 
 
 def require_wake_trace_boundary(symbols: str, *, wake_trace: bool) -> None:
@@ -240,7 +266,7 @@ def require_partitions(binary_table, expected, image_bytes):
 
 def verify(directory: Path, nm: Path, version: str, build_id: str,
            partition_table, partition_csv: Path, *, wifi_update: bool = False,
-           wake_trace: bool = False) -> None:
+           wake_trace: bool = False, hub: bool = False) -> None:
     from esptool.bin_image import LoadFirmwareImage
 
     elf = directory / 'firmware.elf'
@@ -249,7 +275,12 @@ def verify(directory: Path, nm: Path, version: str, build_id: str,
         raise ValueError('Expected a 32-bit little-endian Xtensa ELF')
     symbols = subprocess.check_output([nm, '-aC', elf], text=True)
     require_wire_free(symbols)
-    require_s3_link_boundaries(symbols, wifi_update=wifi_update)
+    require_s3_link_boundaries(symbols, wifi_update=wifi_update, hub=hub)
+    marker = elf_sections(elf_data).get('.newt.hub')
+    if marker is None or marker['flags'] & 2:
+        raise ValueError('A4 ELF must hold the Hub marks in a non-allocated section')
+    start = marker['offset']
+    require_hub_marks(elf_data[start:start + marker['size']], hub=hub)
     require_wake_trace_boundary(symbols, wake_trace=wake_trace)
     latch = _early_power_latch_symbols(symbols)
     latch_record = read_elf32_vaddr(elf_data, latch['esp_system_init_fn_newt_a4_power_latch'], 8)

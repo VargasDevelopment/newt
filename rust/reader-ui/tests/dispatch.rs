@@ -57,7 +57,8 @@ fn dispatch_boundaries_and_storage_intents() {
             u32::MAX,
             Action::Previous,
             ReaderPanel::Menu,
-            3,
+            // The Hub demo's Sync row is last, so Previous ends on Home.
+            if cfg!(feature = "hub-demo") { 5 } else { 3 },
             ReaderUiIntent::Repaint,
         ),
         (
@@ -180,7 +181,8 @@ fn notices_and_geometry() {
             orientation,
             ..ViewSettings::default()
         });
-        assert_eq!((g.x, g.y, g.width, g.height), (27, y, w, 402));
+        let height = if cfg!(feature = "hub-demo") { 445 } else { 402 };
+        assert_eq!((g.x, g.y, g.width, g.height), (27, y, w, height));
     }
 }
 

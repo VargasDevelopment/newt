@@ -49,6 +49,22 @@ impl Runtime {
         })?
     }
 
+    // Retry after seeding and before book open. Add Books can remount
+    // a different card without rebooting, and boot can precede card insertion.
+    #[cfg(feature = "hub")]
+    #[inline(never)]
+    pub(super) fn mount_stats(home: &mut Home<'_>, ui: &mut Application<'_>) {
+        let _ = home.with_sync_stats(|native, facts, _, creator, scratch| {
+            newt_native_storage::hub_stats::mount_in(native, facts, creator, scratch, |prior| {
+                let mut bytes = [0; 16];
+                for word in bytes.chunks_exact_mut(4) {
+                    word.copy_from_slice(&ui.hardware.random_word().ok()?.to_le_bytes());
+                }
+                newt_native_storage::hub_stats::origin(creator, prior, bytes)
+            })
+        });
+    }
+
     // Boot-only restore records must leave the stack before the UI loop starts.
     #[inline(never)]
     pub(super) fn boot_restore(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>,
@@ -56,6 +72,16 @@ impl Runtime {
     ) -> bool {
         let mut boot = *snapshot;
         let power_on = boot.reset == newt_c3_board::Boot::POWER_ON_RESET;
+        // Back from a Hub pass: the saved page reopens as after a power-on.
+        #[cfg(feature = "hub")]
+        let power_on = power_on || boot.hub_return;
+        #[cfg(feature = "hub")]
+        if boot.hub_return {
+            let _ = writeln!(home.bus.log, "Newt Hub timing: return_boot {}", home.bus.board.millis());
+            ui.home_unseen = true;
+        }
+        #[cfg(feature = "hub")]
+        Self::mount_stats(home, ui);
         self.settings = home.preferences.settings();
         self.reader_ui.draft = self.settings;
         self.reader_ui.preferences_writable = home.preferences.writable();
@@ -277,6 +303,10 @@ impl Runtime {
         }
         if reopen { self.wake.attempt = Attempt::Pending; }
         else { self.resolve_home(home); }
+        #[cfg(feature = "hub")]
+        if boot.hub_return && reopen && self.selection.active() {
+            self.hub.returning(boot.hub_result);
+        }
         // W1 consumes BOTH native magics once after this method returns.
         reopen
     }

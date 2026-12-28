@@ -62,6 +62,20 @@ pub(crate) fn holiday_outfits_buttons(focus: u32) -> SystemButtons<'static> {
     clamped_list_buttons(Some(b"Back"), Some(b"Switch"), focus.min(2), 3)
 }
 
+#[cfg(feature = "hub")]
+pub(crate) fn sync_buttons(state: &AppState) -> SystemButtons<'static> {
+    if state.sync_forget {
+        return SystemButtons::back_confirm(b"Back", Some(b"Forget"));
+    }
+    let rows = state.sync_setup.rows();
+    let selectable = rows.get(usize::from(state.list_focus)).is_some_and(|row| row.selectable());
+    let mut buttons = clamped_list_buttons(Some(b"Back"), selectable.then_some(b"Select"), u32::from(state.list_focus), rows.len() as u32);
+    if state.list_focus == state.sync_setup.first_action() {
+        buttons.previous = None;
+    }
+    buttons
+}
+
 pub fn device_page_buttons(state: &AppState, info: &DeviceInfo<'_>) -> SystemButtons<'static> {
     match device_page(state) {
         DevicePage::Settings if state.zone_list_open => clamped_list_buttons(
@@ -79,6 +93,8 @@ pub fn device_page_buttons(state: &AppState, info: &DeviceInfo<'_>) -> SystemBut
         DevicePage::Developer => developer_buttons(),
         DevicePage::HolidayOutfits => holiday_outfits_buttons(state.list_focus.into()),
         DevicePage::Diagnostics => diagnostics_buttons(),
+        #[cfg(feature = "hub")]
+        DevicePage::Sync => sync_buttons(state),
     }
 }
 

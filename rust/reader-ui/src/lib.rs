@@ -1,6 +1,8 @@
 //! Reading screen dispatch, overlays, chrome and reader owners. MIT; Inter OFL-1.1.
 #![no_std]
 #![forbid(unsafe_code)]
+#[cfg(feature = "hub")]
+extern crate newt_hub_mark;
 mod chrome;
 mod compose;
 mod dispatch;
@@ -11,6 +13,8 @@ mod sample_owner;
 pub use sample_owner::SampleOperation;
 mod restore_policy;
 pub use restore_policy::RestorePolicy;
+mod restored_loan;
+pub use restored_loan::with_restored_frame;
 mod physical_source;
 mod source_state;
 pub use source_state::ReaderSourceState;
@@ -18,6 +22,8 @@ pub use physical_source::{PendingReaderSource, PhysicalSource, PhysicalSourceRef
     SourceAuthorizer, SourceOperations, StrictOperations, StrictSource};
 mod lifecycle;
 mod notice;
+#[cfg(feature = "hub-demo")]
+pub use notice::render_page_notice;
 pub use notice::{PageNoticeAction, PageNoticePaint};
 mod overlay;
 mod owner;
@@ -82,9 +88,9 @@ pub struct OverlayGeometry {
     pub width: i32,
     pub height: i32,
 }
-/// Rows the Reading settings panel adds under the overlay.
-pub(crate) const SETTINGS_EXTRA_HEIGHT: i32 = 43;
-const OVERLAY_HEIGHT: i32 = 402;
+/// Sync and Reading settings can each use the seventh row, on separate panels.
+const SETTINGS_EXTRA_HEIGHT: i32 = SettingsRow::ALL.len().saturating_sub(MENU_ROWS as usize) as i32 * ROW_PITCH;
+const OVERLAY_HEIGHT: i32 = 402 + (MENU_ROWS as i32 - 6) * ROW_PITCH;
 const OVERLAY_INSET: i32 = 27;
 /// Wide enough for the menu's rows; a wider screen keeps the extra space.
 const OVERLAY_MAX_WIDTH: i32 = 637;
@@ -97,7 +103,7 @@ const ROW_PITCH: i32 = 43;
 /// `UiCanvas::focus` draws a row from its top down to its underline.
 const ROW_HEIGHT: i32 = 36;
 impl OverlayGeometry {
-    /// The card a panel draws: Reading settings adds a row under the overlay.
+    /// Reading settings needs room for all its rows in either menu layout.
     pub(crate) const fn for_panel(self, panel: ReaderPanel) -> Self {
         let extra = if matches!(panel, ReaderPanel::Settings) { SETTINGS_EXTRA_HEIGHT } else { 0 };
         Self { height: self.height + extra, ..self }
@@ -126,7 +132,7 @@ pub(crate) struct OverlayRow {
     pub width: i32,
 }
 impl OverlayRow {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "hub-demo"))]
     pub(crate) fn rect_in(self, screen: Screen) -> LayoutRect {
         rect_in(screen, self.x, self.y, self.x + self.width, self.y + ROW_HEIGHT)
     }
@@ -178,11 +184,12 @@ mod overlay_layout_tests {
 
     #[test]
     fn x3_overlay_keeps_its_coordinates() {
+        let height = if cfg!(feature = "hub-demo") { 445 } else { 402 };
         for (orientation, y, width) in
             [(Orientation::Portrait, 180, 474), (Orientation::LandscapeCcw, 64, 637), (Orientation::LandscapeCw, 64, 637)]
         {
             let settings = ViewSettings { orientation, ..ViewSettings::default() };
-            assert_eq!(overlay_geometry(settings), OverlayGeometry { x: 27, y, width, height: 402 }, "{orientation:?}");
+            assert_eq!(overlay_geometry(settings), OverlayGeometry { x: 27, y, width, height }, "{orientation:?}");
         }
     }
 
@@ -190,10 +197,11 @@ mod overlay_layout_tests {
     fn a4_overlay_centres_and_fits_the_safe_area() {
         let bezel = Insets { top: 24, right: 24, bottom: 8, left: 24 };
         let a4 = screen(552, 768, Insets::ZERO);
-        assert_eq!(overlay_in(a4), OverlayGeometry { x: 27, y: 180, width: 498, height: 402 });
+        let height = if cfg!(feature = "hub-demo") { 445 } else { 402 };
+        assert_eq!(overlay_in(a4), OverlayGeometry { x: 27, y: 180, width: 498, height });
         assert_eq!(
             overlay_in(Orientation::LandscapeCw.screen(a4)),
-            OverlayGeometry { x: 27, y: 88, width: 637, height: 402 }
+            OverlayGeometry { x: 27, y: 88, width: 637, height }
         );
         for portrait in [a4, screen(552, 768, bezel)] {
             for orientation in Orientation::ALL {
@@ -202,7 +210,9 @@ mod overlay_layout_tests {
                 let g = overlay_in(oriented);
                 assert!(g.x >= i32::from(safe.left) && g.x + g.width <= i32::from(safe.right), "{orientation:?}");
                 assert!(g.y >= i32::from(safe.top), "{orientation:?}");
-                assert!(g.y + g.height + SETTINGS_EXTRA_HEIGHT <= i32::from(safe.bottom), "{orientation:?}");
+                let settings = g.for_panel(ReaderPanel::Settings);
+                assert_eq!(settings.height, 445);
+                assert!(settings.y + settings.height + 19 <= i32::from(safe.bottom), "{orientation:?}");
                 if orientation == Orientation::Portrait {
                     assert_eq!(2 * g.x + g.width, i32::from(safe.left + safe.right), "portrait centres");
                 }

@@ -198,6 +198,7 @@ def check_preview_https_fake(run, workspace):
         '    return strstr(r, "bad") ? BAD : "/nonexistent/newt-preview-http";\n'
         '}\n'
         'void preview_freeze_at(const char *p) { (void)p; }\n'
+        'void preview_update_trace(const char *op, const char *t) { (void)op; (void)t; }\n'
         'int main(void) {\n'
         '    uint8_t buf[8] = {0};\n'
         '    void *c = nh_http_init("https://example.test/missing", 1000);\n'
