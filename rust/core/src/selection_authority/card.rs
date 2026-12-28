@@ -109,11 +109,11 @@ impl SelectionAuthority {
             Load::Failed => return false,
             _ => self.selects(name),
         };
-        if !remove(backend, SleepResumeCodec::NAMESPACE) { return false; }
-        let removed = !named || remove(backend, SelectedBookCodec::NAMESPACE);
-        // Without the resume record, only a matching newest slot can restore the live book.
+        let resume_removed = remove(backend, SleepResumeCodec::NAMESPACE);
+        let removed = resume_removed && (!named || remove(backend, SelectedBookCodec::NAMESPACE));
+        // Without a guaranteed resume record, only a matching newest slot can restore the live book.
         if self.active() && ((named && removed) || !matches!(
-            if named { SelectedBookStore::new(backend).load() } else { loaded },
+            if named && resume_removed { SelectedBookStore::new(backend).load() } else { loaded },
             Load::Loaded(newest) if same_selection(&self.identity, &newest))) {
             self.set(flag::COMMIT_OWED | flag::UNCONFIRMED, true);
         }

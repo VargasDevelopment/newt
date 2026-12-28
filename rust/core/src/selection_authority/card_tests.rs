@@ -103,17 +103,21 @@ fn releasing_the_current_book_owes_its_commit_until_the_card_takes_it() {
         assert_eq!(SelectedBookStore::new(&mut card).load(), Load::Loaded(a));
     }
     // A record the card refused to remove still holds the book: nothing is owed.
-    let (released, cleared, selection) = release(Some(a), false, &mut card_with(Some(a)), "a.epub", SELECTION);
-    assert_eq!((released, cleared.as_slice(), selection.flags()), (false, &[RESUME][..], flag::ACTIVE));
+    for (refused, expected_cleared) in [(SELECTION, &[RESUME][..]), (RESUME, &[][..])] {
+        let (released, cleared, selection) = release(Some(a), false, &mut card_with(Some(a)), "a.epub", refused);
+        assert_eq!((released, cleared.as_slice(), selection.flags()), (false, expected_cleared, flag::ACTIVE), "{refused}");
+    }
     // It holds only the removed book as its newest: the live one, in the older
     // slot, no longer has the resume record to restore it.
     let b = book(c"b.epub", 2);
-    let mut card = card_with(Some(b));
-    assert_eq!(SelectedBookStore::new(&mut card).save(a), crate::durable::Commit::Saved);
-    let (released, _, mut selection) = release(Some(b), false, &mut card, "a.epub", SELECTION);
-    assert!(!released && selection.commit_pending());
-    assert!(selection.commit_selection(&mut card, &mut || true, 0, None));
-    assert_eq!(SelectedBookStore::new(&mut card).load(), Load::Loaded(b));
+    for (refused, target) in [(SELECTION, "a.epub"), (RESUME, "a.epub"), (RESUME, "c.epub")] {
+        let mut card = card_with(Some(b));
+        assert_eq!(SelectedBookStore::new(&mut card).save(a), crate::durable::Commit::Saved);
+        let (released, _, mut selection) = release(Some(b), false, &mut card, target, refused);
+        assert!(!released && selection.commit_pending(), "{refused}/{target}");
+        assert!(selection.commit_selection(&mut card, &mut || true, 0, None));
+        assert_eq!(SelectedBookStore::new(&mut card).load(), Load::Loaded(b));
+    }
 }
 
 #[test]
