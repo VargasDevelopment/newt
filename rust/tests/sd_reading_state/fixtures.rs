@@ -338,6 +338,20 @@ fn only_medium_errors_mark_the_card_unavailable() {
 }
 
 #[test]
+fn removing_a_record_answers_whether_the_card_still_holds_it() {
+    let mut bench = Bench::new();
+    plant(&mut bench.model, SELECTED, file("newt_selected", &[]));
+    bench.fault(Op::Unlink, 1, 1, Effect::Errno("EISDIR"), 0);
+    let mut router = bench.router();
+    assert!(!router.remove("newt_selected") && !router.absent("newt_selected"));
+    assert!(router.remove("newt_selected") && router.absent("newt_selected"));
+    assert!(router.remove("newt_selected"), "a missing file is removed");
+    assert!(!router.remove("newt_prefs"), "NVS names are not card files");
+    drop(router);
+    assert!(!bench.no_card_router().remove("newt_selected"));
+}
+
+#[test]
 fn no_card_fails_state_closed_keeps_nvs_and_hands_its_facts_to_the_mounted_router() {
     let mut bench = Bench::new();
     bench.card.0 = false;

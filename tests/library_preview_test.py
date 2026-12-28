@@ -8,6 +8,7 @@ current_book (its identity). These are host facts, not hardware evidence.
 """
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from gate_tier import negative_controls
 from host_common import png_from_pbm
 import preview_driver
+from preview_reader_reimport_test import selected_book_id
 import rust_preview
 
 READING, LIBRARY, HOME, SLEEPING = "4", "6", "0", "3"
@@ -127,11 +129,18 @@ def shelf(firmware, world, path="Newt/Books/sample.epub"):
     return book
 
 
+NOON = (2026, 11, 3, 12, 0)
+
+
+def fields_of(world):
+    return dict(re.findall(r"([a-z_]+)=(\d+)", (world / "receipt.txt").read_text()))
+
+
 def boot(firmware, world, keys):
     preview_driver.fresh(world)
-    preview_driver.set_clock(world, False, (2026, 11, 3, 12, 0))
+    preview_driver.set_clock(world, False, NOON)
     rust_preview.run(firmware, world, keys)
-    return dict(re.findall(r"([a-z_]+)=(\d+)", (world / "receipt.txt").read_text()))
+    return fields_of(world)
 
 
 def centered_add_books(firmware, a4=False):
@@ -241,6 +250,95 @@ def retained_book(firmware):
         reopened = boot(firmware, world, [1, 1])
         assert reopened["reader_open"] == "1" and int(reopened["actual_character"]) > 0
         assert set(records) == {*root.glob("State/nb*.nrs"), *root.glob("Stats/*.nrs")}, "duplicate records"
+
+
+SELECTED = "card/Newt/State/newt-selected.nrs"
+SELECTION_WRITE = "card-write:/newt-sd/Newt/State/newt-selected"
+READ, POWER = 0, 6  # From Home: Back opens Read.
+
+
+def start(firmware, world, cold, keys, refuse=""):
+    """Run `keys` from a warm wake, or from a cold boot, which has no RTC
+    memory. The card refuses writes that match `refuse`."""
+    if cold:
+        (world / "retained.bin").unlink(missing_ok=True)
+    preview_driver.write_conf(world, {"store.refuse": refuse})
+    preview_driver.fresh(world)
+    preview_driver.set_clock(world, False, NOON)
+    rust_preview.run(firmware, world, keys, "power-on" if cold else "deep-sleep")
+
+
+def current(firmware, world, cold):
+    """Home's frame and the book its Read opens (None when none opens), from
+    starts of copies of `world`."""
+    with tempfile.TemporaryDirectory() as td:
+        home, read = (Path(shutil.copytree(world, Path(td) / name)) for name in ("home", "read"))
+        start(firmware, home, cold, ())
+        start(firmware, read, cold, (READ,))
+        fields = fields_of(read)
+        opened = fields["screen"] == READING and fields["reader_open"] == "1"
+        return (home / "frame.pbm").read_bytes(), fields["current_book"] if opened else None
+
+
+def refused_removal(firmware):
+    """The card refuses to remove the current book or one of its records: the
+    book stays, and stays current, however the device next starts."""
+    for locked in ("Books/sample.epub", "State/newt-resume.nrs", "State/newt-selected.nrs"):
+        for refuse in ("", SELECTION_WRITE):
+            with tempfile.TemporaryDirectory(prefix="newt-refused-removal-") as td:
+                world = Path(td)
+                book = shelf(firmware, world)
+                boot(firmware, world, [1, 1, 0])
+                expected = current(firmware, world, True)
+                assert expected[1] == selected_book_id(world)
+                (world / "card/Newt" / locked).chmod(0o444)
+                case = f"{locked}, {'refused' if refuse else 'accepted'} save"
+                if not refuse:
+                    # Power can go before any sleep.
+                    assert boot(firmware, world, REMOVE)["library_count"] == "1", f"{case}: removal did not fail"
+                    assert current(firmware, world, True) == expected, f"{case}: power loss forgot the current book"
+                    # Reading on in the same boot still saves the place, which
+                    # the next boot opens unless the resume record is locked.
+                    with tempfile.TemporaryDirectory() as copy:
+                        reading = Path(shutil.copytree(world, Path(copy) / "world"))
+                        boot(firmware, reading, [*REMOVE, 0, READ, 3, 3, 7])
+                        place = boot(firmware, reading, [READ] if "resume" in locked else [])
+                    assert int(place["actual_character"]) > 0, f"{case}: reading on lost the place"
+                start(firmware, world, True, [*REMOVE, 0, POWER], refuse)
+                assert book.read_bytes() == preview_driver.SAMPLE.read_bytes(), case
+                if locked.startswith("Books/"):
+                    assert (world / SELECTED).exists() != bool(refuse), f"{case}: the fixture did not reach its state"
+                assert current(firmware, world, False) == expected, f"{case}: warm wake forgot the current book"
+                # The next sleep saves what the card refused before.
+                start(firmware, world, False, [POWER])
+                assert current(firmware, world, True) == expected, f"{case}: cold boot forgot the current book"
+
+
+def removed_stale_selection(firmware):
+    """The card still names the first book, because it refused to save the
+    choice of the second. Removing the first must not leave it selected."""
+    for refuse in ("", SELECTION_WRITE):
+        with tempfile.TemporaryDirectory(prefix="newt-stale-selection-") as td:
+            world = Path(td)
+            book = shelf(firmware, world)
+            with zipfile.ZipFile(book) as archive:
+                opf = archive.read("OEBPS/content.opf")
+            write_opf_epub(book.with_name("second.epub"), opf.replace(b"Lantern", b"Harbour"))
+            # The second book has a saved place, so its next wake has nothing to
+            # recover and Books can remove a book.
+            start(firmware, world, True, [1, 5, 1, 3, 3, 0, POWER])
+            start(firmware, world, True, [1, 1, 0, POWER])
+            first = selected_book_id(world)
+            start(firmware, world, False, [1, 5, 1, 0, POWER], SELECTION_WRITE)
+            second = current(firmware, world, False)[1]
+            assert selected_book_id(world) == first and second not in (None, first), "the second book's save did not fail"
+            start(firmware, world, False, [*REMOVE, 0, POWER], refuse)
+            assert not book.exists(), "the first book was not removed"
+            if refuse:
+                assert not (world / SELECTED).exists(), "the card still selects the removed book"
+                assert current(firmware, world, False)[1] == second, "warm wake lost the second book"
+                start(firmware, world, False, [POWER])
+            assert current(firmware, world, True)[1] == second, "cold boot lost the second book"
 
 
 def interrupted_removal(firmware):
@@ -417,6 +515,9 @@ def large_epub_read_budget(firmware):
         assert (world / "frame.pbm").read_bytes() == padded_details, "oversized OPF did not render filename fallback"
 
 
+RELEASE = "this.selection.release_book(store, &name, &mut |store, record| store.remove(record))"
+
+
 def removal_controls():
     full_file_hash = (
         "{ use newt_phased_reader::imported_revision::RevisionHasher; "
@@ -427,8 +528,12 @@ def removal_controls():
     )
     for check, file, old, new, reason in (
         (interrupted_removal, "reader_book_details.rs", "deleting && current != self.fingerprint", "false", "same-size"),
-        (retained_book, "reader_book_details.rs", "if clear_selection",
-         "if false && clear_selection", "cold boot"),
+        (retained_book, "reader_book_details.rs", "if !release()", "if false && !release()", "cold boot"),
+        (refused_removal, "reader_book_details.rs", RELEASE,
+         "{ let flags = this.selection.flags(); let released = " + RELEASE
+         + "; *this.selection.flags_mut() = flags; released }", "forgot the current book"),
+        (removed_stale_selection, "reader_book_details.rs", RELEASE,
+         "(!this.selection.selects(&name) || " + RELEASE + ")", "still selects the removed book"),
         (large_epub_read_budget, "reader_book_details.rs",
          "fingerprint(&mut source, scratch, &mut current)?;", full_file_hash, "read budget"),
     ):
@@ -519,6 +624,8 @@ def main():
     bounded_description(firmware_of(binary))
     refused_close(firmware_of(binary))
     retained_book(firmware_of(binary))
+    refused_removal(firmware_of(binary))
+    removed_stale_selection(firmware_of(binary))
     interrupted_removal(firmware_of(binary))
     large_epub_read_budget(firmware_of(binary))
     if negative_controls(__file__):

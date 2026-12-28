@@ -60,6 +60,95 @@ fn wake(warm: SdResumeRecord, pending: bool, card: &mut Card) -> (WarmCheck, u16
     (check, selection.flags())
 }
 
+fn name(text: &str) -> [u8; crate::library_name::FILENAME_BYTES] {
+    let mut name = [0; crate::library_name::FILENAME_BYTES];
+    name[..text.len()].copy_from_slice(text.as_bytes());
+    name
+}
+
+/// Releases `removed` from a selection of `live` (its commit `owed` or not);
+/// the card refuses to remove the `refused` record, or reports the selection's
+/// removal failed after it happened (`LOST`).
+fn release(live: Option<SdResumeRecord>, owed: bool, card: &mut Card, removed: &str,
+    refused: &str) -> (bool, Vec<&'static str>, SelectionAuthority) {
+    let mut selection = SelectionAuthority::new();
+    if let Some(live) = live { assert!(selection.restore_identity(&live, &mut || {}, &mut || {})); }
+    if owed { *selection.flags_mut() |= flag::COMMIT_OWED; }
+    let mut cleared = Vec::new();
+    let released = selection.release_book(card, &name(removed), &mut |card, record| {
+        if record == refused { return false; }
+        if record == SELECTION { card.slots = [None, None]; }
+        if refused == LOST && record == SELECTION { return false; }
+        cleared.push(record);
+        true
+    });
+    (released, cleared, selection)
+}
+const RESUME: &str = "newt_resume";
+const SELECTION: &str = "newt_selected";
+const LOST: &str = "lost";
+
+#[test]
+fn releasing_the_current_book_owes_its_commit_until_the_card_takes_it() {
+    let a = book(c"a.epub", 1);
+    for (refused, released, cleared) in [("", true, &[RESUME, SELECTION][..]), (LOST, false, &[RESUME])] {
+        let mut card = card_with(Some(a));
+        let answer = release(Some(a), false, &mut card, "A.EPUB", refused);
+        assert_eq!((answer.0, answer.1.as_slice()), (released, cleared), "{refused}");
+        let mut selection = answer.2;
+        assert!(selection.commit_pending() && !selection.selection_verified(&mut || true), "{refused}");
+        // The book stayed after all: the ordinary commit puts it back.
+        assert!(selection.commit_selection(&mut card, &mut || true, 0, None));
+        assert!(!selection.commit_pending() && selection.selection_verified(&mut || true));
+        assert_eq!(SelectedBookStore::new(&mut card).load(), Load::Loaded(a));
+    }
+    // A record the card refused to remove still holds the book: nothing is owed.
+    let (released, cleared, selection) = release(Some(a), false, &mut card_with(Some(a)), "a.epub", SELECTION);
+    assert_eq!((released, cleared.as_slice(), selection.flags()), (false, &[RESUME][..], flag::ACTIVE));
+    // It holds only the removed book as its newest: the live one, in the older
+    // slot, no longer has the resume record to restore it.
+    let b = book(c"b.epub", 2);
+    let mut card = card_with(Some(b));
+    assert_eq!(SelectedBookStore::new(&mut card).save(a), crate::durable::Commit::Saved);
+    let (released, _, mut selection) = release(Some(b), false, &mut card, "a.epub", SELECTION);
+    assert!(!released && selection.commit_pending());
+    assert!(selection.commit_selection(&mut card, &mut || true, 0, None));
+    assert_eq!(SelectedBookStore::new(&mut card).load(), Load::Loaded(b));
+}
+
+#[test]
+fn a_released_book_is_named_by_no_record_whatever_the_live_choice() {
+    let (a, b) = (book(c"a.epub", 1), book(c"b.epub", 2));
+    for (case, live, owed, on_card, clears) in [
+        ("an owed choice over the removed book", Some(b), true, Some(a), true),
+        ("no live selection", None, false, Some(a), true),
+        // An interrupted open of a.epub: the card's newest record names it,
+        // but boot restored the older one.
+        ("a confirmed older record", Some(b), false, Some(a), true),
+        ("the card's own choice", Some(b), false, Some(b), false),
+        ("a removed owed choice over another book", Some(a), true, Some(b), false),
+        ("another book on the card", Some(b), true, Some(book(c"c.epub", 3)), false),
+        ("an empty card", Some(b), true, None, false),
+    ] {
+        let (released, cleared, selection) = release(live, owed, &mut card_with(on_card), "a.epub", "");
+        // The resume record can reach an older selection of a.epub, so it goes
+        // even when the newest names another book.
+        assert_eq!((released, cleared.as_slice()),
+            (true, if clears { &[RESUME, SELECTION][..] } else { &[RESUME] }), "{case}");
+        assert_eq!(selection.commit_pending(), live.is_some() && (owed || clears), "{case}");
+    }
+}
+
+#[test]
+fn a_silent_card_keeps_the_book_and_its_selection() {
+    let b = book(c"b.epub", 2);
+    let mut unread = Card { unreadable: true, ..Card::default() };
+    for (refused, cleared) in [(RESUME, &[][..]), ("", &[RESUME])] {
+        let answer = release(Some(b), false, &mut unread, "a.epub", refused);
+        assert_eq!((answer.0, answer.1.as_slice(), answer.2.flags()), (false, cleared, flag::ACTIVE));
+    }
+}
+
 #[test]
 fn a_confirmed_warm_copy_yields_to_the_cards_own_selection() {
     let warm = book(c"a.epub", 1);

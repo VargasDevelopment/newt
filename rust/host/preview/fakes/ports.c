@@ -1124,6 +1124,12 @@ int preview_io_rename_exists(const char *to) {
     struct stat info;
     return preview_conf_is("card.rename.fat", "1") && stat(fixture_path(to), &info) == 0;
 }
+/* A file without the host's write bit is one a computer marked read-only:
+ * FatFs refuses to remove it (ff.c f_unlink, AM_RDO), where the host would. */
+int preview_io_readonly(const char *path) {
+    struct stat info;
+    return stat(fixture_path(path), &info) == 0 && S_ISREG(info.st_mode) && !(info.st_mode & S_IWUSR);
+}
 /* 0 go on, 1 refuse, 2 drop the sync, 3 short read, 4 full card. */
 int preview_io_fault(const char *operation, int32_t fd) {
     settled = 0;
