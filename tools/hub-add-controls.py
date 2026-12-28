@@ -108,11 +108,11 @@ H1_REINTRODUCED = (
          '    };'),
         ('hub_pair_exchange.rs',
          'pub(super) fn recover_add(\n'
-         '    board: &mut Board<\'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,\n'
+         '    board: &mut Board<\'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<\'_>,\n'
          '    facts: &mut StateFacts, identity: &DeviceCredentials, min_suite: Suite, checkpoint: &Checkpoint,\n'
          ') -> SetupResult<Hash> {',
          'pub(super) fn recover_add(\n'
-         '    board: &mut Board<\'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, floor: Option<&Floor>,\n'
+         '    board: &mut Board<\'_>, frame: &mut Frame, joined: &mut dyn OnlinePorts, duty: &HubDuty<\'_>,\n'
          '    facts: &mut StateFacts, identity: &DeviceCredentials, min_suite: Suite, checkpoint: &Checkpoint,\n'
          ') -> SetupResult<Option<Hash>> {'),
         ('hub_pair_exchange.rs',

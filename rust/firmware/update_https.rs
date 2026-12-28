@@ -27,22 +27,42 @@ pub fn with_https<R>(
     result
 }
 
+/// One Hub network duty's trust floor and opportunistic network-clock sink.
+/// Every Hub HTTPS pass borrows this single handle so no CA-verified path can
+/// omit clock capture, while `Floor` stays independent of HTTP `Date:`.
+#[cfg(feature = "hub")]
+pub struct HubDuty<'a> {
+    floor: Option<&'a newt_core::hub_time::Floor>,
+    clock: core::cell::Cell<NetworkTime>,
+}
+
+#[cfg(feature = "hub")]
+impl<'a> HubDuty<'a> {
+    pub fn new(floor: Option<&'a newt_core::hub_time::Floor>) -> Self {
+        Self { floor, clock: core::cell::Cell::new(NetworkTime { seconds: 0, at_ms: 0 }) }
+    }
+    pub fn network_time(&self) -> NetworkTime { self.clock.get() }
+}
+
 /// A Hub pass's frame loan. Unlike `with_https`, it takes no `Sdk` witness:
 /// Hub Sync opens it before its own `sdk.with_join`, which `work` then needs,
 /// and the other Hub passes open it inside a join, whose `JoinScope` already
 /// holds that borrow. Only Hub update-boot code calls it.
 #[cfg(feature = "hub")]
-pub fn with_hub_https<R>(logical: &mut Frame, floor: Option<&newt_core::hub_time::Floor>,
+pub fn with_hub_https<R>(logical: &mut Frame, duty: &HubDuty<'_>,
     work: impl FnOnce(&mut Https<'_>) -> R,
 ) -> R {
     let mut http = Https::new(logical);
-    http.hub_floor = floor;
+    http.hub_floor = duty.floor;
+    http.hub_clock = Some(&duty.clock);
     work(&mut http)
 }
 
 pub struct Https<'frame> {
     #[cfg(feature = "hub")]
     hub_floor: Option<&'frame newt_core::hub_time::Floor>,
+    #[cfg(feature = "hub")]
+    hub_clock: Option<&'frame core::cell::Cell<NetworkTime>>,
     frame: NonNull<Frame>,
     client: Option<HttpClient>,
     timer: Option<SweepTimer>,
@@ -65,6 +85,8 @@ impl<'frame> Https<'frame> {
         Self {
             #[cfg(feature = "hub")]
             hub_floor: None,
+            #[cfg(feature = "hub")]
+            hub_clock: None,
             frame: NonNull::from(logical), client: None, timer: None, deadline: 0,
             lent: false, kept: false, sessions: 0, lowest: usize::MAX,
             time: NetworkTime { seconds: 0, at_ms: 0 }, answered: false,

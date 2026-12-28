@@ -10,9 +10,17 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE, HUB = ROOT / "rust/core/src", ROOT / "rust/firmware/update_https_hub.rs"
+HTTPS = ROOT / "rust/firmware/update_https.rs"
+CLOCK = ROOT / "rust/firmware/update_network_clock.rs"
 TIME = CORE / "hub_time.rs"
 (CIVIL,) = re.findall(
     r"^pub\(crate\) (?:const )?fn days_from_civil\b.*?^}", (CORE / "stats_clock.rs").read_text(), re.M | re.S
+)
+(CLOCK_TIME,) = re.findall(
+    r"^#\[derive[^\n]+\]\npub struct ClockTime\b.*?^}", (CORE / "time_zone.rs").read_text(), re.M | re.S
+)
+(FROM_MINUTES,) = re.findall(
+    r"^pub\(crate\) fn civil_from_minutes\b.*?^}", (CORE / "time_zone.rs").read_text(), re.M | re.S
 )
 BOARD = ROOT / "rust/salamander/board/hub_https.rs"
 TEST = Path(__file__).with_suffix(".rs")
@@ -23,20 +31,83 @@ CRATES = {
     "newt_core": f"""
 #[path = "{CORE}/hub_http.rs"] pub mod hub_http;
 #[path = "{CORE}/hub_chain.rs"] pub mod hub_chain;
+#[path = "{CORE}/ds3231.rs"] pub mod ds3231;
+#[path = "{CORE}/network_clock.rs"] pub mod network_clock;
+pub mod time_zone {{ {CLOCK_TIME}\n{FROM_MINUTES} }}
 pub mod hub_time;
 #[path = "{CORE}/durable.rs"] pub mod durable;
 #[path = "{CORE}/wire.rs"] pub mod wire;
 pub mod progress {{ pub const BYTES: usize = 128; }}
+pub mod frame {{ pub type Frame = [u8; 64]; }}
 mod stats_clock {{ {CIVIL} }}
 pub mod update_online {{
+    pub const URL_BYTES: usize = 64;
+    pub struct HttpHead {{ pub status: i32, pub length: i64, pub date: u32, pub location_cut: bool }}
     pub trait Clock {{ fn millis(&mut self) -> u32; }}
-    pub trait Http {{ fn close(&mut self); }}
+    pub trait Http {{
+        fn limit(&mut self, milliseconds: u32, clock: &mut dyn Clock);
+        fn open(&mut self, url: &core::ffi::CStr, head: &mut HttpHead, location: &mut [u8; URL_BYTES], clock: &mut dyn Clock) -> bool;
+        fn read(&mut self, bytes: &mut [u8], clock: &mut dyn Clock) -> i32;
+        fn close(&mut self);
+    }}
 }}
 """,
     "newt_c3_board": """
 pub mod app_frame {
     static mut FRAME: [u8; 64] = [0; 64];
     pub fn logical_addr() -> usize { (&raw const FRAME).addr() }
+}
+pub mod tls_frame {
+    unsafe extern "C" {
+        fn test_tls_lend_hub() -> bool;
+        fn test_tls_reclaim() -> bool;
+    }
+    pub fn matches(_: *mut newt_core::frame::Frame) -> bool { true }
+    pub unsafe fn lend(_: *mut newt_core::frame::Frame) -> bool { false }
+    pub unsafe fn lend_hub(_: *mut newt_core::frame::Frame) -> bool { unsafe { test_tls_lend_hub() } }
+    pub unsafe fn reclaim(_: *mut newt_core::frame::Frame, _: &mut usize) -> bool { unsafe { test_tls_reclaim() } }
+}
+pub mod update_https {
+    pub struct HttpClient;
+    impl HttpClient {
+        pub unsafe fn init(_: &core::ffi::CStr, _: u32) -> Option<Self> { None }
+        pub unsafe fn open(&mut self) -> bool { false }
+        pub unsafe fn fetch_headers(&mut self, _: &mut newt_core::update_online::HttpHead, _: &mut [u8; newt_core::update_online::URL_BYTES], _: fn() -> !) -> Option<(i64, bool)> { None }
+        pub unsafe fn status(&mut self) -> i32 { 0 }
+        pub unsafe fn read(&mut self, _: &mut [u8]) -> i32 { -1 }
+        pub unsafe fn complete(&mut self) -> bool { false }
+        pub unsafe fn close(self) {}
+    }
+    pub struct SweepTimer;
+    impl SweepTimer {
+        pub unsafe fn create(_: u32) -> Option<Self> { Some(Self) }
+        pub unsafe fn start_periodic(&mut self, _: u64) -> bool { true }
+        pub unsafe fn stop(self) {}
+    }
+}
+pub struct ClockSnapshot { pub complete: bool, pub raw: [u8; 16] }
+pub struct Board<'a> {
+    pub raw: [u8; 16],
+    pub complete: bool,
+    pub writes: u32,
+    pub now_ms: u32,
+    _borrow: core::marker::PhantomData<&'a mut ()>,
+}
+impl Board<'_> {
+    pub fn new(raw: [u8; 16], now_ms: u32) -> Self {
+        Self { raw, complete: true, writes: 0, now_ms, _borrow: core::marker::PhantomData }
+    }
+    pub fn millis(&self) -> u32 { self.now_ms }
+    pub fn clock_snapshot(&mut self) -> ClockSnapshot {
+        ClockSnapshot { complete: self.complete, raw: self.raw }
+    }
+    pub fn write_clock_registers(&mut self, first: u8, bytes: &[u8]) -> bool {
+        let start = usize::from(first);
+        let Some(dst) = self.raw.get_mut(start..start + bytes.len()) else { return false };
+        dst.copy_from_slice(bytes);
+        self.writes += 1;
+        true
+    }
 }
 pub mod hub_https;
 """,
@@ -112,11 +183,22 @@ CONTROLS = [
     (TIME, '== Commit::Saved;', '!= Commit::Saved;', "an_unconfirmed_save_cannot_claim_a_durable_floor"),
     (TIME, 'span <= 398 * DAY', 'span <= 500 * DAY', "invalid_leaf_ranges_write_nothing"),
     (TIME, 'leaf.not_after.checked_sub(leaf.not_before).is_some_and(|span| span <= 398 * DAY)', 'leaf.not_after.saturating_sub(leaf.not_before) <= 398 * DAY', "invalid_leaf_ranges_write_nothing"),
+    (HTTPS, 'http.hub_clock = Some(&duty.clock);', '', "official_pass_applies_trusted_date_to_clock"),
+    (HTTPS, 'http.hub_floor = duty.floor;', '', "official_pass_applies_trusted_date_to_clock"),
+    (HUB, 'if official && refusal.get().is_none() && pass.pass.wire().verified() {', 'if refusal.get().is_none() && pass.pass.wire().verified() {', "pinned_trust_never_sets_network_clock"),
+    (HUB, 'if official && refusal.get().is_none() && pass.pass.wire().verified() {', 'if self.hub_floor.is_some() && refusal.get().is_none() && pass.pass.wire().verified() {', "pinned_trust_never_sets_network_clock"),
+    (HUB, 'clock.set(time);', 'let _ = (clock, time);', "official_pass_applies_trusted_date_to_clock"),
+    (CLOCK, 'if !network_clock::trusted_network_time(report.utc, floor) { return report; }', 'let _ = floor;', "pre_floor_date_on_official_pass_never_writes_clock"),
+    (CLOCK, '!radio_off || flash_fenced || time.seconds == 0', 'flash_fenced || time.seconds == 0', "teardown_and_flash_fence_suppress_hub_clock_write"),
+    (CLOCK, '!radio_off || flash_fenced || time.seconds == 0', '!radio_off || time.seconds == 0', "teardown_and_flash_fence_suppress_hub_clock_write"),
+    (CLOCK, 'let report = set(board, time, floor, now);', 'let _ = (board, time, floor, now); let report = Report { result: Result::NoDate, utc: 0, drift: 0, chip_valid: false, osf: -1 };', "official_pass_applies_trusted_date_to_clock"),
 ]
 
 
 def build_and_run(directory, sources):
+    (directory / HTTPS.name).write_text(sources[HTTPS])
     (directory / HUB.name).write_text(sources[HUB].replace("use newt_hub_protocol::", "use scripted_trust::"))
+    (directory / CLOCK.name).write_text(sources[CLOCK])
     (directory / BOARD.name).write_text(sources[BOARD])
     (directory / TIME.name).write_text(sources[TIME])
     common = [RUSTC, "--edition=2024", "-Awarnings", "-L", directory]
@@ -125,17 +207,106 @@ def build_and_run(directory, sources):
         uses = [] if name == "newt_core" else ["--extern", "newt_core"]
         subprocess.run([*common, f"--crate-name={name}", "--crate-type=rlib", *uses,
                         directory / f"{name}.rs", "--out-dir", directory], check=True)
-    (directory / "test.rs").write_text(TEST.read_text().replace("/*HUB*/", str(directory / HUB.name)))
-    subprocess.run([*common, "--test", *(part for name in CRATES for part in ("--extern", name)),
+    test_source = (TEST.read_text()
+                   .replace("/*HTTPS*/", str(directory / HTTPS.name))
+                   .replace("/*CLOCK*/", str(directory / CLOCK.name)))
+    (directory / "test.rs").write_text(test_source)
+    subprocess.run([*common, "--test", "--cfg", 'feature="hub"',
+                    *(part for name in CRATES for part in ("--extern", name)),
                     directory / "test.rs", "-o", directory / "test"], check=True)
     return subprocess.run([directory / "test"], capture_output=True, text=True, timeout=60)
+
+
+def strip_rust_comments(text):
+    """Remove // and nested /* ... */ comments while preserving string literals."""
+    out = []
+    i, n = 0, len(text)
+    block = 0
+    in_str = False
+    while i < n:
+        if block:
+            if text[i:i + 2] == "/*":
+                block += 1
+                i += 2
+            elif text[i:i + 2] == "*/":
+                block -= 1
+                i += 2
+            else:
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
+        elif in_str:
+            out.append(text[i])
+            if text[i] == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+            else:
+                if text[i] == '"':
+                    in_str = False
+                i += 1
+        elif text[i:i + 2] == "//":
+            while i < n and text[i] != "\n":
+                i += 1
+        elif text[i:i + 2] == "/*":
+            block = 1
+            i += 2
+        else:
+            if text[i] == '"':
+                in_str = True
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def check_production_duty_wiring(firmware_sources):
+    """Every HubDuty owner in rust/firmware/ must bind a single HubDuty and
+    apply that binding's captured clock with the radio-off and flash-fence guards."""
+    stripped = {name: strip_rust_comments(text) for name, text in firmware_sources.items()}
+    owners = sorted(name for name, text in stripped.items() if "HubDuty::new(" in text)
+    assert owners == ["hub_bootstrap.rs", "hub_sync.rs"], f"unexpected HubDuty owners: {owners}"
+    bind_re = re.compile(r"\blet\s+([A-Za-z_]\w*)\s*=\s*(?:[\w:]+::)?HubDuty::new\s*\(")
+    for name in owners:
+        text = stripped[name]
+        bindings = bind_re.findall(text)
+        assert len(bindings) == 1 and text.count("HubDuty::new(") == 1, (
+            f"{name} expected exactly one bound HubDuty::new, found {bindings}"
+        )
+        duty_var = re.escape(bindings[0])
+        pattern = re.compile(
+            rf"update_network_clock::apply_hub\s*\([^;]*?,\s*{duty_var}\.network_time\(\)\s*,\s*report\.run\.off\s*,\s*sdk\.flash_fenced_for_wifi\(\)\s*,?\s*\)",
+            re.S,
+        )
+        matches = pattern.findall(text)
+        assert len(matches) == 1, f"{name} missing guarded update_network_clock::apply_hub({bindings[0]}.network_time(), ...)"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scratch_root", type=Path)
     args = parser.parse_args()
-    good = {path: path.read_text() for path in (HUB, BOARD, TIME)}
+    fw_root = ROOT / "rust/firmware"
+    firmware_sources = {
+        path.relative_to(fw_root).as_posix(): path.read_text()
+        for path in sorted(fw_root.rglob("*.rs"))
+    }
+    check_production_duty_wiring(firmware_sources)
+    call_re = re.compile(r"crate::update_network_clock::apply_hub\s*\([^;]*\);", re.S)
+    for target in ("hub_bootstrap.rs", "hub_sync.rs"):
+        for label, transform in (
+            ("without apply_hub", lambda s: call_re.sub("", s)),
+            ("commented apply_hub", lambda s: call_re.sub(lambda m: "/* " + m.group(0) + " */", s)),
+            ("dummy duty", lambda s: re.sub(r"\b(?:hub_)?duty\.network_time\(\)", "HubDuty::new(None).network_time()", s)),
+        ):
+            broken = dict(firmware_sources)
+            broken[target] = transform(broken[target])
+            assert broken[target] != firmware_sources[target], f"control transform no-op for {label} in {target}"
+            try:
+                check_production_duty_wiring(broken)
+            except AssertionError:
+                print(f"PASS control {label} in {target}: fails production wiring check")
+            else:
+                raise AssertionError(f"production wiring check missed {label} in {target}")
+    good = {path: path.read_text() for path in (HTTPS, HUB, CLOCK, BOARD, TIME)}
     with tempfile.TemporaryDirectory(prefix="hub-wire-controls-", dir=args.scratch_root) as name:
         directory = Path(name)
         result = build_and_run(directory, good)

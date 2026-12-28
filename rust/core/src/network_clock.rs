@@ -12,7 +12,8 @@ const CHIP_END: u32 = 4_102_444_800;
 const WEEKDAYS: &[u8] = b"ThuFriSatSunMonTueWed";
 const MONTHS: &[u8] = b"JanFebMarAprMayJunJulAugSepOctNovDec";
 
-/// The first authenticated response's Date and its actual arrival clock.
+/// An authenticated response's Date and its actual arrival clock (first on
+/// update checks, latest completed on Hub passes).
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct NetworkTime { pub seconds: u32, pub at_ms: u32 }
@@ -35,9 +36,7 @@ const fn month_days(year: u32, month: u32) -> u32 {
     DAYS[(month - 1) as usize] as u32 + (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) as u32
 }
 
-pub fn parse_http_date(text: Option<&CStr>) -> u32 {
-    let Some(text) = text else { return 0 };
-    let text = text.to_bytes();
+pub fn parse_http_date_bytes(text: &[u8]) -> u32 {
     if text.len() != 29 || &text[3..5] != b", " || text[7] != b' ' || text[11] != b' ' ||
         text[16] != b' ' || text[19] != b':' || text[22] != b':' || &text[25..] != b" GMT" { return 0; }
     let Some(weekday) = named(&text[..3], WEEKDAYS) else { return 0 };
@@ -51,6 +50,11 @@ pub fn parse_http_date(text: Option<&CStr>) -> u32 {
     let days = days_from_civil(utc.year, utc.month, utc.day) as u32;
     if days % 7 != weekday as u32 { return 0; }
     days * DAY_SECONDS + u32::from(utc.hour) * 3600 + u32::from(utc.minute) * 60 + second
+}
+
+pub fn parse_http_date(text: Option<&CStr>) -> u32 {
+    let Some(text) = text else { return 0 };
+    parse_http_date_bytes(text.to_bytes())
 }
 
 pub const fn network_clock_floor_bytes(text: &[u8]) -> u32 {

@@ -78,3 +78,19 @@ pub fn trace(log: &mut impl core::fmt::Write, report: &Report) {
     #[cfg(not(feature = "dev-usb"))]
     let _ = (log, report);
 }
+
+/// Apply an opportunistic network clock sample after a CA-verified Hub pass,
+/// only once Wi-Fi is confirmed off and the flash fence is down. Silent no-op
+/// when no sample arrived or teardown/fence preconditions are not met.
+#[cfg(feature = "hub")]
+#[inline(never)]
+pub fn apply_hub(
+    board: &mut Board<'_>, log: &mut impl core::fmt::Write,
+    time: NetworkTime, radio_off: bool, flash_fenced: bool,
+) {
+    if !radio_off || flash_fenced || time.seconds == 0 { return; }
+    let floor = crate::app_dev::network_clock_floor();
+    let now = board.millis();
+    let report = set(board, time, floor, now);
+    trace(log, &report);
+}

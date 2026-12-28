@@ -9,9 +9,21 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "rust/core/src/hub_http.rs"
+CORE = ROOT / "rust/core/src"
+SOURCE = CORE / "hub_http.rs"
 TEST = ROOT / "rust/core/tests/hub_http.rs"
 RUSTC = ROOT / ".toolchain/rust/toolchain/bin/rustc"
+(CIVIL,) = re.findall(
+    r"^pub\(crate\) (?:const )?fn days_from_civil\b.*?^}", (CORE / "stats_clock.rs").read_text(), re.M | re.S
+)
+(CLOCK_TIME,) = re.findall(
+    r"^#\[derive[^\n]+\]\npub struct ClockTime\b.*?^}", (CORE / "time_zone.rs").read_text(), re.M | re.S
+)
+(FROM_MINUTES,) = re.findall(
+    r"^pub\(crate\) fn civil_from_minutes\b.*?^}", (CORE / "time_zone.rs").read_text(), re.M | re.S
+)
+DATE_OK = "valid_date_is_captured_with_head_arrival_time_and_latest_valid_wins"
+DATE_BAD = "malformed_truncated_duplicate_or_incomplete_dates_are_ignored"
 
 ONE, KEPT = "one_connection_carries_every_request", "a_connection_is_kept_only_after_a_well_framed_reply"
 PARTIAL, BETWEEN = "a_partial_reply_is_neither_used_nor_continued", "a_close_or_early_bytes_between_requests_end_the_pass"
@@ -80,12 +92,24 @@ CONTROLS = [
     ("if self.total > MAX_HEAD { return None; }", "", KEPT),
     ("else { return Some(()) };\n        let (name", "else { return None };\n        let (name", KEPT),
     ("long || !value.eq_ignore_ascii_case", "long || value.eq_ignore_ascii_case", KEPT),
+    ("let parsed = if long { 0 } else { parse_http_date_bytes(value) };", "let parsed = parse_http_date_bytes(value);", DATE_BAD),
+    ("self.date = if self.date_seen { 0 } else { parsed };", "self.date = parsed;", DATE_BAD),
+    ("if head.date != 0 {\n            self.network_time = NetworkTime { seconds: head.date, at_ms: arrived };\n        }", "", DATE_OK),
+    ("        let extra = &chunk[start..end];",
+     "        if head.date != 0 { self.network_time = NetworkTime { seconds: head.date, at_ms: arrived }; }\n        let extra = &chunk[start..end];", DATE_BAD),
+    ("                if head.date != prev_date && head.date != 0 {\n                    arrived = self.wire.now();\n                }",
+     "                let _ = prev_date;", DATE_OK),
 ]
 
 
 def build_and_run(directory, source):
     (directory / "hub_http.rs").write_text(source)
-    (directory / "lib.rs").write_text("#![no_std]\npub mod hub_http;\n")
+    (directory / "lib.rs").write_text(f"""#![no_std]
+pub mod hub_http;
+#[path = "{CORE}/network_clock.rs"] pub mod network_clock;
+mod stats_clock {{ {CIVIL} }}
+pub mod time_zone {{ {CLOCK_TIME}\n{FROM_MINUTES} }}
+""")
     common = [RUSTC, "--edition=2024", "-Adead_code", "-Aunused"]
     subprocess.run([*common, "--crate-name=newt_core", "--crate-type=rlib", directory / "lib.rs", "--out-dir", directory], check=True)
     subprocess.run([*common, "--test", "--cfg", 'feature="hub"', "--extern", f"newt_core={directory}/libnewt_core.rlib",

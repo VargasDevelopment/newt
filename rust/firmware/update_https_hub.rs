@@ -7,7 +7,7 @@
 //! caller can draw.
 use core::cell::Cell;
 use newt_c3_board::hub_https::{Connection, Hook, Phase, Seen};
-use newt_core::{hub_time::{Floor, OFFICIAL_ORIGIN, Validity}, hub_http::{Failure, Pass, Step, Wire}, update_online::{Clock, Http}};
+use newt_core::{hub_time::{Floor, OFFICIAL_ORIGIN, Validity}, hub_http::{Failure, Pass, Step, Wire}, network_clock::NetworkTime, update_online::{Clock, Http}};
 use newt_hub_protocol::device::{credentials::{Origin, Trust}, trust::{self, Dates, Handshake, Refusal}};
 use super::Https;
 #[cfg(not(feature = "a4"))]
@@ -168,6 +168,13 @@ impl Https<'_> {
         };
         let mut pass = HubPass { pass: Pass::new(link, authority), refusal: &refusal, official };
         work(&mut pass);
+        // Trust boundary: only a CA-verified official Hub session may feed the
+        // RTC. Pinned/LAN servers and refused handshakes never populate time.
+        let time = if official && refusal.get().is_none() && pass.pass.wire().verified() {
+            pass.pass.network_time()
+        } else {
+            NetworkTime { seconds: 0, at_ms: 0 }
+        };
         // Ends the connection and clears the session, while the frame is lent.
         drop(pass);
         #[cfg(feature = "hub-trace")]
@@ -176,6 +183,11 @@ impl Https<'_> {
         { self.hub_tls_done_ms = tls_done_ms.get(); }
         Http::close(self);
         if self.kept { return Err(HubFailure::Kept); }
+        if time.seconds != 0
+            && let Some(clock) = self.hub_clock
+        {
+            clock.set(time);
+        }
         Ok(())
     }
 }
@@ -208,6 +220,7 @@ struct Link<'pass> {
 
 impl Wire for Link<'_> {
     fn left(&mut self) -> u32 { self.https.remaining(self.clock) }
+    fn now(&mut self) -> u32 { self.clock.millis() }
 
     fn connect(&mut self, left: u32) -> Step {
         if self.connection.is_none() {
