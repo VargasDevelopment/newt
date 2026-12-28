@@ -234,8 +234,20 @@ pub(super) fn epub_file(name: &[u8]) -> bool {
 pub(super) fn read_entry<F: Files>(
     files: &mut F, directory: &[u8], name: &[u8], bytes: &mut [u8],
 ) -> Result<usize, ImportResult> {
-    let path = Path::new(&[directory, b"/", name]);
-    if path.len != directory.len() + 1 + name.len() {
+    read_entry_parts(files, directory, &[name], bytes)
+}
+
+#[inline(never)]
+pub(super) fn read_entry_parts<F: Files>(
+    files: &mut F, directory: &[u8], parts: &[&[u8]], bytes: &mut [u8],
+) -> Result<usize, ImportResult> {
+    let mut path = Path::new(&[directory, b"/"]);
+    let mut want = directory.len() + 1;
+    for part in parts {
+        path.append(part);
+        want = want.checked_add(part.len()).ok_or(Unavailable)?;
+    }
+    if path.len != want {
         return Err(Unavailable);
     }
     let mut n = 0;
