@@ -223,8 +223,10 @@ fn render_password<P: Password, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar,
             let c = page.canvas();
             if focused { c.rect(x + 2, top, width - 4, 50, true); } else { c.outline(x + 2, top, width - 4, 50); }
             c.text(x + (width - text_width(Some(label), 21, bold)) / 2, top + 13, Some(label), 21, bold, width - 6, !focused);
-            // The whole cell, gaps included, so a tap between keys still lands on one.
-            page.record_target(Card { x, y: top - 2, width, height: 54 }, Action::Activate, Some(keyboard::target(r, k)));
+            let hit_left = if k == 0 { PAGE_CLIP.x } else { x };
+            let hit_right = if k + 1 == count { PAGE_CLIP.x + PAGE_CLIP.width } else { x + width };
+            // The whole cell, gaps and outer side strips included, so edge taps land on the outer keys.
+            page.record_target(Card { x: hit_left, y: top - 2, width: hit_right - hit_left, height: 54 }, Action::Activate, Some(keyboard::target(r, k)));
             x += width;
         }
     }
@@ -442,6 +444,75 @@ mod tests {
                 let mut again = HitTargets::<64>::new(SCREEN);
                 record(layout, typed, focus, modality, &mut again);
                 assert_eq!(first.as_slice(), again.as_slice(), "layout {layout:?}, {typed} typed");
+            }
+        }
+    }
+
+    #[test]
+    fn letters_shift_keeps_identical_targets_while_symbols_shift_changes_them() {
+        use newt_core::{frame::SCREEN, hit_target::HitTargets};
+        let render = |symbols, shifted| {
+            let mut view = UpdateView::new(c"0.6.0", Empty([0; PASSWORD_BYTES]), Empty([0; 32]));
+            view.page = UpdatePage::Password;
+            (view.symbols, view.shifted) = (symbols, shifted);
+            let mut targets = HitTargets::<64>::new(SCREEN);
+            render_update_to(&view, &SystemBar::default(), None, &mut targets);
+            (targets, page_key(&view))
+        };
+        let (lower, lower_key) = render(false, false);
+        let (upper, upper_key) = render(false, true);
+        assert_eq!(lower.as_slice(), upper.as_slice());
+        assert_eq!(lower_key, Some(UpdatePageKey::PasswordLetters));
+        assert_eq!(upper_key, Some(UpdatePageKey::PasswordLetters));
+
+        let (sym, sym_key) = render(true, false);
+        let (sym_shift, sym_shift_key) = render(true, true);
+        assert_ne!(sym.as_slice(), sym_shift.as_slice());
+        assert_ne!(lower.as_slice(), sym.as_slice());
+        assert_eq!(sym_key, Some(UpdatePageKey::PasswordSymbols { shifted: false }));
+        assert_eq!(sym_shift_key, Some(UpdatePageKey::PasswordSymbols { shifted: true }));
+    }
+
+    #[test]
+    fn keyboard_outer_keys_cover_horizontal_clip_strips_without_overlap() {
+        use newt_core::{frame::SCREEN, hit_target::HitTargets};
+        let clip_left = PAGE_CLIP.x as u16;
+        let clip_right = (PAGE_CLIP.x + PAGE_CLIP.width) as u16;
+        for (symbols, shifted) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut view = UpdateView::new(c"0.6.0", Empty([0; PASSWORD_BYTES]), Empty([0; 32]));
+            view.page = UpdatePage::Password;
+            (view.symbols, view.shifted) = (symbols, shifted);
+            let mut targets = HitTargets::<64>::new(SCREEN);
+            render_update_to(&view, &SystemBar::default(), None, &mut targets);
+            let slice = targets.as_slice();
+            let back = slice.iter().find(|t| t.action == Action::Back);
+            for row in 0..keyboard::rows(symbols) {
+                let count = keyboard::columns(symbols, shifted, row);
+                let mut prev_right = None;
+                for col in 0..count {
+                    let index = keyboard::target(row, col);
+                    let target = slice.iter().find(|t| t.index == Some(index)).expect("missing key target");
+                    if let Some(back) = back {
+                        assert!(target.rect.top >= back.rect.bottom, "key overlapped Back");
+                    }
+                    if col == 0 {
+                        assert_eq!(target.rect.left, clip_left, "row {row} first key left edge");
+                    } else {
+                        assert_eq!(target.rect.left, prev_right.unwrap(), "row {row} col {col} gap/overlap");
+                    }
+                    if col + 1 == count {
+                        assert_eq!(target.rect.right, clip_right, "row {row} last key right edge");
+                    }
+                    prev_right = Some(target.rect.right);
+                }
+            }
+            // No two targets anywhere on the password screen may overlap.
+            for (i, a) in slice.iter().enumerate() {
+                for b in &slice[i + 1..] {
+                    let disjoint = a.rect.right <= b.rect.left || b.rect.right <= a.rect.left
+                        || a.rect.bottom <= b.rect.top || b.rect.bottom <= a.rect.top;
+                    assert!(disjoint, "targets overlapped: {a:?} vs {b:?}");
+                }
             }
         }
     }

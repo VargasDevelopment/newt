@@ -167,18 +167,22 @@ pub fn select_update_row<P, S>(view: &mut UpdateView<'_, P, S>, index: u8) -> bo
 /// Pages whose in-place repaints keep the same interactive target meanings.
 /// A press that stays on the same key preserves queued/in-flight touches;
 /// changing the key retires them.
+/// Letters Shift keeps every key's place, so a queued tap takes the new case.
+/// Symbols Shift moves and replaces keys, so it retires touches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdatePageKey {
     List,
     Networks,
-    Password { symbols: bool, shifted: bool },
+    PasswordLetters,
+    PasswordSymbols { shifted: bool },
 }
 
 pub fn page_key<P, S>(view: &UpdateView<'_, P, S>) -> Option<UpdatePageKey> {
     match view.page {
         UpdatePage::List => Some(UpdatePageKey::List),
         UpdatePage::Networks if view.scan != WifiScan::Scanning => Some(UpdatePageKey::Networks),
-        UpdatePage::Password => Some(UpdatePageKey::Password { symbols: view.symbols, shifted: view.shifted }),
+        UpdatePage::Password if !view.symbols => Some(UpdatePageKey::PasswordLetters),
+        UpdatePage::Password => Some(UpdatePageKey::PasswordSymbols { shifted: view.shifted }),
         _ => None,
     }
 }

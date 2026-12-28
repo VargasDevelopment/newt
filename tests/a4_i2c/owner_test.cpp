@@ -833,88 +833,89 @@ void clients_test() {
     empty();
 
     touch_frame = {1, 0, 0, 0, 0, 0, 1};
-    // Edges alone can still overflow the bounded queue.
-    for (unsigned i = 0; i < 18; ++i) {
+    // Edges alone can still overflow the bounded queue (Capacity + 2).
+    unsigned now = 1628;
+    for (unsigned i = 0; i < 34; ++i) {
         touch_frame[0] = 1 - i % 2;
-        np_a4_panel_poll(1636 + 8 * i);
+        np_a4_panel_poll(now += 8);
     }
     expect(A4PanelKind::Cancel, 8);
     touch_frame[0] = 0;
-    np_a4_panel_poll(1800);
+    np_a4_panel_poll(now += 8);
     empty();
     touch_frame = {1, 0, 0, 0, 0, 0, 1};
-    np_a4_panel_poll(1808);
+    np_a4_panel_poll(now += 8);
     assert(!np_a4_panel_receive(nullptr));
     expect(A4PanelKind::Down, 8);
 
     touch_frame = {1, 0, 0, 0, 0x20, 0x10, 0xa0, 0x03};
-    np_a4_panel_poll(1816);
+    np_a4_panel_poll(now += 8);
     expect(A4PanelKind::Cancel, 8);
-    np_a4_panel_poll(2520);
+    np_a4_panel_poll(now += 704);
     empty();
     touch_frame[0] = 0;
-    np_a4_panel_poll(2528);
+    np_a4_panel_poll(now += 8);
     np_a4_panel_publish(9, 1, 0, 0, 0, 0, 0, 0);
     touch_frame[0] = 1;
-    np_a4_panel_poll(2536);
+    np_a4_panel_poll(now += 8);
     touch_frame[0] = 0;
-    np_a4_panel_poll(2544);
+    np_a4_panel_poll(now += 8);
     expect(A4PanelKind::HomeTap, 9);
 
     touch_frame = {1, 0, 0, 0, 0, 0, 1};
     during_operation = [] { np_a4_panel_publish(10, 1, 0, 0, 0, 0, 0, 0); };
-    np_a4_panel_poll(2552);
+    np_a4_panel_poll(now += 8);
     touch_frame[0] = 0;
-    np_a4_panel_poll(2560);
+    np_a4_panel_poll(now += 8);
     empty();
 
     np_a4_panel_publish(11, 1, 0, 0, 0, 0, 0, 0);
     touch_frame = {1, 0, 0, 0, 0xad, 0x02, 0x9e, 0x03};
-    np_a4_panel_poll(2568);
+    np_a4_panel_poll(now += 8);
     empty();
     touch_frame[6] = 0x97;
-    np_a4_panel_poll(2576);
+    np_a4_panel_poll(now += 8);
     A4PanelEvent edge{};
     assert(np_a4_panel_receive(&edge) && edge.kind == A4PanelKind::Down && edge.x == 0 && edge.y == 0);
-    for (unsigned i = 1; i <= 18; ++i) np_a4_panel_poll(2576 + i * 8);
+    for (unsigned i = 1; i <= 18; ++i) np_a4_panel_poll(now += 8);
     touch_frame = {1};
-    np_a4_panel_poll(2728);
+    np_a4_panel_poll(now += 8);
     empty();
     touch_frame[0] = 0;
-    np_a4_panel_poll(2736);
+    np_a4_panel_poll(now += 8);
     expect(A4PanelKind::Up, 11);
 
     touch_frame = {1, 0, 0, 0, 0, 0, 1, 0, 200, 0, 200, 0};
-    np_a4_panel_poll(2744);
+    np_a4_panel_poll(now += 8);
     expect(A4PanelKind::Down, 11);
     touch_frame[0] = 2;
-    np_a4_panel_poll(2752);
+    np_a4_panel_poll(now += 8);
     expect(A4PanelKind::Cancel, 11);
     touch_frame = {1, 0, 0, 0, 200, 0, 200, 0};
-    np_a4_panel_poll(2760);
+    np_a4_panel_poll(now += 8);
     touch_frame[0] = 0;
-    np_a4_panel_poll(2768);
+    np_a4_panel_poll(now += 8);
     empty();
 
     // A blocked consumer still gets the earlier tap, swipe excursion,
     // return to the starting point, lift and Home, in order.
     touch_frame = {1, 0, 0, 0, 0, 0, 1};
-    np_a4_panel_poll(2776);
+    np_a4_panel_poll(now += 8);
     touch_frame[0] = 0;
-    np_a4_panel_poll(2784);
+    np_a4_panel_poll(now += 8);
     touch_frame[0] = 1;
     for (unsigned i = 0; i <= 20; ++i) {
         touch_frame[4] = i * 10;
-        np_a4_panel_poll(2792 + i * 8);
+        np_a4_panel_poll(now += 8);
     }
     touch_frame[4] = 0;
-    np_a4_panel_poll(2960);
+    np_a4_panel_poll(now += 8);
     touch_frame[0] = 0;
-    np_a4_panel_poll(2968);
+    np_a4_panel_poll(now += 8);
     touch_frame = {1, 0, 0, 0, 0x20, 0, 0xa0, 3};
-    np_a4_panel_poll(2976);
+    np_a4_panel_poll(now += 8);
     touch_frame[0] = 0;
-    np_a4_panel_poll(2984);
+    np_a4_panel_poll(now += 8);
     expect(A4PanelKind::Down, 11);
     expect(A4PanelKind::Up, 11);
     expect(A4PanelKind::Down, 11);
@@ -928,9 +929,8 @@ void clients_test() {
     expect(A4PanelKind::HomeTap, 11);
     empty();
 
-    // Even three rolling contacts leave room for the Home override.
-    unsigned now = 2984;
-    for (int finger = 0; finger < 3; ++finger) {
+    // Even six rolling contacts leave room for the Home override.
+    for (int finger = 0; finger < 6; ++finger) {
         touch_frame = {1, 0, 0, 0, 0, 0, 1};
         for (int i = 0; i < 20; ++i) {
             touch_frame[4] = i < 19 ? i * 10 : 0;
@@ -947,7 +947,7 @@ void clients_test() {
     while (np_a4_panel_receive(&edge) && edge.kind != A4PanelKind::HomeTap) {
         if (edge.kind == A4PanelKind::Up) ++lifts;
     }
-    assert(lifts == 3 && edge.kind == A4PanelKind::HomeTap && "burst displaced Home");
+    assert(lifts == 6 && edge.kind == A4PanelKind::HomeTap && "burst displaced Home");
     empty();
 
     // Panel contacts survive one same-orientation preserved transition (including

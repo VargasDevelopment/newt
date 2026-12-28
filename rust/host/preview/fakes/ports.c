@@ -573,13 +573,16 @@ static void preview_a4_step(uint8_t code, unsigned step) {
     press(UINT8_MAX);
 }
 /* Script codes from 10 name touch.txt lines; plays the next if it is one.
- * "touch.queue=N": step N+1 follows step N before the UI drains either, as
- * two taps landing faster than the reader's loop polls. */
+ * "touch.queue=N" (with optional "touch.queue.count=K", default 1): steps
+ * N+1..N+K follow step N before the UI drains any of them, as taps landing
+ * faster than the reader's loop polls. */
 static int play_touch_step(void) {
     if (script_next >= script_count || script[script_next] < 10) return 0;
     const uint8_t code = script[script_next++];
     preview_a4_step(code, (unsigned)script_next);
-    if ((long)script_next == preview_conf_long("touch.queue", 0)) play_touch_step();
+    const long start = preview_conf_long("touch.queue", 0);
+    const long count = preview_conf_long("touch.queue.count", 1);
+    if (start > 0 && (long)script_next >= start && (long)script_next < start + count) play_touch_step();
     return 1;
 }
 #endif

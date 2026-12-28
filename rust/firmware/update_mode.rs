@@ -47,6 +47,8 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
         if ui.poll(view, Some(logical), events).is_err() { leave(ui, view, Some(logical), sdk, events, "Newt"); }
         let before = ui.generation();
         let mut synthetic = false;
+        #[cfg(feature = "touch-ui")]
+        let mut coalesced: u8 = 0;
         loop {
             let (action, side, source) = match ui.next_action(view, Some(logical), events, &mut synthetic) {
                 Ok(Some((action, side, physical))) => (action, side, physical.then_some(InteractionModality::ButtonNavigation)),
@@ -55,6 +57,15 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
                     let tap = match ui.take_panel(events) {
                         Some(PanelAction::Tap(tap)) => tap,
                         Some(PanelAction::Home) => leave(ui, view, Some(logical), sdk, events, "Newt"),
+                        #[cfg(feature = "touch-ui")]
+                        None if coalesced != 0 => {
+                            coalesced = 0;
+                            if ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control,
+                                TouchContinuity::Preserve, true).is_err() {
+                                leave(ui, view, Some(logical), sdk, events, "Newt");
+                            }
+                            continue;
+                        }
                         None => break,
                     };
                     let Some(action) = newt_input_policy::touch_dispatch::action_with_selection(tap, |index|
@@ -74,8 +85,24 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
                 (source == InteractionModality::TouchDirect || navigable) && ui.observe(source, action)
             });
             let mut intent = update::dispatch_update(view, action, side, &Wipe);
+            #[cfg(feature = "touch-ui")]
+            let owed = core::mem::take(&mut coalesced);
+            #[cfg(feature = "touch-ui")]
+            if intent == UpdateIntent::None && (modality_changed || owed != 0) { intent = UpdateIntent::Repaint; }
+            #[cfg(not(feature = "touch-ui"))]
             if intent == UpdateIntent::None && modality_changed { intent = UpdateIntent::Repaint; }
             let same_page = page_before.is_some() && update::page_key(view) == page_before;
+            // Taps already queued on the same Password geometry share one repaint so
+            // burst typing never falls behind blocking refreshes and overflows the queue.
+            #[cfg(feature = "touch-ui")]
+            if INPUT_CAPS.touch.is_some() && same_page && view.page == update::UpdatePage::Password
+                && !synthetic && source == Some(InteractionModality::TouchDirect)
+                && intent == UpdateIntent::Repaint && owed < 16 && events.queue.panel_pending()
+            {
+                coalesced = owed + 1;
+                ui.resume_touch(events.control);
+                continue;
+            }
             let result = match intent {
                 UpdateIntent::None => {
                     ui.resume_touch(events.control);
