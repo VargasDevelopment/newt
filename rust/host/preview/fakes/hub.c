@@ -60,8 +60,16 @@ void nhub_leaf_dates(const void *certificate, int dates[2][6]) {
     const int validity[2][6] = {{2026, 12, 1, 0, 0, 0}, {2027, 3, 1, 0, 0, 0}};
     memcpy(dates, validity, sizeof validity);
 }
+static unsigned hub_connects;
+
 int nhub_connect(struct link *link, int left) {
     (void)left;
+    hub_connects++;
+    long fail_from = preview_conf_long("hub.connect.fail_from", 0);
+    long fail_count = preview_conf_long("hub.connect.fail_count", 0);
+    if (fail_from > 0 && fail_count > 0 && (long)hub_connects >= fail_from && (long)hub_connects < fail_from + fail_count) {
+        return -3;
+    }
     if (preview_conf_is("hub.reply", "dns-fail")) return -3;
     uint32_t flags = 0;
     uint8_t spki[256] = "preview leaf";

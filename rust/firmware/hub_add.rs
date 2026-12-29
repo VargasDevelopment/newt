@@ -93,7 +93,8 @@ fn pair(
 }
 
 // Builds and stages the Suite 2 signed successor + wrap directly to SD card
-// with TLS closed (zero heap), then publishes Step 11 + commit from SD.
+// with TLS closed (zero heap), then publishes Step 11 + commit on the same
+// Wi-Fi join so pairing avoids an extra tear-down/rejoin cycle.
 #[inline(never)]
 fn commit(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
@@ -102,22 +103,31 @@ fn commit(
     compared: &mut exchange::Compared, proofs: &exchange::Proofs,
 ) -> SetupResult<MembershipNotice> {
     paint(ui, frame, FINISHING, false);
-    let (head, core) = {
-        let mut built = Err(WIFI_FAILED);
-        // Wi-Fi joins for RadioEntropy only; NO TLS session is open during build.
-        network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, _, facts| {
-            built = build_and_stage(board, frame, joined, facts, identity, min_suite, checkpoint, compared);
-        })?;
-        built?
-    };
-    let mut publication = Some(exchange::Publication { compared, proofs, core });
+    let mut staged: Option<(Hash, Hash)> = None;
     let mut committed = Err(WIFI_FAILED);
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, duty, facts| {
-        if let Some(publication) = publication.take() {
-            committed = exchange::publish(board, frame, joined, duty, facts, identity, publication);
-        }
-    }).map_err(staged_notice)?;
-    if committed.map_err(staged_notice)? != head { return Err(exchange::ADD_UNCONFIRMED); }
+    let pass = network_reconnect(ui, state, view, frame, sdk, events, &mut |board, frame, joined, _, duty, facts| {
+        let (head, core) = match staged {
+            Some(built) => built,
+            None => match build_and_stage(board, frame, joined, facts, identity, min_suite, checkpoint, compared) {
+                Ok(built) => { staged = Some(built); built }
+                // `NO_ENTROPY` fires only before staging if the link dropped before build.
+                Err(err) => { committed = Err(err); return err != NO_ENTROPY; }
+            },
+        };
+        let publication = exchange::Publication { compared, proofs, core };
+        committed = match exchange::publish(board, frame, joined, duty, facts, identity, publication) {
+            Ok(done) if done == head => Ok(head),
+            Ok(_) => Err(exchange::ADD_UNCONFIRMED),
+            // `NO_ENTROPY` fires only on `publish`'s first line if the link dropped
+            // during staging, before the transcript is released or any request is sent.
+            Err(err) if err == NO_ENTROPY => { committed = Err(err); return false; }
+            Err(err) => Err(err),
+        };
+        true
+    });
+    let map_err = |err| if staged.is_some() { staged_notice(err) } else { err };
+    pass.map_err(map_err)?;
+    let head = committed.map_err(map_err)?;
     adopt_staged(ui, state, frame, checkpoint, head)?;
     Ok(MembershipNotice {
         success: CONNECTED,

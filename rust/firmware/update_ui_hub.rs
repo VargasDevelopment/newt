@@ -374,9 +374,10 @@ impl Parts<'_, '_> {
         })
     }
     pub(crate) fn paint_hub_online(&mut self, board: &mut Board<'_>, logical: &mut Frame,
-        message: &[u8], origin: Option<&Origin>,
+        message: &[u8], origin: Option<&Origin>, cancellable: bool,
     ) -> Result<(), Error> {
-        self.paint_hub_notice(board, logical, message, SystemButtons::none(), true, false, false, origin)
+        let buttons = if cancellable { SystemButtons::back_only(b"Back") } else { SystemButtons::none() };
+        self.paint_hub_notice(board, logical, message, buttons, true, false, false, origin)
     }
 
     pub(crate) fn paint_hub_progress(&mut self, board: &mut Board<'_>, logical: &mut Frame, message: &[u8], radio_on: bool) -> Result<(), Error> {
