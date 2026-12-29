@@ -78,6 +78,7 @@ int32_t nb_mount_sd(void) {
         FILE *file = fopen(preview_path("mounts.txt"), "a");
         if (file) { fputs("mount\n", file); fclose(file); }
     }
+    if ((long)preview_script_step() < preview_conf_long("card.insert-at", 0)) return NB_IO;
     return preview_conf_is("card.absent", "1") ? NB_IO : NB_OK;
 }
 int32_t nb_input_begin(void *i) {

@@ -272,6 +272,14 @@ def check_update_mode_and_network_clock(binary):
             if (world / "partitions/app1.bin").exists() or (world / "partitions/otadata.bin").read_bytes() != before_ota:
                 return f"refused X3 card offer (format {fmt}) modified flash"
 
+    # Insert the card after "No card found". The first reopen must allow Check.
+    with host_common.native_fixture_root() as world:
+        write_a4_world(world, binary=binary, with_network=True)
+        preview_driver.write_conf(world, {"card.insert-at": len(OPEN_UPDATE) + 1})
+        frames, log = rust_preview.run(binary, world, [*OPEN_UPDATE, BACK, CONFIRM, CONFIRM])
+        if len(frames) != 1 or online_result(log) != UNREACHABLE or "join 1," not in log:
+            return "A4 did not recognize the inserted card on reopening Update"
+
     # An unpublished channel still has an authenticated Date. These are
     # whole SDK events, including a field larger than one HTTP receive buffer.
     with tempfile.TemporaryDirectory(prefix="a4-clock-no-release-") as scratch:

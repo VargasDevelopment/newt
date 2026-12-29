@@ -13,7 +13,8 @@ impl<'io, 'sdk> NetworkUi<'io, 'sdk> {
     ) -> Result<Destination, ImageError> {
         let mut home = reading.take().ok_or(newt_c3_board::Error::Mode)?;
         let request = core::mem::take(&mut home.network);
-        let card_ready = home.bus.board.sd_mounted();
+        // A card may have been inserted since the previous visit. Retry before scanning offers.
+        let card_ready = home.bus.board.ensure_sd_mounted().is_ok();
         let mut state = State { nvs: home.nvs, card: home.card, facts: home.facts };
         let mut ui = Self {
             lifetime: core::marker::PhantomData, hardware: home.bus.board.hardware_reader(),
