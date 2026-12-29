@@ -239,7 +239,15 @@ fn sleep_week_keeps_imported_days_and_counts_only_what_can_be_read() {
     import.days[..2].copy_from_slice(&[0xff, 0x03]);
     let shown = SleepWeek { days: 0x7f, streak: 13 };
     assert_eq!(peers.week(&clean, &import, true, 0, 0, &mut none), shown);
+    // An import can supply the entire streak after the last recorded month.
+    let october = copy(&[month(DECEMBER - 2, &[(5, 900)], [900, 0, 0, 0])], 0, 0);
+    let mut recent = CrossInkHistory { newest_day: today.day.into(), ..import };
+    recent.days[1] = 0;
+    assert_eq!(overlay(&october, today).week(&clean, &recent, true, 0, 0, &mut none), SleepWeek { streak: 8, ..shown });
     let uncounted = SleepWeek { streak: 0, ..shown };
+    // With December on the card too, a missing November invalidates the count.
+    let gap = ledger(&[month(DECEMBER, &[(1, 60)], [60, 0, 0, 0])], StatsSeed::default());
+    assert_eq!(overlay(&october, today).week(&gap, &recent, true, 0, 0, &mut none), uncounted);
     assert_eq!(peers.week(&clean, &import, false, 0, 0, &mut none), uncounted, "half of the import cannot be read");
     // This card's saved days stay, but Stats would not count them.
     let import = CrossInkHistory::default();
@@ -266,7 +274,7 @@ fn sleep_week_keeps_imported_days_and_counts_only_what_can_be_read() {
     assert_eq!(week, SleepWeek { days: 0x7f, streak: 7 });
 }
 
-/// The two screens count apart: Stats reads every month, and Sleep only as far
+/// The two screens count apart: Stats adds up every month, and Sleep only as far
 /// as the streak goes. Any count on the Sleep screen is still Stats' own.
 #[test]
 fn a_sleep_count_is_always_the_current_streak_in_stats() {
@@ -303,13 +311,14 @@ fn a_sleep_count_is_always_the_current_streak_in_stats() {
         }
         if chance(2) { import.days.iter_mut().for_each(|byte| *byte = if chance(2) { 0xff } else { 0 }); }
         let local = ledger(&mine, StatsSeed::default());
-        // Now and then an archive is lost.
+        // Now and then an archive is lost or damaged.
         let lost = chance(4).then(|| number - u16::from(chance(2)) - 1);
+        let gone = if chance(2) { ArchiveStatus::Absent } else { ArchiveStatus::Corrupt };
         let bytes = copy(&theirs, 0, 0);
         let peers = overlay(&bytes, today);
         let mut find = find(&mine);
         let mut archive = |number, out: &mut _| {
-            if Some(number) != lost && find(number, out) { ArchiveStatus::Loaded } else { ArchiveStatus::Absent }
+            if Some(number) == lost { gone } else if find(number, out) { ArchiveStatus::Loaded } else { ArchiveStatus::Absent }
         };
         let sleep = peers.week(&local, &import, true, 0, 0, &mut archive);
         let load = |number, out: &mut _| peers.load(&local, number, out, &mut archive);
@@ -317,6 +326,7 @@ fn a_sleep_count_is_always_the_current_streak_in_stats() {
             ArchiveStatus::Loaded, false) else { panic!("All time") };
         let streak = stats.summary.current_streak;
         if sleep.streak != 0 {
+            assert!(stats.streaks_verified, "case {case}: Stats hides its streak");
             assert_eq!((sleep.days, sleep.streak), (0x7f, streak), "case {case}");
             counted += 1;
         } else if stats.streaks_verified {

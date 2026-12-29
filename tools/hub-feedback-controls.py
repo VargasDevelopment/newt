@@ -1207,9 +1207,9 @@ def enroll(scratch):
     return fields, collection, device
 
 
-def peer_december(collection, origin, last):
+def peer_december(collection, origin, last, start):
     """newt-hub.nhh as peer.rs reads it, holding the other Newts' December
-    2026: half an hour on each night to the `last`."""
+    2026: half an hour each night from `start` through `last`."""
     def sealed(signature, body):
         page = struct.pack("<I", signature) + body.ljust(504, b"\0")
         return page + struct.pack("<I", binascii.crc32(page))
@@ -1217,7 +1217,8 @@ def peer_december(collection, origin, last):
     def chain(digest, value):
         return binascii.crc32(struct.pack("<II", digest, value))
 
-    first, days = 2026 * 12, [1800] * last + [0] * (31 - last)
+    first = 2026 * 12
+    days = [1800 if start <= day <= last else 0 for day in range(1, 32)]
     pages, whole = [], 0
     for chunk in range(3):
         months = b""
@@ -1226,14 +1227,15 @@ def peer_december(collection, origin, last):
             months += struct.pack("<H5I31H", month, sum(read) // 60, 0, 0, 0, sum(read), *read)
         pages.append(sealed(chunk + 1, months))
         whole = chain(whole, chunk + 1)
-    counts = (b"NHH1" + struct.pack("<II", len(pages), last) + collection + bytes(116) + origin).ljust(504, b"\0")
+    counts = (b"NHH1" + struct.pack("<II", len(pages), last - start + 1) + collection + bytes(116) + origin).ljust(504, b"\0")
     # The firmware opens only a file of its full size: 48 chunks and two more pages.
     return (sealed(chain(whole, binascii.crc32(counts)), counts) + b"".join(pages)).ljust(50 * 512, b"\0")
 
 
 def the_week_alone_sleeps_with_the_other_newts_days(firmware, read, book, scratch):
     """Last 7 days is on and When you read is off: only the rings can change.
-    Then a minute read here today, not yet saved, makes the streak a day longer."""
+    A minute here completes the streak. After waking into the book, the
+    next Sleep screen still counts the other Newts' days."""
     base = scratch / "base"
     preview_driver.world(firmware, base, preview_driver.parse(["--library-fixture", "empty"]))
     folder = base / "card/Newt/Books"
@@ -1253,11 +1255,11 @@ def the_week_alone_sleeps_with_the_other_newts_days(firmware, read, book, scratc
     pack, = (base / "card/Newt/Stats").glob("sy*.bin")
     origin = pack.read_bytes()[8:24]
 
-    def asleep(last, *keys):
+    def asleep(last, *keys, start=1):
         with tempfile.TemporaryDirectory(dir=scratch) as world:
             shutil.copytree(base, world, dirs_exist_ok=True)
             if last:
-                (Path(world) / "card/Newt/State/newt-hub.nhh").write_bytes(peer_december(collection, origin, last))
+                (Path(world) / "card/Newt/State/newt-hub.nhh").write_bytes(peer_december(collection, origin, last, start))
             return frame(Path(world), *keys, POWER)
 
     if asleep(25) == asleep(0):
@@ -1266,6 +1268,10 @@ def the_week_alone_sleeps_with_the_other_newts_days(firmware, read, book, scratc
         return "a minute read here is not in the streak"
     if asleep(24, *READ) == asleep(23, *READ):
         return "the streak does not show"
+    woken = (*READ, POWER, WAKE)
+    # Identical rings and backdrop. Only the count (7, 8 or 25) changes.
+    if asleep(25, *woken, start=19) in (asleep(25, *woken, start=18), asleep(25, *woken)):
+        return "the streak is missing after waking into a book"
     return None
 
 

@@ -17,7 +17,7 @@ use super::{
 use crate::{
     crosspoint_import::load_stats_imports,
     crossink_stats::CrossInkGlobalCopy,
-    reading_history::ArchiveStatus,
+    reading_history::{ArchiveStatus, CivilDate, detect_ledger_rollback},
     reading_stats_service::{SleepExtras, SleepScreenChoices},
     reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
     reading_stats_sync::Origin,
@@ -374,7 +374,7 @@ impl<'a> Overlay<'a> {
         Some(reading_habit(&all, read, self.today, unsaved_today))
     }
 
-    /// The month as far as it can be read. False: this card's part is missing.
+    /// The month as far as it can be read. False: some of it is missing.
     fn readable(&self, local: &StatsLedger, number: u16, out: &mut StatsMonth, archive: Load<'_>) -> bool {
         let mut whole = true;
         let status = self.load(local, number, out, &mut |number, out| {
@@ -386,29 +386,38 @@ impl<'a> Overlay<'a> {
             *out = empty_stats_month(number);
             self.month(number, out);
         }
-        whole
+        whole && status == ArchiveStatus::Loaded
     }
 
     /// The last seven days, and once all were read, how long the streak is.
-    /// The count is Stats' own or none: it leaves out `local_days`, which this
-    /// card already shows but Stats may not count, and is hidden where a month
-    /// it needs cannot be read, or not all of the import (`known`).
+    /// Local rings survive gaps in the card history, but a count needs
+    /// every month Stats would read, even those before the streak.
     #[inline(never)]
     fn week(
         &self, local: &StatsLedger, import: &CrossInkHistory, mut known: bool, local_days: u8, unsaved_today: u32,
         archive: Load<'_>,
     ) -> SleepWeek {
         let mut month = StatsMonth::default();
+        let all = self.ledger(local);
+        let held = all.oldest..=all.newest;
+        known &= !detect_ledger_rollback(&all, CivilDate::from_clock(self.today), Some(import));
         let (mut days, mut streak) = (local_days, 0u16);
         for (back, day) in (0u16..).zip((FIRST_DAY..=self.today.day).rev()) {
             if back >= 7 && streak < back { break; }
             let number = month_of(day);
-            if month.month != number { known &= self.readable(local, number, &mut month, archive); }
+            if month.month != number {
+                known &= self.readable(local, number, &mut month, archive) || !held.contains(&number);
+            }
             let mut seconds = u32::from(month.day_seconds[usize::from(stats_date(day).day - 1)]);
             if back == 0 { seconds = seconds.saturating_add(unsaved_today); }
             if seconds < STREAK_SECONDS.into() && !import.read(day.into()) { continue; }
             if back < 7 { days |= 1 << back; }
             if streak == back { streak += 1; }
+        }
+        if known && streak >= 7 && all.oldest != MONTH_NONE {
+            // Imported days can extend past the newest recorded month.
+            let mut older = all.oldest..month.month.min(all.newest + 1);
+            known = older.all(|number| self.readable(local, number, &mut month, archive));
         }
         SleepWeek { days, streak: if known && streak >= 7 { streak } else { 0 } }
     }

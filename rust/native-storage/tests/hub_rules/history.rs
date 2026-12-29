@@ -197,6 +197,52 @@ fn a_synced_newt_sleeps_with_the_streak_stats_shows() {
     assert_eq!(sleep(&mut other, week, 30, None), (none, true, 0x7f, 0), "an unusable import");
 }
 
+#[test]
+fn sleep_counts_no_streak_beside_an_older_month_it_cannot_read() {
+    let mut hub = hub_of_two();
+    let (mut main, mut other) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+    let mut run: Vec<_> = (10..=30).map(|day| (DECEMBER - 1, day, 900)).collect();
+    run.extend((1..=25).map(|day| (DECEMBER, day, 900)));
+    read(&mut main, &months(&run, NIGHT), 46, 0);
+    mount(&mut main, 1).unwrap();
+    read(&mut other, &months(&[(DECEMBER - 2, 5, 900), (DECEMBER - 1, 5, 900)], NIGHT), 2, 0);
+    mount(&mut other, 2).unwrap();
+    sync(&mut main, &mut hub);
+    sync(&mut other, &mut hub);
+    let collection = other.credentials.checkpoint.collection;
+    let frame = peers(&mut other.card);
+    let sleep = |other: &mut Newt| {
+        let mut medium = Mounted;
+        let mut router = ReadingStateRouter::new(Mounted, &mut other.card.facts, &mut medium, &mut other.card.fat);
+        let mut extras = SleepExtras::default();
+        Overlay::new(&frame, &collection, TODAY).sleep_extras(&mut router, EXTRAS, 0, &mut extras);
+        (extras.days, extras.streak)
+    };
+    assert_eq!(sleep(&mut other), (0x7f, 46));
+    other.card.model.files.remove(&format!("{FIRMWARE_STATS}/sm202610.nrs")).unwrap();
+    assert_eq!(sleep(&mut other), (0x7f, 0), "October is gone");
+}
+
+/// A clock set back leaves reading after today, and Stats then shows no streak.
+#[test]
+fn sleep_counts_no_streak_beside_reading_after_today() {
+    let mut hub = hub_of_two();
+    let (mut main, mut other) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+    read(&mut main, &months(&(19..=25).map(|day| (DECEMBER, day, 900)).collect::<Vec<_>>(), NIGHT), 7, 0);
+    mount(&mut main, 1).unwrap();
+    read(&mut other, &months(&[(DECEMBER, 27, 900)], NIGHT), 1, 0);
+    mount(&mut other, 2).unwrap();
+    sync(&mut main, &mut hub);
+    sync(&mut other, &mut hub);
+    let collection = other.credentials.checkpoint.collection;
+    let frame = peers(&mut other.card);
+    let mut medium = Mounted;
+    let mut router = ReadingStateRouter::new(Mounted, &mut other.card.facts, &mut medium, &mut other.card.fat);
+    let mut extras = SleepExtras::default();
+    Overlay::new(&frame, &collection, TODAY).sleep_extras(&mut router, EXTRAS, 0, &mut extras);
+    assert_eq!((extras.days, extras.streak), (0x7f, 0), "reading after today");
+}
+
 fn expected(months: &[StatsMonth], sessions: u64, finished: u32, habit: ReadingHabit) -> Shown {
     Shown { ledger: ledger(months, sessions, finished), months: months.to_vec(), habit }
 }
