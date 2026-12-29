@@ -338,7 +338,8 @@ fn read_history<B: StatsBackend>(
         HistoryView::Days => {
             #[cfg(feature = "hub")]
             let weekdays = overlay.weekdays(
-                peer_import, ink_status == ArchiveStatus::Loaded, &copy.bytes[..usize::from(copy.size)],
+                peer_import, ink_status == ArchiveStatus::Loaded,
+                &copy.bytes[..usize::from(copy.size)], &history,
             );
             #[cfg(not(feature = "hub"))]
             let mut weekdays = [0; 7];
@@ -454,7 +455,7 @@ fn read_history<B: StatsBackend>(
             #[cfg(feature = "hub")]
             let (periods, ink_seconds, hide_note) = overlay.periods(
                 peer_import, ink_status == ArchiveStatus::Loaded,
-                &copy.bytes[..usize::from(copy.size)], ink_seconds, history.origin,
+                &copy.bytes[..usize::from(copy.size)], ink_seconds, &history,
             );
             #[cfg(not(feature = "hub"))]
             let mut periods = [0; 4];

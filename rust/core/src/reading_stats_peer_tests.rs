@@ -523,9 +523,25 @@ fn crossink_buckets_in_nhh1_preserve_periods_weekdays_and_unknown_without_double
     let mut load = |m, out: &mut _| peers.load(&local, m, out, &mut archive(&[local_month]));
     let total = merged.total_seconds().saturating_add(resolved.seconds);
     let (sel_periods, sel_ink_sec, hide_note) =
-        peers.periods(true, false, &[], 0, resolved.origin);
+        peers.periods(true, false, &[], 0, &resolved);
     assert_eq!((sel_periods, sel_ink_sec, hide_note), (buckets.periods(), buckets.cross_ink_seconds(), false));
-    assert_eq!(peers.weekdays(true, false, &[]), buckets.weekdays());
+    assert_eq!(peers.weekdays(true, false, &[], &resolved), buckets.weekdays());
+
+    // Identical local bucketless copy keeps local ownership (larger_import == false) yet
+    // falls back to validated peer buckets; a strictly larger bucketless local copy does not.
+    let mut identical = import;
+    assert!(!peers.larger_import(&mut identical));
+    let mut zero_v3 = [0u8; crate::crossink_stats::GLOBAL_BYTES];
+    zero_v3[0] = 3;
+    put32(&mut zero_v3, 5, import.seconds);
+    assert_eq!(peers.weekdays(false, true, &zero_v3, &identical), buckets.weekdays());
+    assert_eq!(
+        peers.periods(false, true, &zero_v3, import.seconds, &identical),
+        (buckets.periods(), buckets.cross_ink_seconds(), false),
+    );
+    let larger = CrossInkHistory { seconds: import.seconds + 60, ..import };
+    assert_eq!(peers.weekdays(false, true, &zero_v3, &larger), [0; 7]);
+    assert_eq!(peers.periods(false, true, &zero_v3, larger.seconds, &larger), ([0; 4], larger.seconds, false));
     let tod = query_history_periods(
         &merged, clock, &mut load, &sel_periods, sel_ink_sec,
         Some(&resolved), ArchiveStatus::Loaded, total,
@@ -601,9 +617,10 @@ fn legacy_nhh1_without_buckets_decodes_cleanly_with_no_fabricated_timestamps() {
 
     let clean = seed_ledger(&StatsSeed::default());
     let mut load = |m, out: &mut _| peers.load(&clean, m, out, &mut archive(&[]));
-    assert_eq!(peers.weekdays(true, false, &[]), [0; 7]);
-    assert_eq!(peers.periods(true, false, &[], 0, ImportOrigin::CrossInk), ([0; 4], 0, true));
-    assert_eq!(peers.periods(true, false, &[], 0, ImportOrigin::CrossPoint), ([0; 4], 0, false));
+    let cp_resolved = CrossInkHistory { origin: ImportOrigin::CrossPoint, ..resolved };
+    assert_eq!(peers.weekdays(true, false, &[], &resolved), [0; 7]);
+    assert_eq!(peers.periods(true, false, &[], 0, &resolved), ([0; 4], 0, true));
+    assert_eq!(peers.periods(true, false, &[], 0, &cp_resolved), ([0; 4], 0, false));
     let tod = query_history_periods(
         &clean, clock, &mut load, &[0; 4], 0, Some(&resolved), ArchiveStatus::Loaded, resolved.seconds,
     );

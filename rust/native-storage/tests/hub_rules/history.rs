@@ -1262,10 +1262,10 @@ fn crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_an
         put32(&mut small_raw, 9, 5);
         put32(&mut small_raw, 17, 600);
         put32(&mut small_raw, 33, 600);
-        assert_eq!(overlay.weekdays(true, true, &small_raw), buckets.weekdays(), "peer weekdays must ignore smaller local copy");
-        assert_eq!(overlay.weekdays(false, true, &small_raw), [600, 0, 0, 0, 0, 0, 0], "local weekdays used when local wins");
+        assert_eq!(overlay.weekdays(true, true, &small_raw, &h), buckets.weekdays(), "peer weekdays must ignore smaller local copy");
+        assert_eq!(overlay.weekdays(false, true, &small_raw, &h), [600, 0, 0, 0, 0, 0, 0], "local weekdays used when local wins");
         assert_eq!(
-            overlay.periods(true, true, &small_raw, 600, h.origin),
+            overlay.periods(true, true, &small_raw, 600, &h),
             (buckets.periods(), buckets.cross_ink_seconds(), false),
             "peer periods must ignore smaller local copy and keep CrossInk note",
         );
@@ -1424,7 +1424,7 @@ fn crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_an
         assert_eq!(h.seconds, 126_600);
         assert_eq!(overlay.import_buckets(), None, "corrupt NWI1 buckets must fail closed");
         assert_eq!(
-            overlay.periods(true, false, &[], 0, h.origin),
+            overlay.periods(true, false, &[], 0, &h),
             ([0; 4], 0, true),
             "absent peer CrossInk buckets must suppress CrossInk note",
         );
@@ -1841,7 +1841,7 @@ fn optional_nwi1_refusals_cuts_and_all_zero_buckets_keep_history_working() {
         assert_eq!(h.seconds, 10_800);
         let expected_both = ImportBuckets::from_parts(7_200, periods, weekdays);
         assert_eq!(overlay.import_buckets(), Some(expected_both), "Both origin must deliver CrossInk buckets");
-        let (sel_p, sel_ink, hide_note) = overlay.periods(true, false, &[], 0, h.origin);
+        let (sel_p, sel_ink, hide_note) = overlay.periods(true, false, &[], 0, &h);
         assert_eq!((sel_p, sel_ink, hide_note), (periods, 7_200, false));
         let clean = shown(&peer).ledger;
         let mut load = |m, out: &mut _| overlay.load(&clean, m, out, &mut |_, _| newt_core::reading_history::ArchiveStatus::Absent);
@@ -1959,6 +1959,23 @@ fn optional_nwi1_refusals_cuts_and_all_zero_buckets_keep_history_working() {
             Overlay::new(&frame, &clean.credentials.checkpoint.collection, TODAY).import_buckets(),
             Some(ImportBuckets::from_parts(7_200, periods, weekdays)),
             "clean reader must keep peer buckets after bucketless peer synced"
+        );
+        // The bucketless reader itself also resolves the preserved peer buckets for Days and Time of Day
+        // even though larger_import returns false for its byte-identical local import.
+        let b_frame = peers(&mut bucketless.card);
+        let b_overlay = Overlay::new(&b_frame, &bucketless.credentials.checkpoint.collection, TODAY);
+        let mut local_h = CrossInkHistory::default();
+        assert!(Overlay::new(&frame, &clean.credentials.checkpoint.collection, TODAY).larger_import(&mut local_h));
+        assert!(!b_overlay.larger_import(&mut local_h), "identical local import keeps peer_import == false");
+        assert_eq!(
+            b_overlay.weekdays(false, true, &zero_v3_bytes, &local_h),
+            weekdays,
+            "bucketless reader with identical import must use preserved peer weekdays",
+        );
+        assert_eq!(
+            b_overlay.periods(false, true, &zero_v3_bytes, 7_200, &local_h),
+            (periods, 7_200, false),
+            "bucketless reader with identical import must use preserved peer periods",
         );
     }
 }

@@ -457,15 +457,32 @@ impl<'a> Overlay<'a> {
         ImportBuckets::decode(&page[BUCKETS..], &page[IMPORTED..][..IMPORT])
     }
 
+    /// Validated peer CrossInk buckets when `NHH1`'s `IMPORT` matches `history`.
+    fn peer_buckets_for(&self, history: &CrossInkHistory) -> Option<ImportBuckets> {
+        let page = self.counts?;
+        let import = &page[IMPORTED..][..IMPORT];
+        if !import_matches(import, history) { return None; }
+        ImportBuckets::decode(&page[BUCKETS..], import)
+    }
+
     /// Weekday seconds for the Days screen: uses peer buckets when the peer
-    /// import won (never mixing a smaller local copy), else the local copy.
+    /// import won (never mixing a smaller local copy), else the local copy,
+    /// falling back to validated peer buckets when an identical local copy has
+    /// none.
     #[inline(never)]
-    pub fn weekdays(&self, peer_import: bool, local_loaded: bool, local_bytes: &[u8]) -> [u32; 7] {
+    pub fn weekdays(
+        &self, peer_import: bool, local_loaded: bool, local_bytes: &[u8], history: &CrossInkHistory,
+    ) -> [u32; 7] {
         let mut out = [0; 7];
         if peer_import {
             if let Some(b) = self.import_buckets() { out = b.weekdays(); }
-        } else if local_loaded {
-            crate::stats_graph_data::cross_ink_global_weekdays(local_bytes, &mut out);
+        } else {
+            if local_loaded {
+                crate::stats_graph_data::cross_ink_global_weekdays(local_bytes, &mut out);
+            }
+            if out == [0; 7] {
+                if let Some(b) = self.peer_buckets_for(history) { out = b.weekdays(); }
+            }
         }
         out
     }
@@ -476,17 +493,25 @@ impl<'a> Overlay<'a> {
     #[inline(never)]
     pub fn periods(
         &self, peer_import: bool, local_loaded: bool, local_bytes: &[u8],
-        local_seconds: u32, origin: ImportOrigin,
+        local_seconds: u32, history: &CrossInkHistory,
     ) -> ([u32; 4], u32, bool) {
         if peer_import {
             return match self.import_buckets() {
                 Some(b) => (b.periods(), b.cross_ink_seconds(), false),
-                None => ([0; 4], 0, origin != ImportOrigin::CrossPoint),
+                None => ([0; 4], 0, history.origin != ImportOrigin::CrossPoint),
             };
         }
         let mut out = [0; 4];
         if local_loaded {
             crate::stats_graph_data::cross_ink_global_periods(local_bytes, &mut out);
+        }
+        if out == [0; 4] {
+            if let Some(b) = self.peer_buckets_for(history) {
+                let p = b.periods();
+                if p != [0; 4] {
+                    return (p, b.cross_ink_seconds(), false);
+                }
+            }
         }
         (out, local_seconds, false)
     }
