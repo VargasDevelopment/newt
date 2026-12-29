@@ -14,6 +14,7 @@ other partition table, is refused before a write.
 These are Virtual A4 host facts only; physical RF, TLS, and PCF8563 battery
 retention remain hardware checks.
 """
+import argparse
 from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
@@ -701,45 +702,75 @@ def check_in_process(binary):
         assert (partition_bytes(world), progress.read_bytes(), resume.read_bytes()) == before
 
 
+CONTROL_PARTS = ("1/2", "2/2")
+
+TEARDOWN_CONTROLS = (
+    ("app_startup.rs", "            newt_c3_board::withhold_console();",
+     "            newt_c3_board::allow_reading_crash_output();"),
+    ("update_radio/join.rs", "report.run.ok(ports.clear_driver_config())", "true"),
+    ("update_radio.rs", "self.exit_action() == newt_c3_board::wifi_session::ExitAction::ReturnInPlace", "true"),
+)
+
+
 def check(binary):
     return (check_clock_display_and_refusals(binary) or check_update_mode_and_network_clock(binary)
             or check_install_limits(binary))
 
 
-def main():
+def run_cases():
     binary = rust_preview.build(a4=True)
     check_in_process(binary)
     failure = check_session_teardown(binary)
     assert failure is None, failure
-    print("PASS A4 repeated Wi-Fi, interrupted download retry and fail-closed teardown")
+    print("PASS A4 repeated Wi-Fi, interrupted download retry and fail-closed teardown", flush=True)
     check_update_consent(binary)
     check_touch_refusals(binary)
     check_save_feedback(binary)
-    print("PASS A4 card and Wi-Fi consent, touch refusals and save feedback")
+    print("PASS A4 card and Wi-Fi consent, touch refusals and save feedback", flush=True)
     failure = check(binary)
     assert failure is None, failure
-    if not negative_controls(__file__):
-        print("PASS Virtual A4 PCF8563 clock and Update mode (controls not in this tier)")
-        return
-    for source, old, new in (
-        ("app_startup.rs", "            newt_c3_board::withhold_console();", "            newt_c3_board::allow_reading_crash_output();"),
-        ("update_radio/join.rs", "report.run.ok(ports.clear_driver_config())", "true"),
-        ("update_radio.rs", "self.exit_action() == newt_c3_board::wifi_session::ExitAction::ReturnInPlace", "true"),
-    ):
-        control = rust_preview.build([(source, old, new)], a4=True)
-        assert check_session_teardown(control), f"teardown control survived in {source}"
-        print(f"PASS A4 teardown negative control: {source}", flush=True)
-    for name, source, old, new in CONTROLS:
-        control = rust_preview.build([(source, old, new)], a4=True)
-        assert check(control) is not None, f"negative control {name} unexpectedly passed"
-        print(f"PASS Virtual A4 clock/update negative control: {name}", flush=True)
-    with rust_preview.dependency_control_batch(a4=True) as build:
-        for name, edits, dependencies in LIMIT_CONTROLS:
-            control = build(edits, dependencies=dependencies)
-            assert check_install_limits(control) is not None, f"negative control {name} unexpectedly passed"
-            print(f"PASS Virtual A4 install limit negative control: {name}", flush=True)
-    controls = len(CONTROLS) + len(LIMIT_CONTROLS) + 3
-    print(f"PASS Virtual A4 PCF8563 clock and Update mode; each of {controls} controls fails")
+    print("PASS Virtual A4 PCF8563 clock and Update mode cases", flush=True)
+
+
+def run_controls(part=None):
+    ran = 0
+    if part in (None, "1/2"):
+        for source, old, new in TEARDOWN_CONTROLS:
+            control = rust_preview.build([(source, old, new)], a4=True)
+            assert check_session_teardown(control), f"teardown control survived in {source}"
+            print(f"PASS A4 teardown negative control: {source}", flush=True)
+            ran += 1
+        with rust_preview.dependency_control_batch(a4=True) as build:
+            for name, edits, dependencies in LIMIT_CONTROLS:
+                control = build(edits, dependencies=dependencies)
+                assert check_install_limits(control) is not None, f"negative control {name} unexpectedly passed"
+                print(f"PASS Virtual A4 install limit negative control: {name}", flush=True)
+                ran += 1
+    if part in (None, "2/2"):
+        for name, source, old, new in CONTROLS:
+            control = rust_preview.build([(source, old, new)], a4=True)
+            assert check(control) is not None, f"negative control {name} unexpectedly passed"
+            print(f"PASS Virtual A4 clock/update negative control: {name}", flush=True)
+            ran += 1
+    label = f"part {part}" if part else "all"
+    print(f"PASS Virtual A4 PCF8563 clock and Update mode controls ({label}); each of {ran} controls fails",
+          flush=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--negative-controls", action="store_true")
+    mode.add_argument("--cases-only", action="store_true")
+    mode.add_argument("--controls-only", action="store_true")
+    parser.add_argument("--part", choices=CONTROL_PARTS, action="append")
+    args = parser.parse_args(argv)
+    if args.part and (not args.controls_only or len(args.part) != 1):
+        parser.error("--part requires --controls-only and may appear only once")
+    if not args.controls_only:
+        run_cases()
+    if args.controls_only or args.negative_controls or (not args.cases_only and negative_controls(__file__)):
+        run_controls(args.part[0] if args.part else None)
 
 
 if __name__ == "__main__":
