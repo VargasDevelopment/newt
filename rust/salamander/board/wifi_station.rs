@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! ESP32-C3 separate-update-boot Wi-Fi station, join-scope, flash-fence, and
-//! update-boot crypto FFI leaves (`rust/firmware/native/wifi.cpp`).
+//! Wi-Fi station, join-scope, flash-fence and crypto FFI leaves.
+//! The update-boot SDK lease is exclusive to the network loop. On devices
+//! without a memory loan, the same lease can span a visit within a reading
+//! boot after normal SDK startup and before resuming the reader.
 //!
 //! No station, task, event handler, or secret owner is retained past reset or
 //! outside [`with_join`]. Leaf wrappers are `#[inline(always)]` so

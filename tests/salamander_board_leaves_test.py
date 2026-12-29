@@ -53,7 +53,7 @@ BOARD_LEAF_CONTROLS = (
      '            newt_c3_board::allow_reading_crash_output();\n', '',
      'reading boot must open reading crash output'),
     ('app-startup-withhold-console-dropped', 'firmware/app_startup.rs', False, True, True, 'update',
-     '        newt_c3_board::withhold_console();\n', '',
+     '\n        newt_c3_board::withhold_console();\n', '\n',
      'update boot must withhold console before creating ModeUi'),
 )
 

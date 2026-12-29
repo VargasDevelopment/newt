@@ -9,12 +9,11 @@ use newt_core::wifi_network_store::{PLAIN_BYTES, workflow::{self, KeyRegion, Nat
     Secret, WifiChangeReport, WifiChoice, WifiRestoreReport, Work}};
 use newt_native_storage::reading_state::StateFacts;
 
-/// Only this selected boot owns these frozen store facts and the unique NVS
-/// lease. It never constructs HomeRuntime or a second state-store policy.
+/// Own the boot’s single storage context while the network pages are active.
 pub struct State {
-    nvs: Sdk552,
-    card: FirmwareCard,
-    facts: StateFacts,
+    pub(crate) nvs: Sdk552,
+    pub(crate) card: FirmwareCard,
+    pub(crate) facts: StateFacts,
 }
 impl State {
     pub fn new(nvs: Sdk552) -> Self { Self { nvs, card: FirmwareCard, facts: StateFacts::new() } }

@@ -170,7 +170,7 @@ void sweepWorkerTask(void*) {
 }
 bool ensureSweepWorker() {
   if (s_sweep_worker) return true;
-  // Spawned lazily on Update mode's first HTTPS request (never on reading boots)
+  // Created on the first HTTPS request and reused until reset
   // so the shared esp_timer dispatcher never blocks on a mutex or lwIP lock.
   return xTaskCreatePinnedToCore(
              sweepWorkerTask, "newt_https_swp", 3072, nullptr, tskIDLE_PRIORITY + 2, &s_sweep_worker, 0) == pdPASS;

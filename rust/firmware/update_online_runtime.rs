@@ -6,7 +6,7 @@ use core::{ffi::CStr, fmt::Write};
 use crate::{app_image::Events, app_runtime::run_loop::ImageError,
     update_download::Download, update_https::{self, Https}, update_mode,
     update_native::Sdk, update_radio::{self, JoinDuty, WifiJoinReport},
-    update_runtime::{FlashFence, UpdateView}, update_state::State, update_ui::{ModeUi, Parts}};
+    update_runtime::{FlashFence, UpdateView}, update_state::State, update_ui::{NetworkUi, Parts}};
 use newt_c3_board::{Board, Error, MonotonicClock};
 use newt_core::{frame::Frame, network_clock::NetworkTime, update_card,
     update_manifest::{MAX_BYTES, UpdateManifest}, update_mode_request::UpdateModeRequest,
@@ -19,7 +19,7 @@ use newt_sdk_heap::Fixed;
 /// No retained state: all Check owners live only inside the actual operation.
 pub struct Online;
 impl update_mode::Online for Online {
-    fn check(&mut self, ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
+    fn check(&mut self, ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
         sdk: &mut Sdk, events: &mut Events<'_, '_>,
     ) -> Result<(), ImageError> {
         ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
@@ -64,7 +64,7 @@ impl update_mode::Online for Online {
             let _ = writeln!(ui.bus.log, "Newt update online: result {}, join {}, reason {}, error {}, join-ms {}, stop-ms {}, fenced-opens {}, fenced-writes {}",
                 outcome.result.diagnostic_code(), report.result as u8, report.reason, report.run.error,
                 report.join_ms, report.run.stop_ms, report.run.fenced_opens, report.run.fenced_writes);
-            if !report.run.off {
+            if !sdk.finished(&report.run, !outcome.frame_kept && !http.kept()) {
                 http.with_frame(|frame| update_mode::leave(ui, view, frame.as_deref(), sdk, events, "Newt"));
             }
             if outcome.frame_kept || http.kept() {

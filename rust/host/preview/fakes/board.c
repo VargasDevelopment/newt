@@ -78,6 +78,7 @@ int32_t nb_mount_sd(void) {
         FILE *file = fopen(preview_path("mounts.txt"), "a");
         if (file) { fputs("mount\n", file); fclose(file); }
     }
+    if ((long)preview_script_step() < preview_conf_long("card.insert-at", 0)) return NB_IO;
     return preview_conf_is("card.absent", "1") ? NB_IO : NB_OK;
 }
 int32_t nb_input_begin(void *i) {
@@ -406,5 +407,5 @@ int32_t nb_hw_factory_mac(struct nb_hw_factory_mac *out) {
 }
 int32_t nb_hw_random_word(uint32_t *out) { *out = 42; return NB_HW_OK; }
 /* Console gates: the host serial stays one log either way. */
-void nb_allow_reading_crash_output(void) {}
-void nb_withhold_console(void) {}
+void nb_allow_reading_crash_output(void) { preview_update_trace("console", "allow"); }
+void nb_withhold_console(void) { preview_update_trace("console", "withhold"); }

@@ -54,6 +54,10 @@ impl<R: Reader> update_entry::Ports for Exit<'_, '_, '_, '_, R> {
         let now = self.home.bus.board.millis();
         self.reader.save_exit(self.home, now, self.events.action)
     }
+    #[cfg(all(feature = "a4", feature = "wifi-update"))]
+    fn schedule(&mut self, page: UpdateModeRequest) {
+        self.home.network = page;
+    }
     fn request(&mut self, page: UpdateModeRequest) -> Result<(), newt_c3_board::retained::RetainedError> {
         crate::update_boot::request(&mut self.home.bus.board, page)
     }

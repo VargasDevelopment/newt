@@ -7,13 +7,14 @@ fakes. Covers PCF8563 CLKOUT disable, calendar read/write, VL/STOP/TEST/BCD
 refusal, UTC/12h/24h/timezone/day-boundary display, A4 Update mode entry,
 wrong-target X3 refusal (card and online format-1/format-2), valid A4 format-2
 download/install, HTTP Date -> PCF8563 write/read-back/recovery, clean
-cancel/return to Reading, and both verified tables' install limits: a Newt image
+cancel/return to Settings, and both verified tables' install limits: a Newt image
 of exactly the usable bytes installs; one byte or one image block over, or any
 other partition table, is refused before a write.
 
 These are Virtual A4 host facts only; physical RF, TLS, and PCF8563 battery
 retention remain hardware checks.
 """
+import argparse
 from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
@@ -26,6 +27,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "rust/host/preview")]
 from a4_confirm_row_test import screen, taps_only
+from a4_developer_unlock_test import UNLOCK, UNLOCK_TAPS, keys_and_taps
 from a4_touch_journey_test import SETTINGS_Y, panel_tap
 from device_profiles import A4, REGISTRY, X3, partition_table  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
@@ -58,8 +60,9 @@ CONTROLS = (
      "    #[cfg(not(feature = \"a4\"))]\n    if !snapshot.complete { return report; }",
      "    if !snapshot.complete { return report; }"),
     ("update-entry-gate", "update_entry.rs",
-     "        ports.request(page)?;\n        ports.restart(into)",
-     "        let _ = (page, into);\n        Ok(false)"),
+     "            ports.schedule(page);", "            let _ = page;"),
+    ("inserted-card-channel", "update_ui/visit.rs",
+     "&& state.restore_clock(&mut home.bus.board, &mut home.clock)", ""),
 )
 
 # Each breaks one install limit, so only check_install_limits reruns:
@@ -119,6 +122,14 @@ def write_http_release(world, profile, version, *, fmt=2, channel="stable", requ
     return payload, manifest
 
 
+def retained_update(world, *, wifi=False):
+    """An existing one-shot request in the 35-word SD resume region after 17 sleep words."""
+    words = [0] * 54
+    words[18] = 0x5744574E if wifi else 0x5544574E
+    words[51] = words[18] ^ 0xFFFFFFFF
+    (world / "retained.bin").write_bytes(struct.pack("<54I", *words))
+
+
 def write_a4_world(world, *, with_network=False, binary=None, extra_conf=None):
     """Initialize a Virtual A4 world with A4 partitions and a finished Quick Start."""
     partitions = world / "partitions"
@@ -144,6 +155,10 @@ def write_a4_world(world, *, with_network=False, binary=None, extra_conf=None):
 def boot_clock_line(log):
     lines = [line for line in log.splitlines() if line.startswith("CLOCK reason=boot ")]
     return lines[-1] if lines else ""
+
+
+def system_clock_line(log):
+    return next((line for line in reversed(log.splitlines()) if line.startswith("CLOCK reason=system ")), "")
 
 
 def network_clock_line(log):
@@ -228,7 +243,7 @@ def check_clock_display_and_refusals(binary):
 
 def check_update_mode_and_network_clock(binary):
     """A4 Update mode entry, X3 refusal, A4 accept/install, HTTP Date -> PCF8563, cancel."""
-    # 1. Enter Update mode and cleanly cancel back to Reading with zero flash writes.
+    # 1. Enter Update mode and cleanly cancel back to Settings with zero flash writes.
     with tempfile.TemporaryDirectory(prefix="a4-update-cancel-") as scratch:
         world = Path(scratch)
         write_a4_world(world, binary=binary)
@@ -236,11 +251,11 @@ def check_update_mode_and_network_clock(binary):
         _, log = rust_preview.run(binary, world, [*OPEN_UPDATE, BACK])
         if "Newt update mode start:" not in log:
             return "Settings -> Update did not enter Update mode on A4"
-        if "Newt restarting into Newt" not in log:
-            return "Back in Update mode did not cleanly return to Reading"
+        if "Newt restarting" in log:
+            return "Back from Update restarted instead of resuming Settings"
         receipt = (world / "receipt.txt").read_text()
-        if not re.search(r"^STATUS screen=0 ", receipt, re.MULTILINE):
-            return f"return from Update mode did not land on Home: {receipt!r}"
+        if not re.search(r"^STATUS screen=2 ", receipt, re.MULTILINE):
+            return f"return from Update mode did not land on Settings: {receipt!r}"
         if (world / "partitions/otadata.bin").read_bytes() != before_ota or (world / "partitions/app1.bin").exists():
             return "cancelled Update visit modified flash"
 
@@ -260,6 +275,16 @@ def check_update_mode_and_network_clock(binary):
                 return f"A4 accepted X3 card offer (format {fmt})"
             if (world / "partitions/app1.bin").exists() or (world / "partitions/otadata.bin").read_bytes() != before_ota:
                 return f"refused X3 card offer (format {fmt}) modified flash"
+
+    # Insert the card after "No card found". Only its chosen channel has a release.
+    with host_common.native_fixture_root() as world:
+        write_a4_world(world, binary=binary, with_network=True)
+        keys_and_taps(binary, world, [*UNLOCK, CONFIRM], UNLOCK_TAPS)
+        write_http_release(world, A4, update_fixtures.TEST_BUILD, channel="test")
+        preview_driver.write_conf(world, {"card.insert-at": len(OPEN_UPDATE) + 1})
+        frames, log = rust_preview.run(binary, world, [*OPEN_UPDATE, BACK, CONFIRM, CONFIRM])
+        if len(frames) != 1 or online_result(log) != READY or "join 1," not in log:
+            return "A4 did not use the inserted card's Test builds channel on reopening Update"
 
     # An unpublished channel still has an authenticated Date. These are
     # whole SDK events, including a field larger than one HTTP receive buffer.
@@ -282,8 +307,8 @@ def check_update_mode_and_network_clock(binary):
         _, log = rust_preview.run(binary, world, [*CHECK_ONLINE, BACK, BACK])
         if online_result(log) != NO_RELEASE or "result=written" not in network_clock_line(log):
             return "404 with Date did not set the clock and report NoRelease"
-        if "local=12:34" not in boot_clock_line(log) or (world / "card/Newt/Update/newt.bin").exists():
-            return "404 did not return to Home with a synced clock and no download"
+        if "Newt restarting" in log or "local=12:34" not in system_clock_line(log) or (world / "card/Newt/Update/newt.bin").exists():
+            return "404 did not return to Settings with a synced clock and no download"
 
     # 3. Online Check: X3 format-2 manifest -> WrongDevice (code 14), PLUS HTTP Date syncs PCF8563
     #    from VL=1 & STOP=1 -> clears VL/STOP, disables CLKOUT, persists, and Home displays 12:34!
@@ -307,10 +332,10 @@ def check_update_mode_and_network_clock(binary):
             return f"PCF8563 control/VL/CLKOUT not clean after write: {regs.hex()}"
         if (regs[0x03], regs[0x04], regs[0x05], regs[0x07], regs[0x08]) != (0x34, 0x12, 0x15, 0x02, 0x27):
             return f"PCF8563 calendar bytes wrong after HTTP Date sync: {regs.hex()}"
-        # Returning to Reading boot reads back the persisted PCF8563 time on Home.
-        boot_line = boot_clock_line(log)
+        # Settings reads the updated PCF8563 on its first repaint.
+        boot_line = system_clock_line(log)
         if "read=1 osf=0 valid=1" not in boot_line or "local=12:34" not in boot_line:
-            return f"Home did not display newly synced PCF8563 time: {boot_line!r}"
+            return f"Settings did not display newly synced PCF8563 time: {boot_line!r}"
 
     # 3b. Online Check: format-1 pointer on online path is refused as WrongFile (code 9) with zero download.
     with tempfile.TemporaryDirectory(prefix="a4-online-fmt1-") as scratch:
@@ -355,7 +380,7 @@ def check_update_mode_and_network_clock(binary):
         _, log = rust_preview.run(binary, world, [*CHECK_ONLINE, CONFIRM])
         if online_result(log) != READY:
             return f"A4 online check did not accept valid A4 format-2 release (got {online_result(log)})"
-        if "Newt restarting into the new Newt" not in log:
+        if log.count("Newt restarting") != 1 or "Newt restarting into the new Newt" not in log:
             return "A4 did not install accepted A4 format-2 release"
         app1 = (world / "partitions/app1.bin").read_bytes()
         if app1[:len(payload)] != payload:
@@ -364,7 +389,7 @@ def check_update_mode_and_network_clock(binary):
             return "A4 install did not select app1 in otadata"
 
     # 6. Raw-touch Update journey on A4 (zero button codes): Home -> Settings -> Update ->
-    #    on-screen Back -> Home, then Home -> Settings -> Update -> Check -> Install.
+    #    on-screen Back -> Settings, then Home -> Settings -> Update -> Check -> Install.
     with tempfile.TemporaryDirectory(prefix="a4-touch-update-") as scratch:
         world = Path(scratch)
         write_a4_world(world, with_network=True, binary=binary)
@@ -378,11 +403,11 @@ def check_update_mode_and_network_clock(binary):
         _, log = rust_preview.run(binary, world, list(range(10, 10 + len(cancel_taps))))
         if "Newt update mode start:" not in log:
             return "raw touch Settings -> Update did not enter Update mode"
-        if "Newt restarting into Newt" not in log:
-            return "raw touch on-screen Back did not leave Update mode"
+        if "Newt restarting" in log:
+            return "raw touch on-screen Back restarted the device"
         receipt = (world / "receipt.txt").read_text()
-        if not re.search(r"^STATUS screen=0 ", receipt, re.MULTILINE):
-            return f"raw touch return from Update did not land on Home: {receipt!r}"
+        if not re.search(r"^STATUS screen=2 ", receipt, re.MULTILINE):
+            return f"raw touch return from Update did not land on Settings: {receipt!r}"
 
         payload, _ = write_http_release(world, A4, update_fixtures.NEWER, fmt=2)
         install_taps = (
@@ -395,7 +420,7 @@ def check_update_mode_and_network_clock(binary):
         _, log = rust_preview.run(binary, world, list(range(10, 10 + len(install_taps))))
         if online_result(log) != READY:
             return f"raw touch Update Check did not reach Ready (got {online_result(log)})"
-        if "Newt restarting into the new Newt" not in log:
+        if log.count("Newt restarting") != 1 or "Newt restarting into the new Newt" not in log:
             return "raw touch Update Install did not install accepted A4 release"
         app1 = (world / "partitions/app1.bin").read_bytes()
         if app1[:len(payload)] != payload or not rust_preview.other_slot_selected(world):
@@ -595,9 +620,14 @@ def check_save_feedback(binary):
     with host_common.native_fixture_root() as world:
         preview_driver.write_conf(world, {"wifi.networks": "-50,1,Tower 7"})
         # Quick start, keep Portrait, skip time zone, set up Wi-Fi, save Tower 7.
-        _, log = rust_preview.run(binary, world, [CONFIRM, CONFIRM, DOWN, CONFIRM, CONFIRM, DOWN, CONFIRM])
+        frames, log = rust_preview.run(binary, world, [CONFIRM, CONFIRM, DOWN, CONFIRM, CONFIRM, DOWN, CONFIRM])
+        assert len(frames) == 1
         assert "Newt Wi-Fi network save: record 0," in log and online_result(log) == UNREACHABLE
         saved = (world / "frame.pbm").read_bytes()
+    with host_common.native_fixture_root() as world:
+        preview_driver.write_conf(world, {"wifi.networks": "-50,1,Tower 7"})
+        frames, log = rust_preview.run(binary, world, [CONFIRM, CONFIRM, DOWN, CONFIRM, CONFIRM, DOWN, CONFIRM, BACK])
+        assert len(frames) == 1 and screen(world) == "7" and online_result(log) == UNREACHABLE
     with host_common.native_fixture_root() as world:
         write_a4_world(world, binary=binary, with_network=True)
         failed, log = touch_frame(binary, world, *UPDATE, FIRST)
@@ -607,33 +637,140 @@ def check_save_feedback(binary):
         assert online_result(log) == 6 and join != failed
 
 
+def check_session_teardown(binary):
+    for fault in ("", "wipe", "stop", "deinit", "fence", "netif", "loop", "init", "disconnect"):
+        with host_common.native_fixture_root() as world:
+            write_a4_world(world, binary=binary, with_network=True)
+            # A timeout with an uncertain disconnect must not admit the next action.
+            join = "timeout" if fault == "disconnect" else "connected"
+            preview_driver.write_conf(world, {"wifi.fail": fault, "wifi.join": join, "update.trace": 1})
+            preview_driver.fresh(world)
+            wait = [preview_driver.WAIT_MINUTE] if join == "timeout" else []
+            result = rust_preview.boot(binary, world, [*CHECK_ONLINE, *wait, BACK, BACK], "power-on")
+            trace = (world / "update-trace.txt").read_text().splitlines()
+            if [line for line in trace if line.startswith("console ")] != ["console withhold"]:
+                return "A4 Wi-Fi boot did not keep the console closed"
+            steps = [line for line in trace if line.startswith("wifi ")]
+            if fault != "init" and steps[:6] != ["wifi configure", "wifi wipe", "wifi stop", "wifi deinit", "wifi destroy", "wifi delete"]:
+                return f"station teardown out of order: {steps}"
+            if fault:
+                if result != ("restart", [BACK, BACK]):
+                    return f"continued after dirty {fault}: {result}"
+            elif result != ("idle", []) or screen(world) != "2":
+                return f"clean return missed Settings: {result}"
+
+
+def check_in_process(binary):
+    # First-run Home must leave the Wi-Fi step as it was, even across power loss.
+    records = []
+    for tail in ([], [CONFIRM, BACK], [CONFIRM, 10]):
+        with host_common.native_fixture_root() as world:
+            preview_driver.write_conf(world, {"wifi.networks": "-50,1,Tower 7"})
+            (world / "touch.txt").write_text("928 32 16\n")  # Home key
+            frames, _ = rust_preview.run(binary, world, [CONFIRM, CONFIRM, DOWN, CONFIRM, *tail])
+            assert len(frames) == 1 and screen(world) == "7"
+            records.append((world / "card/Newt/State/newt-quick.nrs").read_bytes())
+    assert len(set(records)) == 1, "leaving Wi-Fi rewound Quick Start"
+
+    with host_common.native_fixture_root() as world:
+        write_a4_world(world, binary=binary, with_network=True)
+        preview_driver.write_conf(world, {"wifi.networks": "-50,1,Tower 7"})
+        # Test, Forget, Back to Settings, re-open the still focused row and scan again.
+        frames, log = rust_preview.run(binary, world, [*settings_row(6), CONFIRM, DOWN, DOWN, CONFIRM,
+            BACK, DOWN, CONFIRM, BACK, BACK, CONFIRM, BACK])
+        assert len(frames) == 1 and screen(world) == "2"
+        assert log.count("Newt Wi-Fi scan: error 0") == 2 and "Newt Wi-Fi join: result 1," in log
+        assert "Newt Wi-Fi network forget: record 0," in log
+        assert "network restore: record 0, network 0," in log
+
+    with host_common.native_fixture_root() as world:
+        write_a4_world(world, binary=binary, with_network=True)
+        books = world / "card/Newt/Books"
+        books.mkdir(exist_ok=True)
+        (books / "Lantern.epub").write_bytes((ROOT / "tests/fixtures/the-small-lantern.epub").read_bytes())
+        rust_preview.run(binary, world, [CONFIRM, CONFIRM, DOWN, BACK])
+        progress, = (world / "card/Newt/State").glob("nb*.nrs")
+        resume = world / "card/Newt/State/newt-resume.nrs"
+        before = (partition_bytes(world), progress.read_bytes(), resume.read_bytes())
+        payload, _ = write_http_release(world, A4, update_fixtures.NEWER)
+        preview_driver.write_conf(world, {"http.drop-once": 1, "update.trace": 1})
+        frames, log = rust_preview.run(binary, world, [*CHECK_ONLINE, BACK, CONFIRM, BACK])
+        assert len(frames) == 1 and screen(world) == "2"
+        assert re.findall(r"Newt update online: result (\d+)", log) == ["10", str(READY)]
+        assert "HTTP interrupted" in (world / "update-trace.txt").read_text()
+        assert (world / "card/Newt/Update/newt.bin").read_bytes() == payload
+        assert (partition_bytes(world), progress.read_bytes(), resume.read_bytes()) == before
+
+
+CONTROL_PARTS = ("1/2", "2/2")
+
+TEARDOWN_CONTROLS = (
+    ("app_startup.rs", "            newt_c3_board::withhold_console();",
+     "            newt_c3_board::allow_reading_crash_output();"),
+    ("update_radio/join.rs", "report.run.ok(ports.clear_driver_config())", "true"),
+    ("update_radio.rs", "self.exit_action() == newt_c3_board::wifi_session::ExitAction::ReturnInPlace", "true"),
+)
+
+
 def check(binary):
     return (check_clock_display_and_refusals(binary) or check_update_mode_and_network_clock(binary)
             or check_install_limits(binary))
 
 
-def main():
+def run_cases():
     binary = rust_preview.build(a4=True)
+    check_in_process(binary)
+    failure = check_session_teardown(binary)
+    assert failure is None, failure
+    print("PASS A4 repeated Wi-Fi, interrupted download retry and fail-closed teardown", flush=True)
     check_update_consent(binary)
     check_touch_refusals(binary)
     check_save_feedback(binary)
-    print("PASS A4 card and Wi-Fi consent, touch refusals and save feedback")
+    print("PASS A4 card and Wi-Fi consent, touch refusals and save feedback", flush=True)
     failure = check(binary)
     assert failure is None, failure
-    if not negative_controls(__file__):
-        print("PASS Virtual A4 PCF8563 clock and Update mode (controls not in this tier)")
-        return
-    for name, source, old, new in CONTROLS:
-        control = rust_preview.build([(source, old, new)], a4=True)
-        assert check(control) is not None, f"negative control {name} unexpectedly passed"
-        print(f"PASS Virtual A4 clock/update negative control: {name}", flush=True)
-    with rust_preview.dependency_control_batch(a4=True) as build:
-        for name, edits, dependencies in LIMIT_CONTROLS:
-            control = build(edits, dependencies=dependencies)
-            assert check_install_limits(control) is not None, f"negative control {name} unexpectedly passed"
-            print(f"PASS Virtual A4 install limit negative control: {name}", flush=True)
-    controls = len(CONTROLS) + len(LIMIT_CONTROLS)
-    print(f"PASS Virtual A4 PCF8563 clock and Update mode; each of {controls} controls fails")
+    print("PASS Virtual A4 PCF8563 clock and Update mode cases", flush=True)
+
+
+def run_controls(part=None):
+    ran = 0
+    if part in (None, "1/2"):
+        for source, old, new in TEARDOWN_CONTROLS:
+            control = rust_preview.build([(source, old, new)], a4=True)
+            assert check_session_teardown(control), f"teardown control survived in {source}"
+            print(f"PASS A4 teardown negative control: {source}", flush=True)
+            ran += 1
+        with rust_preview.dependency_control_batch(a4=True) as build:
+            for name, edits, dependencies in LIMIT_CONTROLS:
+                control = build(edits, dependencies=dependencies)
+                assert check_install_limits(control) is not None, f"negative control {name} unexpectedly passed"
+                print(f"PASS Virtual A4 install limit negative control: {name}", flush=True)
+                ran += 1
+    if part in (None, "2/2"):
+        for name, source, old, new in CONTROLS:
+            control = rust_preview.build([(source, old, new)], a4=True)
+            assert check(control) is not None, f"negative control {name} unexpectedly passed"
+            print(f"PASS Virtual A4 clock/update negative control: {name}", flush=True)
+            ran += 1
+    label = f"part {part}" if part else "all"
+    print(f"PASS Virtual A4 PCF8563 clock and Update mode controls ({label}); each of {ran} controls fails",
+          flush=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--negative-controls", action="store_true")
+    mode.add_argument("--cases-only", action="store_true")
+    mode.add_argument("--controls-only", action="store_true")
+    parser.add_argument("--part", choices=CONTROL_PARTS, action="append")
+    args = parser.parse_args(argv)
+    if args.part and (not args.controls_only or len(args.part) != 1):
+        parser.error("--part requires --controls-only and may appear only once")
+    if not args.controls_only:
+        run_cases()
+    if args.controls_only or args.negative_controls or (not args.cases_only and negative_controls(__file__)):
+        run_controls(args.part[0] if args.part else None)
 
 
 if __name__ == "__main__":

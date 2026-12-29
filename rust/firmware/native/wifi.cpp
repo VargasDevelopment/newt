@@ -58,7 +58,15 @@ extern "C" void newt_wifi_refusals(std::uint8_t* out) {
 }
 extern "C" void newt_wifi_silence_log() { esp_log_level_set("wifi", ESP_LOG_NONE); }
 extern "C" std::int32_t newt_wifi_create_loop() { return esp_event_loop_create_default(); }
-extern "C" std::int32_t newt_wifi_delete_loop() { return esp_event_loop_delete_default(); }
+extern "C" std::int32_t newt_wifi_delete_loop() {
+  const auto result = esp_event_loop_delete_default();
+#if FREEINK_DEVICE_EEGO_A4
+  // destroy_default_wifi has no status. A surviving station would make
+  // create_default_wifi_sta assert on the next visit.
+  if (esp_netif_get_handle_from_ifkey("WIFI_STA_DEF")) return ESP_FAIL;
+#endif
+  return result;
+}
 extern "C" std::int32_t newt_wifi_init_no_nvs() {
   wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
   init.nvs_enable = 0;
@@ -99,7 +107,11 @@ extern "C" std::int32_t newt_wifi_stop() { return esp_wifi_stop(); }
 extern "C" std::int32_t newt_wifi_deinit() { return esp_wifi_deinit(); }
 extern "C" std::int32_t newt_wifi_clear_config() {
   wifi_config_t empty{};
-  return esp_wifi_set_config(WIFI_IF_STA, &empty);
+  const auto result = esp_wifi_set_config(WIFI_IF_STA, &empty);
+#if FREEINK_DEVICE_EEGO_A4
+  mbedtls_platform_zeroize(&empty, sizeof(empty));
+#endif
+  return result;
 }
 namespace {
 struct JoinEvents {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Separate-update-boot SDK trait adapters over Salamander's
+//! Exclusive network SDK trait adapters over Salamander's
 //! [`newt_c3_board::wifi_station`] leaves. No station, task, or secret owner is
 //! retained.
 use core::marker::PhantomData;
@@ -14,6 +14,8 @@ use crate::{
 };
 
 pub struct Sdk {
+    #[cfg(feature = "a4")]
+    pub(crate) audit: newt_c3_board::wifi_session::TeardownAudit,
     clock: MonotonicClock,
 }
 
@@ -26,7 +28,17 @@ impl Sdk {
     /// [`JoinScope`] must be invoked from task context.
     // SAFETY: the caller supplies the unique task-context update-boot SDK lease.
     pub unsafe fn for_update_boot(board: &Board<'_>) -> Self {
-        Self { clock: board.monotonic_clock() }
+        Self { clock: board.monotonic_clock(),
+            #[cfg(feature = "a4")]
+            audit: newt_c3_board::wifi_session::TeardownAudit::IDLE }
+    }
+
+    #[cfg(feature = "a4")]
+    pub(crate) fn for_visit(board: &Board<'_>) -> Self {
+        const { assert!(newt_c3_board::wifi_session::IN_PROCESS); }
+        // No deferred constructors or static memory loan on this target.
+        // The single UI loop owns the station until teardown completes.
+        Self { clock: board.monotonic_clock(), audit: newt_c3_board::wifi_session::TeardownAudit::IDLE }
     }
 
     pub fn cipher(&self) -> Gcm {
@@ -34,7 +46,7 @@ impl Sdk {
     }
 
     pub fn clear_config(&mut self) -> i32 {
-        // SAFETY: sole update-boot SDK lease established by `for_update_boot`.
+        // SAFETY: sole station lease during the network session.
         unsafe { wifi_station::clear_config() }
     }
 
@@ -192,6 +204,8 @@ pub(crate) struct JoinScope<'scope> {
 }
 
 impl JoinPorts for JoinScope<'_> {
+    #[cfg(feature = "a4")]
+    status_call!(clear_driver_config, wifi_station::clear_config);
     status_call!(netif_init, wifi_station::netif_init);
     status_call!(connect_station, wifi_station::connect);
     status_call!(disconnect_station, wifi_station::disconnect);

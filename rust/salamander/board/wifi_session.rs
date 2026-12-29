@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
-//! Exit policy only. Eligibility does not enable in-process Wi-Fi at startup.
+//! Admission and teardown policy for a session in the reading boot.
 #![forbid(unsafe_code)]
 
 use salamander_device::{NetworkIsolation, WIFI_MEMORY};
 
+pub const IN_PROCESS: bool = matches!(WIFI_MEMORY.isolation, NetworkIsolation::InProcessEligible);
+
 /// Report only confirmed cleanup. A timeout or interruption that left ownership
 /// uncertain rules out returning to the reader.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct TeardownAudit {
     pub radio_stopped: bool,
     pub deinitialized: bool,
@@ -15,6 +17,15 @@ pub struct TeardownAudit {
     pub secrets_wiped: bool,
     pub timed_out_dirty: bool,
     pub interrupted_dirty: bool,
+}
+
+impl TeardownAudit {
+    /// No SDK operation has started and no owner has received secrets.
+    pub const IDLE: Self = Self {
+        radio_stopped: true, deinitialized: true, flash_fenced: false,
+        tls_frame_reclaimed: true, secrets_wiped: true,
+        timed_out_dirty: false, interrupted_dirty: false,
+    };
 }
 
 pub enum SessionExit {

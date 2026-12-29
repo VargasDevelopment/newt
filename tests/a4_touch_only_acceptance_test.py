@@ -196,7 +196,7 @@ def wifi_and_update(firmware):
         ("Back from Network saved", BACK), ("Test", (220, 516)), ("Back from Join", (100, 125)),
         ("Forget", (220, 573)), ("Back from Network forgotten", BACK),
         ("Back from Wi-Fi networks", (100, 125)),
-        ("Settings again", SETTINGS), ("Update", (87, ROWS["Update"])), ("offer", (220, 180)),
+        ("Update", (87, ROWS["Update"])), ("offer", (220, 180)),
         ("Back from Install", (100, 125)), ("Back from Update", (100, 125)),
     )
     with host_common.native_fixture_root() as world:
@@ -211,10 +211,9 @@ def wifi_and_update(firmware):
             f"Wi-Fi save and forget by touch: {saves} {forgets}"
         # Result 1 is Connected.
         assert any(line.startswith("Newt Wi-Fi join: result 1, ") for line in lines), "Test did not join the saved network"
-        visits = (lines.count("Newt restarting into update mode"), lines.count("Newt restarting into Newt"))
-        assert visits == (2, 2), f"Wi-Fi and Update did not each open update mode and leave it: {visits}"
+        assert serial.count("Newt update mode start:") == 2 and "Newt restarting" not in serial, serial
         assert "Newt restarting into the new Newt" not in serial, "the offer installed without asking"
-        assert screen(world) == "0", "leaving update mode did not land on Home"
+        assert screen(world) == "2", "leaving update mode did not land on Settings"
     reached("SettingsRow.Update", "SettingsRow.Wifi",
             *(f"UpdatePage.{page}" for page in ("List", "Confirm", "Networks", "Password", "Network", "Join")))
     print("PASS A4 touch only: Wi-Fi password, save, test and forget; Update's offer asks first; both back to Newt")
@@ -239,13 +238,11 @@ def update_outcomes(firmware):
             spare = (world / "partitions/app1.bin").read_bytes()[:4096]
             _, serial = play(firmware, world, [tap(*point) for _, point in steps])
             lines = serial.splitlines()
-            visits = (lines.count("Newt restarting into update mode"), lines.count("Newt restarting into Newt"))
-            assert visits == (1, 1), f"{fixture}: Update was not opened and left by touch: {visits}"
-            assert screen(world) == "0", f"{fixture}: leaving update mode did not land on Home"
-            # Update mode numbers its shots from 1 and the Newt boot after it
-            # overwrites only its first, so shots 2 and 3 met the fourth and fifth
-            # taps: a lone message page has no ink under its text, a list does.
-            met = [(world / f"before-touch-{step}.bin").read_bytes() for step in (2, 3)]
+            assert serial.count("Newt update mode start:") == 1 and "Newt restarting" not in serial, serial
+            assert screen(world) == "2", f"{fixture}: leaving update mode did not land on Settings"
+            # The fourth and fifth taps see a confirmation and its result,
+            # or an up-to-date message and the list it returns to.
+            met = [(world / f"before-touch-{step}.bin").read_bytes() for step in (4, 5)]
             below = [native_ink(frame, 0, 240, 552, 740) > 0 for frame in met]
             if fixture == "fail-write":
                 assert below == [True, False], f"Install did not lead from the confirmation to the failure: {below}"

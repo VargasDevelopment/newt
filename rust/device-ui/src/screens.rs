@@ -156,12 +156,12 @@ fn settings_note(
         SettingsRow::Update => b.write_str(if notice == SettingsNotice::UpdateNotStarted {
             "Save unconfirmed. Update not started. Open your book and go back to save again."
         } else {
-            "Saves your place, then restarts to check for updates."
+            newt_core::settings_contract::NETWORK_HELP.update
         }),
         SettingsRow::Wifi => b.write_str(if notice == SettingsNotice::WifiNotStarted {
             "Save unconfirmed. Wi-Fi not opened. Open your book and go back to save again."
         } else {
-            "Saves your place, then restarts to set up Wi-Fi."
+            newt_core::settings_contract::NETWORK_HELP.wifi
         }),
         SettingsRow::TimeZone | SettingsRow::TimeFormat => {
             let (failed, saved, value, help) = if row == SettingsRow::TimeZone {

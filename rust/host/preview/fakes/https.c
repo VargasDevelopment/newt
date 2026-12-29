@@ -86,6 +86,15 @@ int32_t nh_http_status(void *opaque) { return ((struct client *)opaque)->status;
 int32_t nh_http_read(void *opaque, uint8_t *bytes, int32_t count) {
     struct client *client = opaque;
     if (!client->file || count < 0) return -1;
+    static bool dropped;
+    if (!dropped && client->length > 512 && preview_conf_long("http.drop-once", 0)) {
+        if (client->read >= 256) {
+            dropped = true;
+            preview_update_trace("HTTP", "interrupted");
+            return -1;
+        }
+        if (count > 256) count = 256;
+    }
     long freeze = preview_conf_long("http.freeze_bytes", -1);
     if (freeze >= 0 && client->read >= freeze) preview_freeze_at("http.read");
     size_t got = fread(bytes, 1, (size_t)count, client->file);

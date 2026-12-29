@@ -288,7 +288,7 @@ pub mod update_mode {
 
     pub trait Online {}
 
-    pub fn run_started<O: Online>(
+    pub fn run_boot<O: Online>(
         _: &mut ModeUi<'_>,
         _: &mut State,
         _: &mut View,
@@ -299,7 +299,7 @@ pub mod update_mode {
         _: bool,
         _: &mut O,
     ) -> ! {
-        panic!("host test stops at trace_heap before run_started")
+        panic!("host test stops at trace_heap before run_boot")
     }
 }
 

@@ -39,6 +39,7 @@ UNIT_TESTS = (("sd_shared_bus_test.cpp", "sd-shared-bus-tests"),)
 INSTALLER_PARTS = ("1/2", "2/2")
 A4_WIFI_KEYBOARD_PARTS = ("1/2", "2/2")
 A4_STATS_PARTS = ("1/2", "2/2")
+A4_CLOCK_UPDATE_PARTS = ("1/2", "2/2")
 
 # The quick development pre-gate (tools/check.py --suite quick): tooling and
 # policy tests, build boundaries, generator checks, the native unit binary and
@@ -53,7 +54,9 @@ QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "
          *(f"a4_stats_touch_test.py --controls-only --part={part}" for part in A4_STATS_PARTS),
          "a4_add_books_touch_test.py --negative-controls", "a4_developer_unlock_test.py --negative-controls",
          f"{gate_tier.A4_ACCEPTANCE} --negative-controls", f"{gate_tier.A4_READER_APP} --negative-controls",
-         "preview_a4_png_test.py", "a4_vcom_test.py", "a4_reading_wake_test.py", "a4_frontlight_restore_test.py", "a4_frontlight_drawer_test.py", "a4_first_breath_test.py", "a4_clock_update_test.py", "salamander_update_https_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
+         "preview_a4_png_test.py", "a4_vcom_test.py", "a4_reading_wake_test.py", "a4_frontlight_restore_test.py", "a4_frontlight_drawer_test.py", "a4_first_breath_test.py", "a4_clock_update_test.py --cases-only",
+         *(f"a4_clock_update_test.py --controls-only --part={part}" for part in A4_CLOCK_UPDATE_PARTS),
+         "salamander_update_https_test.py", "gate_scratch_test.py", "native_fixture_roots_test.py", "host_scratch_inputs_test.py", "trusted_host_test.py", "source_fixture_test.py", "code_health_test.py",
          "code_health_resources_test.py", "code_health_capacity_test.py", "code_health_lent_test.py", "code_health_hub_test.py", "code_health_procedure_cache_test.py",
          "python_runtime_test.py", "reading_acceptance_test.py", "reading_latency_test.py",
          "reading_latency_ready_test.py", "host_objects_test.py", "host_object_reuse_test.py",
@@ -246,7 +249,11 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("a4_frontlight_restore_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_frontlight_drawer_test.py", uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_first_breath_test.py", uses=(ROOT / ".build/rust-preview/a4",))
-    test("a4_clock_update_test.py", uses=(ROOT / ".build/rust-preview/a4",))
+    # The 13 isolated A4 clock, update and teardown controls together exceed one phase's 360s CPU budget.
+    test("a4_clock_update_test.py", "--cases-only", uses=(ROOT / ".build/rust-preview/a4",))
+    for part in A4_CLOCK_UPDATE_PARTS:
+        test("a4_clock_update_test.py", "--controls-only", f"--part={part}",
+             full_only=True, uses=(ROOT / ".build/rust-preview/a4",))
     test("salamander_board_leaves_test.py")
     # Salamander HTTPS/TLS-frame leaf controls run in their own phase to stay within CPU budget.
     test("salamander_update_https_test.py")

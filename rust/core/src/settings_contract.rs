@@ -276,6 +276,28 @@ pub const TIME_FORMAT: Setting = Setting {
     requires: None,
 };
 
+/// Help text follows the device's network isolation policy. Screens only
+/// need the wording for the action they offer.
+pub struct NetworkHelp {
+    pub wifi: &'static str,
+    pub update: &'static str,
+    pub quick: &'static [u8],
+}
+
+pub const NETWORK_HELP: NetworkHelp =
+    match salamander_device::WIFI_MEMORY.isolation {
+        salamander_device::NetworkIsolation::SeparateBootOnly => NetworkHelp {
+            wifi: "Saves your place, then restarts to set up Wi-Fi.",
+            update: "Saves your place, then restarts to check for updates.",
+            quick: b"Newt restarts to set up Wi-Fi, then comes back here.",
+        },
+        salamander_device::NetworkIsolation::InProcessEligible => NetworkHelp {
+            wifi: "Saves your place, then opens Wi-Fi settings.",
+            update: "Saves your place, then checks for updates.",
+            quick: b"After Wi-Fi setup, Newt comes back here.",
+        },
+    };
+
 pub const WIFI: Setting = Setting { id: "wifi", name: "Wi-Fi", kind: Kind::Network, choices: &[], requires: None };
 
 /// The `newt_sleep` record's bits. Missing or damaged, every switch is Off.

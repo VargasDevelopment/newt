@@ -90,14 +90,17 @@ pub unsafe fn run(display: *mut c_void, input: *mut c_void) -> ! {
                 let nvs = finish_panel(&mut board, &mut log, nvs);
                 return run_update(board, pending, start, probe, log, nvs, logical, _request,
                     &mut crate::update_online_runtime::Online, action,
-                    #[cfg(all(feature = "hub", feature = "dev-usb"))] bridge,
-                    #[cfg(all(feature = "hub", feature = "dev-usb"))] panels,
+                    #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))] bridge,
+                    #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))] panels,
                 );
             }
-            // SAFETY: update mode is ruled out above on this sole startup thread.
+            // SAFETY: keep crash dumps and SDK logs closed for the entire boot
+            // if it can ever handle passwords. Newt's own USB transport stays live.
+            #[cfg(all(feature = "a4", feature = "wifi-update"))]
+            newt_c3_board::withhold_console();
+            #[cfg(not(all(feature = "a4", feature = "wifi-update")))]
             newt_c3_board::allow_reading_crash_output();
-            // SAFETY: the reading boot never enters the update SDK scope;
-            // this one lend precedes SD or input allocation.
+            // SAFETY: only separate-boot devices lend. This precedes SD and input.
             let lend = crate::wifi_memory::lend();
             let mount = board.ensure_sd_mounted();
             #[cfg(feature = "a4")]
@@ -147,7 +150,7 @@ pub(crate) fn reason(failure: &StartFailure) -> &'static str {
     }
 }
 
-/// The separate boot owns every station/TLS path. Keep its boundary visible
+/// On lending devices this boot owns every station/TLS path. Keep it visible
 /// in the image, so the linked memory check can prove reading never reaches it.
 // SAFETY: run's caller granted the same exclusive globals; this branch has
 // neither lent Wi-Fi memory nor started input and it never enters reading.
@@ -161,9 +164,9 @@ unsafe fn run_update<'sdk, O: Online>(board: Board<'sdk>, pending: PendingInput<
     start: InputStart<'_>, probe: Probe, log: crate::serial_console::SerialConsole,
     nvs: Sdk552, logical: &mut Frame, request: UpdateModeRequest, online: &mut O,
     action: crate::reader_action::Owner,
-    #[cfg(all(feature = "hub", feature = "dev-usb"))]
+    #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))]
     bridge: &'static mut MaybeUninit<crate::dev_usb::Bridge>,
-    #[cfg(all(feature = "hub", feature = "dev-usb"))]
+    #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))]
     panels: &'static mut MaybeUninit<crate::dev_usb::PanelRing>,
 ) -> StartFailure {
     // SAFETY: only the selected update boot reaches these SDK operations and
@@ -172,8 +175,8 @@ unsafe fn run_update<'sdk, O: Online>(board: Board<'sdk>, pending: PendingInput<
         // SAFETY: first step of the selected update boot on the sole startup thread.
         newt_c3_board::withhold_console();
         let mut ui = ModeUi::new(board, log, &probe,
-            #[cfg(all(feature = "hub", feature = "dev-usb"))] bridge,
-            #[cfg(all(feature = "hub", feature = "dev-usb"))] panels,
+            #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))] bridge,
+            #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))] panels,
         );
         if ui.trace_heap("start").is_err() { crate::stop(); }
         crate::wifi_memory::run_constructors();
@@ -238,7 +241,7 @@ unsafe fn run_update<'sdk, O: Online>(board: Board<'sdk>, pending: PendingInput<
                     crate::hub_bootstrap::upgrade::run(&mut ui, &mut state, view, logical, &mut sdk, &mut events, attempt),
                 _ => {}
             }
-            crate::update_mode::run_started(&mut ui, &mut state, view, logical,
+            crate::update_mode::run_boot(&mut ui, &mut state, view, logical,
                 &mut sdk, &mut events, request, card_ready, online)
         });
         stop(&mut ui.bus.log, Some((&mut ui.bus.board, logical)), reason(&failure))

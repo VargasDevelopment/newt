@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Frozen firmware/update_wifi.h scan/start/stop policy over synchronous SDK
-//! primitives. Only an update boot calls this; no radio owner is retained.
+//! primitives. Each operation owns a fresh station and event loop.
 #![forbid(unsafe_code)]
 use crate::{update_runtime::UpdateView, wifi_secrets::Wipe};
 use newt_core::wifi_network_store::workflow::NativeWipe;
@@ -39,6 +39,8 @@ pub trait Ports {
 /// off=true initially is the not-started case; after init only successful
 /// actual deinit establishes it and permits the flash fence to come down.
 pub struct WifiRun {
+    #[cfg(feature = "a4")]
+    audit: newt_c3_board::wifi_session::TeardownAudit,
     pub error: i32,
     pub off: bool,
     pub start_ms: u32,
@@ -52,6 +54,8 @@ pub struct WifiRun {
 impl WifiRun {
     fn new() -> Self {
         Self { error: 0, off: true, start_ms: 0, stop_ms: 0, fenced_opens: 0, fenced_writes: 0,
+            #[cfg(feature = "a4")]
+            audit: newt_c3_board::wifi_session::TeardownAudit::IDLE,
             event_loop: false, initialized: false, started: false }
     }
     fn ok(&mut self, step: i32) -> bool { if self.error == 0 { self.error = step; } step == 0 }
@@ -59,10 +63,17 @@ impl WifiRun {
         ports.fence_flash_for_wifi(true);
         ports.silence_wifi_log();
         self.event_loop = self.ok(ports.create_default_event_loop());
+        #[cfg(feature = "a4")]
+        { self.audit.deinitialized = false; }
     }
     fn start<P: Ports>(&mut self, ports: &mut P, mut config: Option<&mut dyn FnMut(&mut P) -> i32>) {
         let at = ports.millis();
         self.initialized = self.event_loop && self.ok(ports.init_station_without_nvs());
+        #[cfg(feature = "a4")]
+        if self.event_loop && !self.initialized {
+            // Failed SDK initialization leaves partial ownership uncertain.
+            self.audit.interrupted_dirty = true;
+        }
         if self.initialized { ports.enable_usb_bbpll(); }
         self.started = self.initialized && self.ok(ports.set_storage_ram())
             && self.ok(ports.set_station_mode())
@@ -71,10 +82,44 @@ impl WifiRun {
         self.start_ms = ports.millis().wrapping_sub(at);
     }
     fn stop(&mut self, ports: &mut impl Ports) {
-        if self.started { self.ok(ports.stop_station()); }
+        if self.started {
+            let stopped = self.ok(ports.stop_station());
+            #[cfg(feature = "a4")]
+            { self.audit.radio_stopped = stopped; }
+            #[cfg(not(feature = "a4"))]
+            let _ = stopped;
+        }
         self.off = !self.initialized || self.ok(ports.deinit_station());
         (self.fenced_opens, self.fenced_writes) = ports.flash_fence_refusals();
         if self.off { ports.fence_flash_for_wifi(false); }
+    }
+    fn delete_loop(&mut self, ports: &mut impl Ports) {
+        let deleted = self.ok(ports.delete_default_event_loop());
+        #[cfg(feature = "a4")]
+        { self.audit.deinitialized = self.off && deleted; }
+        #[cfg(not(feature = "a4"))]
+        let _ = deleted;
+    }
+}
+
+impl crate::update_native::Sdk {
+    /// Refuse the next operation immediately on a failed teardown. A later
+    /// successful scan must never hide a failed wipe or a live interface.
+    pub(crate) fn finished(&mut self, run: &WifiRun, _frame_reclaimed: bool) -> bool {
+        #[cfg(not(feature = "a4"))]
+        { run.off }
+        #[cfg(feature = "a4")]
+        {
+            self.audit = run.audit;
+            self.audit.tls_frame_reclaimed = _frame_reclaimed;
+            self.exit_action() == newt_c3_board::wifi_session::ExitAction::ReturnInPlace
+        }
+    }
+    #[cfg(feature = "a4")]
+    pub(crate) fn exit_action(&mut self) -> newt_c3_board::wifi_session::ExitAction {
+        use crate::update_runtime::FlashFence;
+        self.audit.flash_fenced = self.flash_fenced_for_wifi();
+        newt_c3_board::wifi_session::SessionExit::Network(self.audit).action()
     }
 }
 pub struct WifiScanReport { pub run: WifiRun, pub heard: u32, pub scan_ms: u32 }
@@ -108,7 +153,7 @@ pub fn scan_wifi_networks(view: &mut UpdateView<'_>, ports: &mut impl Ports) -> 
     }
     let at = ports.millis();
     report.run.stop(ports);
-    if report.run.event_loop { report.run.ok(ports.delete_default_event_loop()); }
+    if report.run.event_loop { report.run.delete_loop(ports); }
     report.run.stop_ms = ports.millis().wrapping_sub(at);
     view.scan = if report.run.error == 0 { WifiScan::Done } else { WifiScan::Failed };
     report

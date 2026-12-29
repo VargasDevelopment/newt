@@ -120,23 +120,37 @@ pub fn run<'sdk>(mut board: Board<'sdk>, pending: PendingInput<'sdk>, start: Inp
         if home.consume_retained_boot().is_err() {
             stop(&mut home.bus.log, Some((&mut home.bus.board, logical)), RETAINED);
         }
+        #[cfg(all(feature = "a4", feature = "wifi-update"))]
+        let mut ready = Some(home);
         let failure = start.run(pending, |mut queue, mut control, mut task| {
+            #[cfg(all(feature = "a4", feature = "wifi-update"))]
+            let Some(home) = ready.as_ref() else { crate::app_power::stop() };
             let mut events = Events { action: crate::reader_action::Trace::borrow(&action, home.bus.board.monotonic_clock()), queue: &mut queue, control: &mut control, task: TaskAccess::Running(&mut task) };
-            match after_input(&mut home, &mut ui, reader, logical, &mut events, restored, return_to_books,
+            match after_input(
+                #[cfg(all(feature = "a4", feature = "wifi-update"))] &mut ready,
+                #[cfg(not(all(feature = "a4", feature = "wifi-update")))] &mut home,
+                &mut ui, reader, logical, &mut events, restored, return_to_books,
                 #[cfg(feature = "dev-usb")] &mut wifi_report,
             ) {
                 Ok(never) => never,
                 Err(_) => crate::app_power::stop(),
             }
         });
+        #[cfg(all(feature = "a4", feature = "wifi-update"))]
+        let Some(mut home) = ready else { crate::app_power::stop() };
         stop(&mut home.bus.log, Some((&mut home.bus.board, logical)), crate::app_startup::reason(&failure))
     })
 }
 
-fn after_input<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &mut impl Reader,
+fn after_input<'sdk>(
+    #[cfg(all(feature = "a4", feature = "wifi-update"))] reading: &mut Option<Home<'sdk>>,
+    #[cfg(not(all(feature = "a4", feature = "wifi-update")))] home: &mut Home<'sdk>,
+    ui: &mut Application<'sdk>, reader: &mut impl Reader,
     logical: &mut Frame, events: &mut Events<'_, '_>, restored: bool, return_to_books: bool,
     #[cfg(feature = "dev-usb")] wifi_report: &mut crate::wifi_memory::report::WifiLendReport,
 ) -> Result<Infallible, ImageError> {
+    #[cfg(all(feature = "a4", feature = "wifi-update"))]
+    let home = reading.as_mut().ok_or(Error::Mode)?;
     ui.displayed.modality.begin();
     ui.read_info(home, events.action)?;
     home.begin_clock();
@@ -172,6 +186,8 @@ fn after_input<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: 
     let mut initial = true;
     let mut refuse = computer_setup::Refuse::default();
     loop {
+        #[cfg(all(feature = "a4", feature = "wifi-update"))]
+        let home = reading.as_mut().ok_or(Error::Mode)?;
         if ui.app.screen == Screen::QuickStart {
             quick_start_loop(home, ui, reader, logical, events, initial,
                 #[cfg(feature = "dev-usb")] wifi_report)?;
@@ -180,7 +196,35 @@ fn after_input<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: 
                 #[cfg(feature = "dev-usb")] wifi_report)?;
         }
         initial = false;
+        #[cfg(all(feature = "a4", feature = "wifi-update"))]
+        if home.network != Default::default() {
+            // Both the settings dispatch and Quick Start's serial listener have
+            // unwound. Close the source before taking any radio or TLS workspace.
+            reader.close_source(home)?;
+            let destination = crate::update_ui::NetworkUi::visit(reading, ui, logical, events)?;
+            let home = reading.as_mut().ok_or(Error::Mode)?;
+            if matches!(destination, crate::update_mode::Destination::Home) && can_return_home(ui) {
+                let mut back = HomeReturn::default();
+                back.start();
+                while back.take() {
+                    let result = ui.dispatch(home, reader, logical, Action::Back, false, true, events)?;
+                    back.settle(result.changed, ui.app.screen != Screen::Home);
+                }
+            }
+            reader.note_input(home.bus.board.millis());
+            ui.read_info(home, events.action)?;
+            paint(home, ui, reader, logical, events, true, false)?;
+            #[cfg(feature = "dev-usb")]
+            ui.bridge.render_returned(ui.displayed.generation, true);
+        }
     }
+}
+
+#[inline(always)]
+// First-run setup owns its durable step. Replaying Back would rewind it to Welcome.
+fn can_return_home(ui: &Application<'_>) -> bool {
+    ui.app.screen != Screen::Home && ui.visit.setup_phase() == Phase::Idle
+        && (ui.app.screen != Screen::QuickStart || ui.quick_start.from_settings)
 }
 
 #[inline(never)]
@@ -354,9 +398,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                         changed = true;
                         if ui.app.screen == Screen::Home { break; }
                     }
-                    if ui.app.screen != Screen::Home && ui.visit.setup_phase() == Phase::Idle
-                        && (ui.app.screen != Screen::QuickStart || ui.quick_start.from_settings)
-                    {
+                    if can_return_home(ui) {
                         home_return.start();
                     }
                     continue;
@@ -423,6 +465,12 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 #[cfg(feature = "dev-usb")] synthetic_consumed.then_some(generation_before),
                 #[cfg(feature = "dev-usb")] (!physical && button == Some(dev_usb::SLEEP_TIMER_BUTTON))));
             let dispatched = ui.dispatch(home, reader, logical, action, vertical, physical, events)?;
+            #[cfg(all(feature = "a4", feature = "wifi-update"))]
+            if home.network != Default::default() {
+                ui.displayed.invalidate_touch(events.control);
+                finish_action(events, home);
+                return Ok(None);
+            }
             // The Updated page follows a whole install, so its Home starts from a clear. Later
             // presses wait for that paint: one could otherwise spend the clear elsewhere.
             let left_updated = updated && ui.app.screen == Screen::Home;

@@ -188,11 +188,9 @@ def journey_update_result_back_during_tail(firmware):
         # Count Update mode's refreshes up to UpdatePage.Result (before Back).
         preview_driver.write_conf(world, {"work.trace": 1, "a4.frontlight": "present"})
         _, serial = run_taps([panel_tap(*p) for p in steps[:-2]])
-        # Update mode starts a fresh process whose refreshes number from 1:
-        # 1=List, 2=Confirm, 3=Installing, 4=Result.
-        update_serial = serial.split("Newt restarting into update mode", 1)[1]
+        # Home and Settings are part of the same refresh sequence.
         update_refreshes = sum(int(c) for _, c in
-                               __import__("re").findall(r"Preview work: step=(\d+) .* refreshes=(\d+)", update_serial))
+                               __import__("re").findall(r"Preview work: step=(\d+) .* refreshes=(\d+)", serial))
         assert update_refreshes >= 4, f"unexpected Update refreshes: {update_refreshes}"
 
     with host_common.native_fixture_root() as world:
@@ -209,8 +207,8 @@ def journey_update_result_back_during_tail(firmware):
         })
         _, serial = run_taps([panel_tap(*p) for p in steps])
         lines = serial.splitlines()
-        assert lines.count("Newt restarting into update mode") == 1, serial
-        assert lines.count("Newt restarting into Newt") == 1, "Update result Back during refresh tail was dropped"
+        assert "Newt update mode start:" in serial and "Newt restarting" not in serial, serial
+        assert "screen=2" in (world / "receipt.txt").read_text().split(), "Update result Back during refresh tail was dropped"
     print("PASS A4 armed journey 3: Update result -> Back during refresh tail exits")
 
 

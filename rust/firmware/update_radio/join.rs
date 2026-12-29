@@ -12,6 +12,8 @@ pub const JOIN_TIMEOUT_MS: u32 = 20_000;
 /// one as frozen); they retain no UI/secret reference and unregister before
 /// scope release. Individual loads preserve the frozen short-circuit order.
 pub trait JoinPorts: Ports {
+    #[cfg(feature = "a4")]
+    fn clear_driver_config(&mut self) -> i32;
     fn netif_init(&mut self) -> i32;
     fn create_default_station(&mut self) -> bool;
     fn register_wifi_observer(&mut self) -> i32;
@@ -103,14 +105,25 @@ pub fn join_wifi_network_with<P: JoinPorts>(network: &WifiChoice, password: &mut
     }
     let at = ports.millis();
     if report.run.started { report.run.ok(ports.disconnect_station()); }
-    // The same config was wiped, so this writes an actual empty config.
+    // The SDK retains its own password even after deinit. Clear it while live,
+    // including on failed configuration/start, before stop can invalidate it.
+    #[cfg(feature = "a4")]
+    if report.run.initialized {
+        report.run.audit.secrets_wiped = report.run.ok(ports.clear_driver_config());
+    }
+    #[cfg(not(feature = "a4"))]
     if report.run.initialized { report.run.ok(ports.set_prepared_config()); }
     report.run.stop(ports);
     if station { ports.destroy_default_station(); }
     if report.run.event_loop {
         let _ = ports.unregister_ip_observer();
         let _ = ports.unregister_wifi_observer();
-        report.run.ok(ports.delete_default_event_loop());
+        report.run.delete_loop(ports);
+    }
+    #[cfg(feature = "a4")]
+    if matches!(report.result, WifiJoin::TimedOut | WifiJoin::NoAddress) {
+        // A connection deadline alone is recoverable once ownership is settled.
+        report.run.audit.timed_out_dirty = report.run.error != 0;
     }
     report.run.stop_ms = ports.millis().wrapping_sub(at);
     report
