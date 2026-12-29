@@ -78,7 +78,7 @@ CONTROLS = [
 ]
 MUTATIONS = {'card-write', 'card-truncate', 'card-sync', 'card-mkdir',
              'card-unlink', 'card-rename', 'card-rename-to', 'card-open-write'}
-HUB_PATH = re.compile(r'/newt-sd/Newt/(State/(newt-hub\.nh[jrceopm]|nh[0-9a-f]{13}\.nhb)|Sync/newt-sync\.txt)')
+HUB_PATH = re.compile(r'/newt-sd/Newt/(State/(newt-hub\.nh[jrceophm]|nh[0-9a-f]{13}\.nhb)|Sync/newt-sync\.txt)')
 DIRECTORIES = {'/newt-sd', '/newt-sd/Newt', '/newt-sd/Newt/State',
                '/newt-sd/Newt/Sync', '/newt-sd/Newt/Update'}
 UPDATE_PATH = '/newt-sd/newt/update'
