@@ -63,7 +63,7 @@ fn copy(months: &[StatsMonth], sessions: u32, finished: i32) -> Vec<u8> {
         pages.push(page);
     }
     let origin = Origin::new([1; 16]).unwrap();
-    let signature = put_counts(&mut pages[0], &HUB, origin, chunks, whole, sessions, finished, &[0; IMPORT]);
+    let signature = put_counts(&mut pages[0], &HUB, origin, chunks, whole, sessions, finished, &[0; IMPORT], None);
     seal(&mut pages[0], signature);
     pages.concat()
 }
@@ -466,4 +466,204 @@ fn a_page_from_another_copy_counts_as_none() {
         seal(bytes, signature(bytes).unwrap() ^ 1);
         assert!(!overlay(&torn, christmas()).present(), "page {page} is from another Sync");
     }
+}
+
+fn copy_with_import(
+    months: &[StatsMonth], import: &CrossInkHistory, buckets: Option<&ImportBuckets>,
+) -> Vec<u8> {
+    let mut raw = copy(months, 0, 0);
+    let mut imp = [0u8; IMPORT];
+    keep_larger_import(&mut imp, import);
+    let page = raw.first_chunk_mut::<PAGE>().unwrap();
+    let whole = (0..chunks(page)).fold(0u32, |w, n| chain(w, u32::from(n)));
+    let origin = Origin::new([1; 16]).unwrap();
+    let sig = put_counts(page, &HUB, origin, chunks(page), whole, 0, 0, &imp, buckets);
+    seal(page, sig);
+    raw
+}
+
+#[test]
+fn crossink_buckets_in_nhh1_preserve_periods_weekdays_and_unknown_without_double_count() {
+    use crate::reading_history::{DaysQuery, DaysWindowAnchor, query_history_days};
+    use crate::stats_graph_data::StatsDayKind;
+
+    let clock = christmas();
+    let mut import = CrossInkHistory {
+        seconds: 126_600, // 35 h 10 min
+        pages: 900,
+        sessions: 80,
+        finished: 4,
+        newest_day: u32::from(clock.day) - 2,
+        longest_streak: 14,
+        origin: ImportOrigin::CrossInk,
+        ..CrossInkHistory::default()
+    };
+    for back in 0..14u32 { import.mark(import.newest_day - back); }
+    // 122,400 s bucketed across periods; 4,200 s genuinely unbucketed/clockless.
+    let buckets = ImportBuckets::from_parts(
+        126_600,
+        [18_000, 32_400, 46_800, 25_200],
+        [18_000, 18_000, 18_000, 18_000, 18_000, 18_000, 14_400],
+    );
+
+    let raw = copy_with_import(&[], &import, Some(&buckets));
+    let peers = overlay(&raw, clock);
+    let mut resolved = CrossInkHistory::default();
+    assert!(peers.larger_import(&mut resolved));
+    assert_eq!(resolved, import);
+    assert_eq!(peers.import_buckets(), Some(buckets));
+
+    // Target reader has 1,800 s dated native + 900 s undated native, and 0 local CrossInk.
+    let local_month = month(DECEMBER, &[(25, 1800)], [600, 0, 0, 1200]);
+    let local = ledger(
+        &[local_month],
+        StatsSeed { milliseconds: 2_700 * 1000, pages: 10, sessions: 2, ..StatsSeed::default() },
+    );
+    let merged = peers.ledger(&local);
+    let mut load = |m, out: &mut _| peers.load(&local, m, out, &mut archive(&[local_month]));
+    let total = merged.total_seconds().saturating_add(resolved.seconds);
+    let (sel_periods, sel_ink_sec, hide_note) =
+        peers.periods(true, false, &[], 0, resolved.origin);
+    assert_eq!((sel_periods, sel_ink_sec, hide_note), (buckets.periods(), buckets.cross_ink_seconds(), false));
+    assert_eq!(peers.weekdays(true, false, &[]), buckets.weekdays());
+    let tod = query_history_periods(
+        &merged, clock, &mut load, &sel_periods, sel_ink_sec,
+        Some(&resolved), ArchiveStatus::Loaded, total,
+    );
+    assert_eq!(tod.graph.seconds, [18_600, 32_400, 46_800, 26_400]);
+    assert_eq!(tod.graph.unknown_seconds, 4_200 + 900, "only genuinely unbucketed/clockless time");
+    assert!(tod.exact_unknown_supported && !tod.bucket_exceeds_total && tod.has_cross_ink);
+
+    // Days view uses preserved weekdays for estimated CrossInk day bars.
+    let (days, _, _) = query_history_days(&merged, &DaysQuery {
+        clock, cross_ink: &resolved, weekdays: &buckets.weekdays(),
+        import_status: ArchiveStatus::Loaded, anchor: DaysWindowAnchor::default(),
+        cached_oldest: None, count: 28,
+    }, &mut load);
+    let imported_slots: Vec<u32> = (0..usize::from(days.graph.count))
+        .filter(|&i| days.graph.kinds[i] == StatsDayKind::Untimed)
+        .map(|i| days.graph.seconds[i])
+        .collect();
+    assert_eq!(imported_slots.len(), 14);
+    assert!(imported_slots.iter().all(|&s| s == 9_000 || s == 7_200), "exact weekday averages: {imported_slots:?}");
+
+    // ImportOrigin::Both keeps CrossInk buckets bounded by cross_ink_seconds while
+    // CrossPoint seconds land cleanly in Unknown and Days withholds estimates.
+    let both_import = CrossInkHistory { seconds: 140_000, origin: ImportOrigin::Both, ..import };
+    let both_raw = copy_with_import(&[], &both_import, Some(&buckets));
+    let both_peers = overlay(&both_raw, clock);
+    let mut both_resolved = CrossInkHistory::default();
+    assert!(both_peers.larger_import(&mut both_resolved));
+    assert_eq!(both_peers.import_buckets(), Some(buckets));
+    let both_tod = query_history_periods(
+        &merged, clock, &mut load, &buckets.periods(), buckets.cross_ink_seconds(),
+        Some(&both_resolved), ArchiveStatus::Loaded, merged.total_seconds() + both_resolved.seconds,
+    );
+    assert!(!both_tod.bucket_exceeds_total && both_tod.exact_unknown_supported);
+    assert_eq!(both_tod.graph.unknown_seconds, (140_000 - 122_400) + 900);
+    let (both_days, _, _) = query_history_days(&merged, &DaysQuery {
+        clock, cross_ink: &both_resolved, weekdays: &buckets.weekdays(),
+        import_status: ArchiveStatus::Loaded, anchor: DaysWindowAnchor::default(),
+        cached_oldest: None, count: 28,
+    }, &mut load);
+    assert!((0..usize::from(both_days.graph.count))
+        .filter(|&i| both_days.graph.kinds[i] == StatsDayKind::Untimed)
+        .all(|i| both_days.graph.seconds[i] == 0), "Both origin must not estimate CrossPoint days");
+}
+
+#[test]
+fn legacy_nhh1_without_buckets_decodes_cleanly_with_no_fabricated_timestamps() {
+    use crate::reading_history::{DaysQuery, DaysWindowAnchor, query_history_days};
+    use crate::stats_graph_data::StatsDayKind;
+
+    let clock = christmas();
+    let mut import = CrossInkHistory {
+        seconds: 36_000, pages: 120, sessions: 12, finished: 1,
+        newest_day: u32::from(clock.day) - 1, origin: ImportOrigin::CrossInk,
+        ..CrossInkHistory::default()
+    };
+    import.mark(import.newest_day);
+    let legacy = copy_with_import(&[], &import, None);
+    assert!(legacy[BUCKETS..CHECK].iter().all(|&b| b == 0), "legacy tail is zero-padded");
+
+    let peers = overlay(&legacy, clock);
+    let mut resolved = CrossInkHistory::default();
+    assert!(peers.larger_import(&mut resolved));
+    assert_eq!(resolved, import);
+    assert_eq!(peers.import_buckets(), None, "legacy zeros mean buckets absent");
+    // Source reader with byte-for-byte identical local import retains local ownership
+    // (larger_import returns false), while an equal-rank differing import still adopts peer.
+    let mut same = import;
+    assert!(!peers.larger_import(&mut same), "identical local import must keep local ownership");
+    let mut tied_diff = CrossInkHistory { sessions: import.sessions + 1, ..import };
+    assert!(peers.larger_import(&mut tied_diff), "same-rank different import must adopt peer");
+    assert_eq!(tied_diff, import);
+
+    let clean = seed_ledger(&StatsSeed::default());
+    let mut load = |m, out: &mut _| peers.load(&clean, m, out, &mut archive(&[]));
+    assert_eq!(peers.weekdays(true, false, &[]), [0; 7]);
+    assert_eq!(peers.periods(true, false, &[], 0, ImportOrigin::CrossInk), ([0; 4], 0, true));
+    assert_eq!(peers.periods(true, false, &[], 0, ImportOrigin::CrossPoint), ([0; 4], 0, false));
+    let tod = query_history_periods(
+        &clean, clock, &mut load, &[0; 4], 0, Some(&resolved), ArchiveStatus::Loaded, resolved.seconds,
+    );
+    assert_eq!(tod.graph.seconds, [0; 4], "never fabricate period splits");
+    assert_eq!(tod.graph.unknown_seconds, 36_000);
+    let (days, _, _) = query_history_days(&clean, &DaysQuery {
+        clock, cross_ink: &resolved, weekdays: &[0; 7],
+        import_status: ArchiveStatus::Loaded, anchor: DaysWindowAnchor::default(),
+        cached_oldest: None, count: 28,
+    }, &mut load);
+    assert!((0..usize::from(days.graph.count))
+        .filter(|&i| days.graph.kinds[i] == StatsDayKind::Untimed)
+        .all(|i| days.graph.seconds[i] == 0), "never fabricate weekday bars");
+}
+
+#[test]
+fn corrupt_or_inconsistent_nhh1_buckets_fail_closed_without_corrupting_totals() {
+    let clock = christmas();
+    let import = CrossInkHistory {
+        seconds: 10_000, pages: 50, sessions: 5, finished: 1,
+        newest_day: u32::from(clock.day), origin: ImportOrigin::CrossInk,
+        ..CrossInkHistory::default()
+    };
+    let good_p = [2_500; 4];
+    let good_w = [1_000, 1_000, 1_000, 1_000, 2_000, 2_000, 2_000];
+    let good = ImportBuckets::from_parts(10_000, good_p, good_w);
+
+    let cases: [(&str, CrossInkHistory, ImportBuckets, Option<[u8; 4]>); 7] = [
+        ("periods sum > cross_ink_seconds", import, ImportBuckets::from_parts(10_000, [2_501, 2_500, 2_500, 2_500], good_w), None),
+        ("weekdays sum > cross_ink_seconds", import, ImportBuckets::from_parts(10_000, good_p, [10_001, 0, 0, 0, 0, 0, 0]), None),
+        ("all-zero buckets", import, ImportBuckets::from_parts(10_000, [0; 4], [0; 7]), None),
+        ("cross_ink_seconds mismatch for CrossInk", import, ImportBuckets::from_parts(9_999, [2_000; 4], [1_000; 7]), None),
+        ("cross_ink_seconds > total for Both", CrossInkHistory { origin: ImportOrigin::Both, ..import }, ImportBuckets::from_parts(10_001, good_p, good_w), None),
+        ("CrossPoint claiming CrossInk buckets", CrossInkHistory { origin: ImportOrigin::CrossPoint, ..import }, good, None),
+        ("unknown bucket magic", import, good, Some(*b"CIB2")),
+    ];
+    for (name, imp, bad, magic) in cases {
+        let mut raw = copy_with_import(&[], &imp, Some(&bad));
+        if let Some(m) = magic {
+            let page = raw.first_chunk_mut::<PAGE>().unwrap();
+            page[BUCKETS..BUCKETS + 4].copy_from_slice(&m);
+            let sig = chain(0, crc32(&page[BODY..CHECK]));
+            seal(page, sig);
+        }
+        let peers = overlay(&raw, clock);
+        assert!(peers.present(), "{name}: valid CRC page stays usable");
+        let mut resolved = CrossInkHistory::default();
+        assert!(peers.larger_import(&mut resolved), "{name}: totals survive");
+        assert_eq!(resolved.seconds, 10_000, "{name}: totals uncorrupted");
+        assert_eq!(peers.import_buckets(), None, "{name}: corrupt buckets must fail closed");
+    }
+
+    // Flipping a byte inside the bucket payload without resealing fails the page CRC.
+    let mut damaged = copy_with_import(&[], &import, Some(&good));
+    damaged[BUCKETS + 8] ^= 1;
+    assert!(!overlay(&damaged, clock).present(), "bad CRC in bucket tail must fail closed");
+
+    // All-zero v3 CrossInk global copy produces None from from_global.
+    let mut zero_v3 = [0u8; crate::crossink_stats::GLOBAL_BYTES];
+    zero_v3[0] = 3;
+    put32(&mut zero_v3, 5, 10_000);
+    assert_eq!(ImportBuckets::from_global(&zero_v3, 10_000), None, "all-zero v3 buckets must be absent");
 }

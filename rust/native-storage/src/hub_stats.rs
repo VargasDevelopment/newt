@@ -207,20 +207,32 @@ pub(crate) fn local<N: Native>(native: &mut N, facts: &mut StateFacts) -> Option
 /// The imported counts, and whether every import on the card could be read.
 pub(crate) fn imports<N: Native>(native: &mut N, facts: &mut StateFacts) -> (Counts, bool) {
     let mut history = CrossInkHistory::default();
-    let whole = load_imports(native, facts, &mut history);
+    let whole = load_imports(native, facts, &mut history, None);
     ([history.seconds, history.pages], whole)
 }
 
 /// False: an import on the card could not be read, and is not in `history`.
 #[inline(never)]
 #[must_use]
-pub(crate) fn load_imports<N: Native>(native: &mut N, facts: &mut StateFacts, history: &mut CrossInkHistory) -> bool {
+pub(crate) fn load_imports<N: Native>(
+    native: &mut N, facts: &mut StateFacts, history: &mut CrossInkHistory,
+    buckets: Option<&mut Option<newt_core::reading_stats::peer::ImportBuckets>>,
+) -> bool {
     let mut mounted = Mounted;
     let mut router = ReadingStateRouter::new(Mounted, facts, &mut mounted, native);
     // Match All time even when only one of the two imports is readable.
-    let mut unreadable = false;
-    newt_core::crosspoint_import::load_imported(&mut router, history, Some(&mut unreadable));
-    !unreadable
+    let mut copy = newt_core::crossink_stats::CrossInkGlobalCopy::default();
+    let (ink_seconds, whole, _) =
+        newt_core::crosspoint_import::load_imported_copy(&mut router, &mut copy, history);
+    if let Some(out) = buckets {
+        *out = (copy.status == newt_core::crossink_stats::CrossInkStatus::Imported)
+            .then(|| newt_core::reading_stats::peer::ImportBuckets::from_global(
+                &copy.bytes[..usize::from(copy.size)],
+                ink_seconds,
+            ))
+            .flatten();
+    }
+    whole
 }
 
 #[inline(never)]

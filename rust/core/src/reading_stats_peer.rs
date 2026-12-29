@@ -36,13 +36,17 @@ pub type Chunk = [StatsMonth; CHUNK_MONTHS];
 
 pub const PAGE: usize = 512;
 pub const IMPORT: usize = 116;
+/// Magic (`CIB1`) + `cross_ink_seconds` + `periods[4]` + `weekdays[7]`.
+pub const IMPORT_BUCKETS: usize = 52;
 const BODY: usize = 4;
 const CHECK: usize = PAGE - 4;
 const MAGIC: [u8; 4] = *b"NHH1";
+const BUCKET_MAGIC: [u8; 4] = *b"CIB1";
 const COLLECTION: usize = 16;
 const IMPORTED: usize = 48;
 const ORIGIN: usize = IMPORTED + IMPORT;
-const _: () = assert!(BODY + CHUNK_MONTHS * MONTH_WIRE <= CHECK && ORIGIN + 16 <= CHECK);
+const BUCKETS: usize = ORIGIN + 16;
+const _: () = assert!(BODY + CHUNK_MONTHS * MONTH_WIRE <= CHECK && BUCKETS + IMPORT_BUCKETS <= CHECK);
 
 /// The chunk holding `month`. None: no month, or past the last chunk.
 pub fn chunk_of(month: u16) -> Option<u8> {
@@ -175,8 +179,7 @@ fn rank(import: &[u8]) -> (u32, u32) {
 }
 
 #[inline(never)]
-pub fn keep_larger_import(import: &mut [u8], mine: &CrossInkHistory) {
-    if (mine.seconds, mine.pages) <= rank(import) { return; }
+fn encode_import(import: &mut [u8], mine: &CrossInkHistory) {
     for (i, n) in [mine.seconds, mine.pages, mine.sessions, mine.finished, mine.newest_day].into_iter().enumerate() {
         put32(import, 4 * i, n);
     }
@@ -185,12 +188,130 @@ pub fn keep_larger_import(import: &mut [u8], mine: &CrossInkHistory) {
     import[24..IMPORT].copy_from_slice(&mine.days);
 }
 
+#[inline(never)]
+pub fn keep_larger_import(import: &mut [u8], mine: &CrossInkHistory) {
+    if (mine.seconds, mine.pages) <= rank(import) { return; }
+    encode_import(import, mine);
+}
+
+/// True when `import` holds the exact 116-byte encoding of `mine`.
+#[inline(never)]
+pub fn import_matches(import: &[u8], mine: &CrossInkHistory) -> bool {
+    let mut encoded = [0u8; IMPORT];
+    encode_import(&mut encoded, mine);
+    import == encoded
+}
+
+/// Optional CrossInk v3 period and weekday buckets carried beside the winning
+/// `IMPORT` block without inventing timestamps.
+/// Layout matches CrossInk v3 little-endian words directly:
+/// `0..4`: `cross_ink_seconds`, `4..20`: `periods[4]`, `20..48`: `weekdays[7]`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImportBuckets([u8; 48]);
+
+impl ImportBuckets {
+    /// Construct from explicit fields (used by tests).
+    pub fn from_parts(cross_ink_seconds: u32, periods: [u32; 4], weekdays: [u32; 7]) -> Self {
+        let mut raw = [0u8; 48];
+        put32(&mut raw, 0, cross_ink_seconds);
+        for (i, v) in periods.into_iter().enumerate() { put32(&mut raw, 4 + 4 * i, v); }
+        for (i, v) in weekdays.into_iter().enumerate() { put32(&mut raw, 20 + 4 * i, v); }
+        Self(raw)
+    }
+
+    pub fn cross_ink_seconds(&self) -> u32 { get32(&self.0, 0) }
+
+    pub fn periods(&self) -> [u32; 4] {
+        let mut out = [0u32; 4];
+        for (i, slot) in out.iter_mut().enumerate() { *slot = get32(&self.0, 4 + 4 * i); }
+        out
+    }
+
+    pub fn weekdays(&self) -> [u32; 7] {
+        let mut out = [0u32; 7];
+        for (i, slot) in out.iter_mut().enumerate() { *slot = get32(&self.0, 20 + 4 * i); }
+        out
+    }
+
+    /// Extract validated CrossInk v3 buckets from a global copy.
+    #[inline(never)]
+    pub fn from_global(bytes: &[u8], cross_ink_seconds: u32) -> Option<Self> {
+        use crate::crossink_stats::{CrossInkFile, GLOBAL_BYTES, classify_cross_ink_global};
+        if bytes.len() != GLOBAL_BYTES || classify_cross_ink_global(bytes) != CrossInkFile::Valid {
+            return None;
+        }
+        let mut raw = [0u8; 48];
+        put32(&mut raw, 0, cross_ink_seconds);
+        raw[4..48].copy_from_slice(&bytes[17..61]);
+        let out = Self(raw);
+        out.consistent_with(cross_ink_seconds, ImportOrigin::CrossInk).then_some(out)
+    }
+
+    /// True when period and weekday totals stay within `cross_ink_seconds` and
+    /// match the winning import's origin and lifetime total.
+    #[inline(never)]
+    pub fn consistent_with(&self, import_seconds: u32, origin: ImportOrigin) -> bool {
+        if origin == ImportOrigin::CrossPoint { return false; }
+        let ink = self.cross_ink_seconds();
+        let total_ok = if origin == ImportOrigin::CrossInk {
+            ink == import_seconds
+        } else {
+            ink <= import_seconds
+        };
+        let cap = u64::from(ink);
+        let sum = |slice: &[u8]| slice.chunks_exact(4).fold(0u64, |acc, c| acc + u64::from(get32(c, 0)));
+        let (ps, ws) = (sum(&self.0[4..20]), sum(&self.0[20..48]));
+        total_ok && (ps != 0 || ws != 0) && ps <= cap && ws <= cap
+    }
+
+    #[inline(never)]
+    pub fn encode(&self, out: &mut [u8]) {
+        let Some(dst) = out.get_mut(..IMPORT_BUCKETS) else { return; };
+        dst[..4].copy_from_slice(&BUCKET_MAGIC);
+        dst[4..IMPORT_BUCKETS].copy_from_slice(&self.0);
+    }
+
+    /// Decode and validate `ImportBuckets` against a 116-byte wire `IMPORT` block.
+    #[inline(never)]
+    pub fn decode(bytes: &[u8], import: &[u8]) -> Option<Self> {
+        if bytes.len() < IMPORT_BUCKETS || bytes[..4] != BUCKET_MAGIC
+            || import.len() < IMPORT || import[23] != 0
+        {
+            return None;
+        }
+        let origin = match import[22] {
+            0 => ImportOrigin::CrossInk,
+            1 => ImportOrigin::CrossPoint,
+            2 => ImportOrigin::Both,
+            _ => return None,
+        };
+        let mut raw = [0u8; 48];
+        raw.copy_from_slice(&bytes[4..IMPORT_BUCKETS]);
+        let out = Self(raw);
+        out.consistent_with(get32(import, 0), origin).then_some(out)
+    }
+
+    /// Non-zero digest binding these buckets to the exact 116-byte `IMPORT`.
+    #[inline(never)]
+    pub fn tag(&self, import: &[u8]) -> u32 {
+        chain(crc32(import), crc32(&self.0)).max(1)
+    }
+}
+
+/// Reuse preserved buckets from an already verified `NHH1` page 0 when they
+/// match the `IMPORT` block and `tag`.
+#[inline(never)]
+pub fn cached_buckets(page: &[u8; PAGE], import: &[u8], tag: u32) -> Option<ImportBuckets> {
+    if tag == 0 || page[BODY..8] != MAGIC { return None; }
+    ImportBuckets::decode(&page[BUCKETS..], import).filter(|b| b.tag(import) == tag)
+}
+
 /// Fill the first page, beside the history of `origin` and before `chunks` more whose signatures [`chain`] to
 /// `whole`. Returns its own signature.
 #[inline(never)]
 pub fn put_counts(
     page: &mut [u8; PAGE], collection: &[u8; 32], origin: Origin, chunks: u8, whole: u32,
-    sessions: u32, finished: i32, import: &[u8],
+    sessions: u32, finished: i32, import: &[u8], buckets: Option<&ImportBuckets>,
 ) -> u32 {
     page.fill(0);
     page[BODY..8].copy_from_slice(&MAGIC);
@@ -201,6 +322,9 @@ pub fn put_counts(
     page[COLLECTION..IMPORTED].copy_from_slice(collection);
     page[IMPORTED..ORIGIN].copy_from_slice(import);
     page[ORIGIN..][..16].copy_from_slice(origin.bytes());
+    if let Some(buckets) = buckets {
+        buckets.encode(&mut page[BUCKETS..]);
+    }
     chain(whole, crc32(&page[BODY..CHECK]))
 }
 
@@ -303,12 +427,17 @@ impl<'a> Overlay<'a> {
         out.pages != 0 || seconds(out) != 0
     }
 
-    /// Show the published import unless `mine` holds more. Two imports of one
-    /// size can differ, and every Newt must show the same one.
+    /// Show the published import unless `mine` holds more or is already
+    /// identical. Two imports of one size can differ, and every Newt must show
+    /// the same one; when `mine` is byte-for-byte identical, keep local copy
+    /// ownership so the source reader preserves its local buckets even before
+    /// its first upgraded Sync.
     #[inline(never)]
     pub fn larger_import(&self, mine: &mut CrossInkHistory) -> bool {
         let Some(import) = self.counts.map(|page| &page[IMPORTED..][..IMPORT]) else { return false; };
-        if rank(import) == (0, 0) || rank(import) < (mine.seconds, mine.pages) { return false; }
+        if rank(import) == (0, 0) || rank(import) < (mine.seconds, mine.pages) || import_matches(import, mine) {
+            return false;
+        }
         for (i, n) in [&mut mine.seconds, &mut mine.pages, &mut mine.sessions, &mut mine.finished, &mut mine.newest_day]
             .into_iter().enumerate()
         {
@@ -318,6 +447,48 @@ impl<'a> Overlay<'a> {
         mine.origin = match import[22] { 0 => ImportOrigin::CrossInk, 1 => ImportOrigin::CrossPoint, _ => ImportOrigin::Both };
         mine.days.copy_from_slice(&import[24..]);
         true
+    }
+
+    /// Validated CrossInk v3 buckets carried in `NHH1` page 0, or `None` when
+    /// absent (legacy `NHH1`), CrossPoint-only, or inconsistent with `IMPORT`.
+    /// Call only when [`Self::larger_import`] won.
+    pub fn import_buckets(&self) -> Option<ImportBuckets> {
+        let page = self.counts?;
+        ImportBuckets::decode(&page[BUCKETS..], &page[IMPORTED..][..IMPORT])
+    }
+
+    /// Weekday seconds for the Days screen: uses peer buckets when the peer
+    /// import won (never mixing a smaller local copy), else the local copy.
+    #[inline(never)]
+    pub fn weekdays(&self, peer_import: bool, local_loaded: bool, local_bytes: &[u8]) -> [u32; 7] {
+        let mut out = [0; 7];
+        if peer_import {
+            if let Some(b) = self.import_buckets() { out = b.weekdays(); }
+        } else if local_loaded {
+            crate::stats_graph_data::cross_ink_global_weekdays(local_bytes, &mut out);
+        }
+        out
+    }
+
+    /// Period seconds, CrossInk total, and whether Time of Day should omit the
+    /// CrossInk inclusion note (true when a peer CrossInk import won without
+    /// preserved buckets).
+    #[inline(never)]
+    pub fn periods(
+        &self, peer_import: bool, local_loaded: bool, local_bytes: &[u8],
+        local_seconds: u32, origin: ImportOrigin,
+    ) -> ([u32; 4], u32, bool) {
+        if peer_import {
+            return match self.import_buckets() {
+                Some(b) => (b.periods(), b.cross_ink_seconds(), false),
+                None => ([0; 4], 0, origin != ImportOrigin::CrossPoint),
+            };
+        }
+        let mut out = [0; 4];
+        if local_loaded {
+            crate::stats_graph_data::cross_ink_global_periods(local_bytes, &mut out);
+        }
+        (out, local_seconds, false)
     }
 
     /// The local ledger with the peers' totals, span and newest month.
