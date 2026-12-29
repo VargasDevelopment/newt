@@ -22,7 +22,8 @@ pub fn enter_update_mode(ports: &mut impl Ports, page: UpdateModeRequest,
         if ports.save() == SaveOutcome::Unconfirmed { return Ok(false); }
         #[cfg(feature = "a4")]
         if newt_c3_board::wifi_session::IN_PROCESS
-            && matches!(page, UpdateModeRequest::Wifi | UpdateModeRequest::QuickStartWifi | UpdateModeRequest::Update)
+            && matches!(page, UpdateModeRequest::Wifi | UpdateModeRequest::QuickStartWifi
+                | UpdateModeRequest::Update | UpdateModeRequest::AddBooks)
         {
             ports.schedule(page);
             return Ok(true);

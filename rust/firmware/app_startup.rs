@@ -84,6 +84,10 @@ pub unsafe fn run(display: *mut c_void, input: *mut c_void) -> ! {
             let bridge = &mut *(&raw mut STARTUP_BRIDGE);
             #[cfg(feature = "dev-usb")]
             let panels = &mut *(&raw mut STARTUP_PANELS);
+            #[cfg(all(feature = "a4", feature = "wifi-update"))]
+            let _request = if _request == UpdateModeRequest::AddBooks {
+                UpdateModeRequest::BooksAfterAddBooks
+            } else { _request };
             #[cfg(feature = "wifi-update")]
             if !matches!(_request, UpdateModeRequest::None | UpdateModeRequest::BooksAfterAddBooks) {
                 #[cfg(feature = "a4")]
@@ -186,6 +190,7 @@ unsafe fn run_update<'sdk, O: Online>(board: Board<'sdk>, pending: PendingInput<
                 task: TaskAccess::Running(&mut task) };
             if ui.read_info().is_err() { crate::stop(); }
             let mut state = crate::update_state::State::new(nvs);
+            #[cfg(not(feature = "a4"))]
             if request == UpdateModeRequest::AddBooks {
                 #[cfg(not(feature = "dev-add-books-sta"))]
                 crate::add_books::run(&mut ui, logical, &mut events, &mut state);

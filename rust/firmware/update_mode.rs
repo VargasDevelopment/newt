@@ -23,7 +23,12 @@ pub trait Online {
         logical: &mut Frame, sdk: &mut Sdk, events: &mut Events<'_, '_>) -> Result<(), ImageError>;
 }
 
-pub enum Destination { Caller, Home }
+pub enum Destination {
+    Caller,
+    Home,
+    #[cfg(feature = "a4")]
+    Books,
+}
 
 /// A separate boot has no caller to repaint. Only a clean session may
 /// hand the input queue, frame and clock back to the reading loop.

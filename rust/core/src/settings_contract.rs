@@ -282,6 +282,8 @@ pub struct NetworkHelp {
     pub wifi: &'static str,
     pub update: &'static str,
     pub quick: &'static [u8],
+    pub add_books_start: &'static [u8],
+    pub add_books_return: &'static [u8],
 }
 
 pub const NETWORK_HELP: NetworkHelp =
@@ -290,11 +292,15 @@ pub const NETWORK_HELP: NetworkHelp =
             wifi: "Saves your place, then restarts to set up Wi-Fi.",
             update: "Saves your place, then restarts to check for updates.",
             quick: b"Newt restarts to set up Wi-Fi, then comes back here.",
+            add_books_start: b"Newt saves your place and restarts first.",
+            add_books_return: b"Newt restarts to Books.",
         },
         salamander_device::NetworkIsolation::InProcessEligible => NetworkHelp {
             wifi: "Saves your place, then opens Wi-Fi settings.",
             update: "Saves your place, then checks for updates.",
             quick: b"After Wi-Fi setup, Newt comes back here.",
+            add_books_start: b"Newt saves your place first.",
+            add_books_return: b"Newt returns to Books.",
         },
     };
 

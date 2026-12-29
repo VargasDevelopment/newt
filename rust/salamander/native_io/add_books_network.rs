@@ -17,20 +17,49 @@ impl Join {
 /// board so the panel powers off first.
 pub struct Stuck;
 
-/// Ends only through `close`, whose failure the caller must answer with a restart.
+#[cfg(feature = "a4")]
+pub enum OpenResult {
+    Opened(Network),
+    Failed { partial: Option<Network>, init_failed: bool },
+}
+
+/// Ends only through `close` (or the sequenced teardown leaves + `release` on A4).
 pub struct Network(NonNull<c_void>);
 pub struct Request<'a>(NonNull<c_void>, PhantomData<&'a mut Network>);
 
 // SAFETY: these declarations match the native server and host preview ABI,
 // including the C layout of Join and the opaque handles.
 unsafe extern "C" {
+    #[cfg(not(feature = "a4"))]
     fn newt_add_net_open(join: *mut Join, stuck: *mut bool) -> *mut c_void;
-    #[cfg(feature = "dev-add-books-sta")]
+    #[cfg(all(not(feature = "a4"), feature = "dev-add-books-sta"))]
     fn newt_add_net_open_sta(
         ssid: *const u8, ssid_len: usize, pass: *const u8, pass_len: usize,
         join: *mut Join, ip_out: *mut u8, ip_cap: usize, stuck: *mut bool,
     ) -> *mut c_void;
+    #[cfg(not(feature = "a4"))]
     fn newt_add_net_close(network: *mut c_void) -> bool;
+    #[cfg(feature = "a4")]
+    fn newt_add_net_open_a4(join: *mut Join, ready: *mut bool, init_failed: *mut bool) -> *mut c_void;
+    #[cfg(all(feature = "a4", feature = "dev-add-books-sta"))]
+    fn newt_add_net_open_sta_a4(
+        ssid: *const u8, ssid_len: usize, pass: *const u8, pass_len: usize,
+        join: *mut Join, ip_out: *mut u8, ip_cap: usize, ready: *mut bool, init_failed: *mut bool,
+    ) -> *mut c_void;
+    #[cfg(feature = "a4")]
+    fn newt_add_net_close_sockets(network: *mut c_void);
+    #[cfg(feature = "a4")]
+    fn newt_add_net_stop_wifi(network: *mut c_void) -> bool;
+    #[cfg(feature = "a4")]
+    fn newt_add_net_clear_config(network: *mut c_void) -> bool;
+    #[cfg(feature = "a4")]
+    fn newt_add_net_deinit_wifi(network: *mut c_void) -> bool;
+    #[cfg(feature = "a4")]
+    fn newt_add_net_destroy_netif(network: *mut c_void) -> bool;
+    #[cfg(feature = "a4")]
+    fn newt_add_net_delete_loop(network: *mut c_void) -> bool;
+    #[cfg(feature = "a4")]
+    fn newt_add_net_release(network: *mut c_void, free_object: bool);
     fn newt_add_net_next(network: *mut c_void) -> *mut c_void;
     fn newt_add_net_uri(req: *mut c_void) -> *const c_char;
     fn newt_add_net_post(req: *mut c_void) -> bool;
@@ -51,6 +80,7 @@ impl Network {
     /// # Safety
     /// Called on the dedicated Wi-Fi boot, after the deferred SDK constructors.
     /// `Ok(None)` means the radio did not start and has stopped again.
+    #[cfg(not(feature = "a4"))]
     pub unsafe fn open(join: &mut Join) -> Result<Option<Self>, Stuck> {
         let mut stuck = false;
         // SAFETY: this boot owns the SDK; join and stuck are live, writable outputs.
@@ -60,7 +90,7 @@ impl Network {
 
     /// # Safety
     /// Dev-only STA mode on the dedicated Wi-Fi boot; never compiled into release images.
-    #[cfg(feature = "dev-add-books-sta")]
+    #[cfg(all(not(feature = "a4"), feature = "dev-add-books-sta"))]
     pub unsafe fn open_sta(ssid: &[u8], pass: &[u8], join: &mut Join, ip_out: &mut [u8; 24]) -> Result<Option<Self>, Stuck> {
         let mut stuck = false;
         // SAFETY: all slices and output buffers are live for the synchronous native call.
@@ -73,20 +103,97 @@ impl Network {
         opened(network, stuck)
     }
 
+    /// # Safety
+    /// Called during an exclusive in-process S3 visit; on failure any partially
+    /// initialized handle is returned so Rust owns the single teardown path.
+    #[cfg(feature = "a4")]
+    pub unsafe fn open_a4(join: &mut Join) -> OpenResult {
+        let (mut ready, mut init_failed) = (false, false);
+        // SAFETY: exclusive visit lease; outputs are live and writable.
+        let raw = unsafe { newt_add_net_open_a4(join, &mut ready, &mut init_failed) };
+        open_result(raw, ready, init_failed)
+    }
+
+    /// # Safety
+    /// Dev-only STA mode during an exclusive in-process S3 visit.
+    #[cfg(all(feature = "a4", feature = "dev-add-books-sta"))]
+    pub unsafe fn open_sta_a4(ssid: &[u8], pass: &[u8], join: &mut Join, ip_out: &mut [u8; 24]) -> OpenResult {
+        let (mut ready, mut init_failed) = (false, false);
+        // SAFETY: all slices and output buffers are live for the synchronous native call.
+        let raw = unsafe {
+            newt_add_net_open_sta_a4(
+                ssid.as_ptr(), ssid.len(), pass.as_ptr(), pass.len(),
+                join, ip_out.as_mut_ptr(), ip_out.len(), &mut ready, &mut init_failed,
+            )
+        };
+        open_result(raw, ready, init_failed)
+    }
+
     pub fn next(&mut self) -> Option<Request<'_>> {
         // SAFETY: this is the live server handle. The request borrows it exclusively.
         NonNull::new(unsafe { newt_add_net_next(self.0.as_ptr()) })
             .map(|request| Request(request, PhantomData))
     }
 
+    #[cfg(not(feature = "a4"))]
     pub fn close(self) -> Result<(), Stuck> {
         // SAFETY: the handle is owned here, with no outstanding request borrow.
         if unsafe { newt_add_net_close(self.0.as_ptr()) } { Ok(()) } else { Err(Stuck) }
     }
+
+    #[cfg(feature = "a4")]
+    pub fn close_sockets(&mut self) {
+        // SAFETY: live handle with no outstanding request borrow.
+        unsafe { newt_add_net_close_sockets(self.0.as_ptr()) }
+    }
+
+    #[cfg(feature = "a4")]
+    pub fn stop_wifi(&mut self) -> bool {
+        // SAFETY: live handle with no outstanding request borrow.
+        unsafe { newt_add_net_stop_wifi(self.0.as_ptr()) }
+    }
+
+    #[cfg(feature = "a4")]
+    pub fn clear_driver_config(&mut self) -> bool {
+        // SAFETY: live handle with no outstanding request borrow.
+        unsafe { newt_add_net_clear_config(self.0.as_ptr()) }
+    }
+
+    #[cfg(feature = "a4")]
+    pub fn deinit_wifi(&mut self) -> bool {
+        // SAFETY: live handle with no outstanding request borrow.
+        unsafe { newt_add_net_deinit_wifi(self.0.as_ptr()) }
+    }
+
+    #[cfg(feature = "a4")]
+    pub fn destroy_netif(&mut self) -> bool {
+        // SAFETY: live handle with no outstanding request borrow.
+        unsafe { newt_add_net_destroy_netif(self.0.as_ptr()) }
+    }
+
+    #[cfg(feature = "a4")]
+    pub fn delete_loop(&mut self) -> bool {
+        // SAFETY: live handle with no outstanding request borrow.
+        unsafe { newt_add_net_delete_loop(self.0.as_ptr()) }
+    }
+
+    #[cfg(feature = "a4")]
+    pub fn release(self, free_object: bool) {
+        // SAFETY: consumes ownership of the handle after teardown; zeroizes secrets.
+        unsafe { newt_add_net_release(self.0.as_ptr(), free_object) }
+    }
 }
+#[cfg(not(feature = "a4"))]
 fn opened(network: *mut c_void, stuck: bool) -> Result<Option<Network>, Stuck> {
     if stuck { return Err(Stuck); }
     Ok(NonNull::new(network).map(Network))
+}
+#[cfg(feature = "a4")]
+fn open_result(raw: *mut c_void, ready: bool, init_failed: bool) -> OpenResult {
+    match NonNull::new(raw).map(Network) {
+        Some(network) if ready => OpenResult::Opened(network),
+        partial => OpenResult::Failed { partial, init_failed },
+    }
 }
 
 impl Drop for Request<'_> {
