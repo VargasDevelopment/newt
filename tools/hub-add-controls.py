@@ -81,7 +81,7 @@ RECOVERED = 'Hub Setup: Check Sync on the Newt you were adding.'
 OBSERVERS = [
     ('hub_bootstrap.rs', '    paint(ui, frame, message, true);',
      '    { use core::fmt::Write; let _ = writeln!(ui.bus.log, "Hub Setup: {}", '
-     'core::str::from_utf8(message).unwrap_or("invalid")); }\n'
+     'core::str::from_utf8(message.text()).unwrap_or("invalid")); }\n'
      '    paint(ui, frame, message, true);'),
     # Report whether `confirm_kept` confirmed on the Hub without reading SD
     # (`Ok(false)`) or fell back to reading the kept successor from SD (`Ok(true)`).
@@ -102,9 +102,9 @@ H1_REINTRODUCED = (
          '    let head = recovered.map_err(staged_notice)?;',
          '    let Some(head) = recovered.map_err(staged_notice)? else {\n'
          '        if state.finish_enrollment(&mut ui.bus.board, &checkpoint.collection, frame) {\n'
-         '            return Err(exchange::ABANDONED);\n'
+         '            return Err(ABANDONED);\n'
          '        }\n'
-         '        return Err(exchange::ADD_UNCONFIRMED);\n'
+         '        return Err(ADD_UNCONFIRMED);\n'
          '    };'),
         ('hub_pair_exchange.rs',
          'pub(super) fn recover_add(\n'
@@ -148,9 +148,8 @@ KEPT_READ_FIRST = (
 # Negative control 2: revert post-stage copy to claim "Nothing was shared."
 COPY_REVERTED = (
     'Nothing was shared',
-    [('hub_pair_exchange.rs',
-      f'pub(super) const ADD_UNCONFIRMED: &[u8] = b"{ADD_UNCONFIRMED}";',
-      'pub(super) const ADD_UNCONFIRMED: &[u8] = b"Not added. Nothing was shared.";')],
+    [('hub_notice.rs', f'ADD_UNCONFIRMED = b"{ADD_UNCONFIRMED}";',
+      'ADD_UNCONFIRMED = b"Not added. Nothing was shared.";')],
     [],
 )
 
@@ -693,8 +692,8 @@ def interrupted_removal(main):
     journal = main / 'card/Newt/State/newt-hub.nhc'
     interrupted_boot = rust_preview.control([
         *OBSERVERS,
-        ('hub_cutover.rs', '        || !state.cutover_finished(&mut ui.bus.board)\n',
-         '        || true\n'),
+        ('hub_cutover.rs', '        && state.cutover_finished(&mut ui.bus.board)).then_some(())',
+         '        && false).then_some(())'),
     ], optimize=False)
     confirm = preview_driver.CONFIRM
     interrupted, requests = hub_boot(interrupted_boot, main, REMOVE, (confirm, confirm))
@@ -851,10 +850,10 @@ def first_sync_offers_other_newts_chapter(binary, server, scratch):
 ADOPT_UNSTAGED = (
     'add of device 2 did not connect',
     [('hub_add.rs',
-      'let body = HubWire.successor(&signed[..signed_len]).ok_or(exchange::ADD_UNCONFIRMED)?;',
-      'let body_len = HubWire.successor(&signed[..signed_len]).ok_or(exchange::ADD_UNCONFIRMED)?.len();\n'
-      '    let (copy, scratch) = scratch.split_first_chunk_mut::<MAX_SUCCESSOR_V2>().ok_or(exchange::ADD_UNCONFIRMED)?;\n'
-      '    copy[..body_len].copy_from_slice(HubWire.successor(&signed[..signed_len]).ok_or(exchange::ADD_UNCONFIRMED)?);\n'
+      'let body = HubWire.successor(&signed[..signed_len]).ok_or(ADD_UNCONFIRMED)?;',
+      'let body_len = HubWire.successor(&signed[..signed_len]).ok_or(ADD_UNCONFIRMED)?.len();\n'
+      '    let (copy, scratch) = scratch.split_first_chunk_mut::<MAX_SUCCESSOR_V2>().ok_or(ADD_UNCONFIRMED)?;\n'
+      '    copy[..body_len].copy_from_slice(HubWire.successor(&signed[..signed_len]).ok_or(ADD_UNCONFIRMED)?);\n'
       '    copy[body_len - 1] ^= 1;\n'
       '    let body = &copy[..body_len];')],
     [],

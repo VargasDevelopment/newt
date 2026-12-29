@@ -63,9 +63,9 @@ pub(super) fn enroll(
                 return if found == credentials.checkpoint.collection { Ok(found) } else { Err(UNCONFIRMED) };
             }
             Ok(Ok(response)) if response.status == 503 && &reply[..response.length] == [0x81, 1] =>
-                return Err(b"Newt Hub is currently at capacity. Check back soon."),
+                return Err(HUB_FULL),
             Ok(Ok(response)) if response.status == 503 && &reply[..response.length] == [0x81, 2] =>
-                return Err(b"Newt Hub isn't accepting new readers right now."),
+                return Err(HUB_CLOSED),
             Err(HubFailure::OfficialTrust) | Ok(Err(HubFailure::OfficialTrust)) =>
                 return Err(notice(HubFailure::OfficialTrust)),
             _ => {}

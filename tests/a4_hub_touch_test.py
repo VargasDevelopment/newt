@@ -215,8 +215,8 @@ KEYPAD_ENTRY = (
             }
             Err(reason) => {
                 let kind = if reason == POWER_CANCEL { "power" }
-                    else if reason == exchange::CANCELLED { "cancel" }
-                    else if reason == exchange::EXPIRED { "expired" }
+                    else if reason == CANCELLED { "cancel" }
+                    else if reason == EXPIRED { "expired" }
                     else { "other" };
                 let _ = core::fmt::Write::write_fmt(&mut ui.bus.log, format_args!("Fixture keypad: err {kind}\\n"));
             }
@@ -366,7 +366,7 @@ def keypad_entry_and_continuity(world, *, negative_controls):
 PAPER_ENTRY = (
     COMPARE_ENTRY[0], COMPARE_ENTRY[1],
     '''    if ui.generation() < u32::MAX {
-        let res = upgrade::enter_paper_code(ui, view, frame, events, exchange::CANCELLED);
+        let res = upgrade::enter_paper_code(ui, view, frame, events, CANCELLED);
         let _ = core::fmt::Write::write_fmt(&mut ui.bus.log, format_args!("Fixture paper-result: {}\\n", if res.is_ok() { "ok" } else { "err" }));
         update_mode::leave(ui, view, Some(frame), sdk, events, "Newt");
     }
@@ -460,7 +460,7 @@ WAIT_ENTRY = (
     '''    if ui.generation() < u32::MAX {
         let message = if file_free_join { CONNECTING_MAIN } else { WAITING_FOR_MAIN };
         let began = ui.bus.board.millis();
-        let mut ended = exchange::EXPIRED;
+        let mut ended = EXPIRED;
         let report = network(ui, state, view, frame, sdk, events,
             NetworkScreen::Cancellable(message), &mut |_, _, _, cancelled, _, _| {
                 for _ in 0..300 {
@@ -473,7 +473,7 @@ WAIT_ENTRY = (
             });
         if let Err(error) = report { ended = error; }
         let _ = core::fmt::Write::write_fmt(&mut ui.bus.log, format_args!("Fixture wait: {}\\n",
-            core::str::from_utf8(ended).unwrap()));
+            core::str::from_utf8(ended.text()).unwrap()));
         assert!(ui.bus.board.millis().wrapping_sub(began) < 20_000);
         update_mode::leave(ui, view, Some(frame), sdk, events, "Newt");
     }

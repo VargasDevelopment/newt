@@ -6,15 +6,16 @@ use newt_core::{hub_roster_state::{MAX_GENESIS, MAX_GENESIS_V2}, hub_slots::Hash
 use newt_hub_protocol::{client::{self, Service}, crypto::{NetworkEntropy, TryCryptoRng, TryRng, sha256},
     device::credentials::{DeviceCredentials, DeviceSecrets, Trust}, ecdsa, roster::Checkpoint};
 use newt_native_storage::hub_enrollment::MAX_REQUEST;
-type SetupResult<T> = Result<T, &'static [u8]>;
-const NOT_READY: &[u8] = b"not ready";
-const NO_IDENTITY: &[u8] = b"no identity";
-const UNCONFIRMED: &[u8] = b"unconfirmed";
+#[allow(dead_code)]
+#[path = "../../firmware/hub_notice.rs"]
+mod copy;
+use copy::Notice::{self, *};
+type SetupResult<T> = Result<T, Notice>;
 const CLAIM_MS: u32 = 10000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HubFailure { Status(u16, bool), OfficialTrust, Trust(()), Transport }
 struct HubClock;
-fn notice(_: HubFailure) -> &'static [u8] { b"official trust notice" }
+fn notice(_: HubFailure) -> Notice { OFFICIAL_UNVERIFIED }
 mod app_power {
     thread_local! { pub static DELAYS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) }; }
     pub fn delay_ms(ms: u32) { DELAYS.with(|delays| delays.borrow_mut().push(ms)); }
@@ -111,7 +112,7 @@ fn only_exact_authenticated_policy_responses_receive_specific_copy() {
         (vec![0x81, 2], b"Newt Hub isn't accepting new readers right now.".as_slice()),
     ] {
         let mut link = http(vec![Err(HubFailure::Status(403, true))], vec![Ok((503, body))]);
-        assert_eq!(enroll(&mut link), Err(expected));
+        assert_eq!(enroll(&mut link).map_err(Notice::text), Err(expected));
         assert_eq!(link.sent.len(), 1);
     }
     for body in [vec![], vec![0x81, 3], vec![0x81, 1, 0], vec![0x81, 2, 0]] {

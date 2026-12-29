@@ -324,7 +324,7 @@ BACKUP_PAGE = [
     ('hub_upgrade.rs', '#[inline(never)]\nfn enter_paper_code(', '#[inline(never)]\npub(crate) fn enter_paper_code('),
     ('hub_bootstrap.rs', '    let status = state.hub_status(&mut ui.bus.board);\n    let main', '''\
     if ui.generation() < u32::MAX {
-        let _ = upgrade::enter_paper_code(ui, view, frame, events, exchange::CANCELLED);
+        let _ = upgrade::enter_paper_code(ui, view, frame, events, CANCELLED);
         update_mode::leave(ui, view, Some(frame), sdk, events, "Newt");
     }
     let status = state.hub_status(&mut ui.bus.board);
