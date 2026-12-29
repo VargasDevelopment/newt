@@ -1076,7 +1076,7 @@ SILENT_HELD_OFFER = (
     "Sync was silent about a place the page already shows",
 )
 UNCONFIRMED_PLACE_SYNCED = (
-    ("reader_image_hub_demo.rs", "Sat::Done(Some(Prompted::Retired(Saved::Saved(()))))) }", "Sat::Done(Some(Prompted::Retired(_)))) }"),
+    ("reader_image_hub_demo.rs", "matches!(prompted, Sat::Done(Some(Prompted::Retired(Saved::Saved(())))))", "matches!(prompted, Sat::Done(Some(Prompted::Retired(_))))"),
     "an unconfirmed place was reported as synced",
 )
 UNCONFIRMED_HISTORY_SYNCED = (
@@ -1090,8 +1090,8 @@ OLD_OFFER_SYNCED = (
     "code 18: the result is not the one shown without an offer",
 )
 ASK_ABOUT_THE_SHOWN_PAGE = (
-    ("reader_image_hub_demo.rs", "if !matches!(retired, Sat::Done(Some(Prompted::Ask(_)))) {",
-     "if matches!(retired, Sat::Done(Some(Prompted::Retired(_))) | Sat::Lost) {"),
+    ("reader_image_hub_demo.rs", "if !matches!(held, Sat::Done(Some(Prompted::Ask(_)))) {",
+     "if matches!(held, Sat::Done(Some(Prompted::Retired(_))) | Sat::Lost) {"),
     "code 16 unread: asked about a place the page already shows",
 )
 LOSE_INTERRUPTED_RESULT = (

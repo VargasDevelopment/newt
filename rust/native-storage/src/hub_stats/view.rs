@@ -29,6 +29,12 @@ pub struct View {
 }
 
 impl View {
+    /// A pre-retention lineage or an evicted hand-off can leave gaps in a
+    /// new collection. Never label less than this card's reading as synced.
+    pub(crate) fn complete(&self) -> bool {
+        self.native.iter().zip(self.through).all(|(native, through)| *native >= through)
+    }
+
     /// Add only reading beyond the origin's published high water, even on a
     /// stale clone. No merged value can be used as input to the next upload.
     pub fn apply(&self, now: Counts, imports: Counts) -> Counts {
@@ -117,18 +123,17 @@ pub fn load_view<N: Native>(
     {
         return None;
     }
-    // A pre-retention lineage or an evicted hand-off can leave gaps in a
-    // new collection. Never label less than this card's reading as synced.
-    if (0..2).any(|i| get32(&bytes, 68 + 4*i) < get32(&bytes, 76 + 4*i)) { return None; }
+    let view = View {
+        native: [get32(&bytes, 68), get32(&bytes, 72)],
+        through: [get32(&bytes, 76), get32(&bytes, 80)],
+        imports: [get32(&bytes, 84), get32(&bytes, 88)],
+    };
+    if !view.complete() { return None; }
     let head = open_roster_head(native, facts, state, collection, scratch)?;
     if bytes[..ID_BYTES] != identity(&head, &creator, origin) {
         return None;
     }
-    Some(View {
-        native: [get32(&bytes, 68), get32(&bytes, 72)],
-        through: [get32(&bytes, 76), get32(&bytes, 80)],
-        imports: [get32(&bytes, 84), get32(&bytes, 88)],
-    })
+    Some(view)
 }
 
 /// Add only reading beyond the origin's published high water, even on a

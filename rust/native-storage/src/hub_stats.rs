@@ -57,25 +57,33 @@ pub fn origin(creator: Creator, prior: Option<Origin>, random: [u8; 16]) -> Opti
 // Reading already shared with a clone. A verified hand-off bounds the
 // overlap even when the original kept reading. For an evicted origin the
 // file name survives, but its interval is unknown. Treat unknown as wholly
-// shared, including a missing pinned pack or failed lookup.
+// shared, including a missing pinned pack or failed lookup. `whole` turns
+// false when the card could not say.
 #[inline(never)]
-pub(crate) fn overlap(native: &mut impl Native, lineage: &Lineage, id: Origin, fence: pack::Fence) -> Option<Counts> {
+pub(crate) fn overlap(native: &mut impl Native, lineage: &Lineage, id: Origin, fence: pack::Fence, whole: &mut bool) -> Option<Counts> {
+    let mut known = |answer: Option<bool>| {
+        *whole &= answer.is_some();
+        answer
+    };
     if let Some(pair) = lineage.handoffs().find(|pair| pair.from.origin() == id) {
-        let start = pack::read(native, &pair.from)?;
-        let end = pack::read(native, &pair.to)?;
-        return Some(interval(start, end));
+        let start = pack::read(native, &pair.from);
+        let end = pack::read(native, &pair.to);
+        known(start.and(end).map(|_| true));
+        return Some(interval(start?, end?));
     }
-    if id != lineage.legacy().origin() && !pack::exists(native, id)? {
+    if id != lineage.legacy().origin() && !known(pack::exists(native, id))? {
         return Some([0; 2]);
     }
     // An idle replacement shares a fence with its successor, which can
     // itself become a hand-off. Legacy alone would match its own eviction.
-    if pack::matches(native, id, fence) == Some(true) {
+    if known(pack::matches(native, id, fence)) == Some(true) {
         return Some([0; 2]);
     }
     for pair in lineage.handoffs() {
-        if let Some(start) = pack::read_fence(native, &pair.from)
-            && pack::matches(native, id, start) == Some(true)
+        let start = pack::read_fence(native, &pair.from);
+        known(start.map(|_| true));
+        if let Some(start) = start
+            && known(pack::matches(native, id, start)) == Some(true)
         {
             return Some([0; 2]);
         }

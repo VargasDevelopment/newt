@@ -286,7 +286,7 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     room.turn.bucket[8..40].copy_from_slice(&head.head);
     // Suite 2 also carries the months behind the totals.
     let history = sync && suite2(room);
-    let whole = match &lineage {
+    let mut whole = match &lineage {
         Some(lineage) if sync => merge(card, lineage, room.turn.bucket, history).ok_or(Outcome::Unsaved)?,
         _ => true,
     };
@@ -299,8 +299,9 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     if let Some(lineage) = &lineage {
         let fence = pack::read_fence(card.native, lineage.fence()).ok_or(Outcome::Unsaved)?;
         let (view, place) = project(room.turn.bucket, lineage.origin(), fence.counts, |id| {
-            hub_stats::overlap(card.native, lineage, id, fence)
+            hub_stats::overlap(card.native, lineage, id, fence, &mut whole)
         });
+        whole &= view.complete();
         hub_stats::cache(card.native, card.facts, &head.head, lineage, view, room.roster.sector)
             .ok_or(Outcome::Unconfirmed)?;
         if history { history::update(link, card, stored, sign, head, lineage, place, room)?; }

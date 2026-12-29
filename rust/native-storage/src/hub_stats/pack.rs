@@ -113,20 +113,21 @@ fn encode(origin: Origin, fence: &Fence, mut write: impl FnMut(&[u8]) -> Option<
 
 // An idle move replaces the origin without queuing a hand-off. Verify
 // the entire old file against the known fence, never trust its contents.
+// None: the card could not say.
 pub(super) fn matches(native: &mut impl Native, id: Origin, fence: Fence) -> Option<bool> {
     let fence = fence.normalized();
     let expected = encode(id, &fence, |_| Some(()))?;
-    if read_fence(native, &expected).is_some_and(|got| got.same(fence)) {
+    if checked(native, &path(id)?, &expected)?.is_some_and(|got| got.same(fence)) {
         return Some(true);
     }
     if fence.month != MONTH_NONE {
         let legacy = Fence::counts_only(fence.counts);
         let expected = encode(id, &legacy, |_| Some(()))?;
-        if read_fence(native, &expected).is_some_and(|got| got.same(legacy)) {
+        if checked(native, &path(id)?, &expected)?.is_some_and(|got| got.same(legacy)) {
             return Some(true);
         }
     }
-    None
+    Some(false)
 }
 
 #[inline(never)]
@@ -152,24 +153,35 @@ pub(super) fn stage(native: &mut impl Native, facts: &mut StateFacts, origin: Or
 }
 
 pub(super) fn read_temp(native: &mut impl Native, pin: &PackRef) -> Option<Fence> {
-    checked(native, TEMP, pin)
+    checked(native, TEMP, pin)?
 }
 
 pub(crate) fn read_fence(native: &mut impl Native, pin: &PackRef) -> Option<Fence> {
-    checked(native, &path(pin.origin())?, pin)
+    checked(native, &path(pin.origin())?, pin)?
 }
 
 pub(crate) fn read(native: &mut impl Native, pin: &PackRef) -> Option<Counts> {
     read_fence(native, pin).map(|fence| fence.counts)
 }
 
-fn checked(native: &mut impl Native, name: &str, pin: &PackRef) -> Option<Fence> {
-    let fd = native.open(name, Open::SourceReadOnly).ok()?;
+/// Some(None): the whole file was read, or is missing, and is not `pin`.
+/// None: the card could not say.
+fn checked(native: &mut impl Native, name: &str, pin: &PackRef) -> Option<Option<Fence>> {
+    let fd = match native.open(name, Open::SourceReadOnly) {
+        Ok(fd) => fd,
+        Err(Error::Missing) => return Some(None),
+        Err(_) => return None,
+    };
+    let mut unread = false;
     let result = (|| {
-        let length = usize::try_from(native.fstat(fd).ok()?.size).ok()?;
+        let size = native.fstat(fd).inspect_err(|_| unread = true).ok()?.size;
+        let length = usize::try_from(size).ok()?;
         let entries = length.checked_sub(HEADER_BYTES + TRAILER_BYTES)? / ENTRY_BYTES;
         if entries > MAX_ENTRIES { return None; }
-        let mut read = |bytes: &mut [u8]| (native.read(fd, bytes) == Ok(bytes.len())).then_some(());
+        let mut read = |bytes: &mut [u8]| {
+            unread = native.read(fd, bytes) != Ok(bytes.len());
+            (!unread).then_some(())
+        };
         let mut header = [0; HEADER_BYTES];
         read(&mut header)?;
         let mut reader = PackReader::new(&header, length).ok()?;
@@ -198,5 +210,5 @@ fn checked(native: &mut impl Native, name: &str, pin: &PackRef) -> Option<Fence>
         Some(Fence { counts, month, buckets }.normalized())
     })();
     native.close(fd).ok()?;
-    result
+    (!unread).then_some(result)
 }

@@ -2,7 +2,7 @@
 //! Months of reading between Newts: the signed pass over the model Hub, the
 //! real SD router over crashable FAT, and the overlay the screens read.
 use super::*;
-use super::stats::{import_record, local, mount};
+use super::stats::{display, import_record, local, mount};
 use newt_core::{
     reading_history::ArchiveStatus,
     reading_stats::{
@@ -37,6 +37,17 @@ fn ledger(months: &[StatsMonth], sessions: u64, finished: u32) -> StatsLedger {
     let mut archives = RecoveredArchives::default();
     for &month in months { archives.observe(month); }
     seed_ledger_with_archives(&StatsSeed { sessions, finished_books: finished, ..StatsSeed::default() }, &archives)
+}
+
+/// The card calls that come before a pass, which finds the roster and the book.
+fn before_the_pass(reader: &mut Newt) {
+    let collection = reader.credentials.checkpoint.collection;
+    let mut card = hub_one_book::Card {
+        native: &mut reader.card.fat, facts: &mut reader.card.facts, state: STATE, lost: || false,
+        #[cfg(feature = "hub-adoption-bench")] after_rotation_sector: &mut || {},
+    };
+    let mut frame = vec![0xff; newt_core::frame::FRAME_BYTES];
+    assert!(hub_loan::network(&mut frame, |room| hub_one_book::ready(&mut card, &collection, &DIGEST, room).is_some()).unwrap());
 }
 
 /// What the card's own ledger and archives hold from now on.
@@ -428,13 +439,7 @@ fn every_card_cut_shows_whole_history_or_local_and_recovers() {
     let mut probe = Newt::new(&hub, 2);
     copy_card(&seen, &mut probe);
     let start = probe.card.model.steps;
-    let collection = probe.credentials.checkpoint.collection;
-    let mut card = hub_one_book::Card {
-        native: &mut probe.card.fat, facts: &mut probe.card.facts, state: STATE, lost: || false,
-        #[cfg(feature = "hub-adoption-bench")] after_rotation_sector: &mut || {},
-    };
-    let mut frame = vec![0xff; newt_core::frame::FRAME_BYTES];
-    assert!(hub_loan::network(&mut frame, |room| hub_one_book::ready(&mut card, &collection, &DIGEST, room).is_some()).unwrap());
+    before_the_pass(&mut probe);
     let ready = probe.card.model.steps - start;
     assert_eq!(probe.pass(&mut hub, None), UNSENT);
     assert_eq!(shown(&probe), new);
@@ -562,6 +567,83 @@ fn history_the_card_cannot_read_is_not_reported_synced() {
         damage(&mut main);
         assert!(!sync_reported(&mut main, &mut hub), "an unreadable {name} was reported as synced");
     }
+}
+
+/// One failed card call can cost a Sync its history, never its honesty. Cuts
+/// cover the writes.
+#[test]
+fn one_card_fault_never_reports_wrong_history_synced() {
+    const LANES: usize = 8;
+    std::thread::scope(|scope| for lane in 0..LANES {
+        // With the original on the Hub too, or alone: then nothing else there
+        // makes up for shared reading that this card gets wrong.
+        scope.spawn(move || for beside in [true, false] { fail_each_read(beside, lane, LANES); });
+    });
+}
+
+fn fail_each_read(beside: bool, lane: usize, lanes: usize) {
+    use model::{Effect, Fault, Op};
+    let mut hub = hub_of_two();
+    let (mut main, mut clone) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+    read(&mut main, &months(&SEASON[..2], NIGHT), 4, 1);
+    mount(&mut main, 1).unwrap();
+    read(&mut main, &months(&SEASON[..3], NIGHT), 5, 1);
+    copy_card(&main, &mut clone);
+    mount(&mut clone, 2).unwrap();
+    read(&mut main, &months(SEASON, NIGHT), 12, 3);
+    if beside { sync(&mut main, &mut hub); }
+    // An unrelated Newt read on a day that the clone holds from before its
+    // history began: taking that as shared would lose it here.
+    let mut other = Newt::new(&hub, 3);
+    let unrelated = [(DECEMBER - 5, 30, 600)];
+    read(&mut other, &[], 0, 0);
+    mount(&mut other, 3).unwrap();
+    read(&mut other, &months(&unrelated, NIGHT), 1, 0);
+    sync(&mut other, &mut hub);
+    let own = [(DECEMBER, 25, 900)];
+    read(&mut clone, &union(&[&SEASON[..3], &own]), 6, 1);
+    let (stats, history) = (hub.stats.clone(), hub.history.clone());
+    let copy = |hub: &Hub| {
+        let mut reader = Newt::new(hub, 2);
+        copy_card(&clone, &mut reader);
+        reader
+    };
+
+    let (mut ready, mut clean) = (copy(&hub), copy(&hub));
+    before_the_pass(&mut ready);
+    sync(&mut clean, &mut hub);
+    let whole = (shown(&clean), display(&mut clean));
+    assert_eq!(whole.0.months, union(&[if beside { SEASON } else { &SEASON[..3] }, &unrelated, &own]));
+    for (op, name) in [(Op::Open, "open "), (Op::Read, "read "), (Op::Fstat, "fstat "), (Op::Stat, "stat "), (Op::Close, "close ")] {
+        let calls = |reader: &Newt| reader.card.model.trace.iter().filter(|line| line.starts_with(name)).count() as u32;
+        for at in (calls(&ready) + 1..=calls(&clean)).skip(lane).step_by(lanes) {
+            (hub.stats, hub.history) = (stats.clone(), history.clone());
+            let mut reader = copy(&hub);
+            reader.card.model.faults.push(Fault::new(op, at, 1, Effect::Errno("EIO"), 0));
+            let mut report = PassReport::default();
+            let outcome = reader.pass_reported(&mut hub, None, &mut || 0, &mut report);
+            reader.card.model.faults.clear();
+            if outcome == UNSENT && report.history {
+                assert_eq!((shown(&reader), display(&mut reader)), whole, "failed {name}{at}, beside the original: {beside}");
+            }
+        }
+    }
+}
+
+/// A book marked finished before any reading is counted has no row yet.
+#[test]
+fn a_finished_book_without_reading_waits_for_the_first_reading() {
+    let mut hub = hub_of_two();
+    let (mut main, mut clean) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+    read(&mut main, &[], 0, 1);
+    mount(&mut main, 1).unwrap();
+    read(&mut clean, &[], 0, 0);
+    mount(&mut clean, 2).unwrap();
+    assert!(!sync_reported(&mut main, &mut hub), "an unsent finished book was reported as synced");
+    read(&mut main, &months(SEASON, NIGHT), 1, 1);
+    sync(&mut main, &mut hub);
+    sync(&mut clean, &mut hub);
+    assert_eq!(shown(&clean).ledger.books_finished(), 1);
 }
 
 #[test]

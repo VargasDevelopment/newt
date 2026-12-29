@@ -34,7 +34,7 @@ pub(super) fn mount(reader: &mut Newt, origin: u8) -> Option<Lineage> {
     hub_stats::mount(&mut reader.card.fat, &mut reader.card.facts, creator, |_| Origin::new([origin; 16]))
 }
 
-fn display(reader: &mut Newt) -> Option<[u32; 2]> {
+pub(super) fn display(reader: &mut Newt) -> Option<[u32; 2]> {
     let creator = hub_stats::creator(&reader.credentials.device)?;
     let mut medium = Mounted;
     let mut router = ReadingStateRouter::new(Mounted, &mut reader.card.facts, &mut medium, &mut reader.card.fat);
@@ -565,7 +565,9 @@ fn missing_oldest_handoff_falls_back_to_local_all_time() {
         local(&mut reader, u64::from(i)*60, u64::from(i));
         mount(&mut reader, i).unwrap();
     }
-    assert_eq!(reader.pass(&mut hub, None), UNSENT);
+    let mut report = hub_one_book::PassReport::default();
+    assert_eq!(reader.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+    assert!(!report.history, "reading that never reached the Hub was reported as synced");
     reader.boot();
     assert_eq!(display(&mut reader), None, "incomplete view displaced local All time");
 }

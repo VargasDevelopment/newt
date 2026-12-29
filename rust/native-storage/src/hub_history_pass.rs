@@ -310,7 +310,13 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
             Some(me) => if self.publish_months(me, fence)? { Own::Current }
                 else if self.work.row(me).is_some() { Own::Earlier }
                 else { Own::Unknown },
-            None if fence.counts == [0; 2] => Own::Current,
+            // No row: nothing counted yet. A book marked finished has no row
+            // to hang from before the first reading.
+            None if fence.counts == [0; 2] => {
+                let ledger = &mut self.work.ledger;
+                hub_stats::load_seeded_ledger(self.card.native, self.card.facts, &mut self.room.reply[..], ledger);
+                if ledger.as_ref().is_some_and(|ledger| ledger.books_finished() == 0) { Own::Current } else { Own::Earlier }
+            }
             None => Own::Unknown,
         };
         if crc32(&self.work.summary) != was {
