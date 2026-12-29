@@ -13,7 +13,7 @@ from host_common import native_fixture_root
 import page_turn_fixtures
 import preview_driver
 import rust_preview
-from a4_clock_update_test import OPEN_UPDATE, write_a4_world
+from a4_clock_update_test import retained_update, write_a4_world
 
 VCOM_SOURCE = ROOT / "rust/salamander/board/a4_vcom.rs"
 CONTROL_WRAPPER = """
@@ -151,7 +151,7 @@ def boot_order(firmware):
 
     with native_fixture_root() as world:
         write_a4_world(world, binary=firmware)
-        assert rust_preview.boot(firmware, world, OPEN_UPDATE, "power-on") == ("restart", [])
+        retained_update(world)
         preview_driver.write_conf(world, trace)
         assert rust_preview.boot(firmware, world, [], "software") == ("idle", [])
         rows = before_paint(world)

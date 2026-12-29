@@ -105,18 +105,20 @@ with no manifest: update mode lists up to three `*.bin` files other than
 `newt.bin` (no hidden files, names under 48 bytes). Erased padding after its
 image is dropped; any other trailing byte is refused.
 
-**Update mode is its own boot.** Settings → Update (or Wi-Fi) runs the
-reader's exit save; an unconfirmed save keeps Newt open. Then Newt writes a
-one-shot request into the empty SD-resume words in RTC memory and restarts
-(`rust/firmware/update_entry.rs`, `rust/core/src/update_mode_request.rs`).
-Startup takes it before any reading allocation (`update_boot::take` in
-`rust/firmware/app_startup.rs`). Every reset consumes it and only a software
-reset honors it, so a lost request just boots Newt. Update mode never
-returns: every exit restarts through `update_mode::leave`
-(`rust/firmware/update_mode.rs`), including ten idle minutes. Why: Wi-Fi and
-an open book do not both fit in the heap, a restart gives a clean heap, and
-secrets never meet a reading boot. Builds without the `wifi-update` feature
-have no update mode.
+**Entering and leaving Update.** Settings → Update, Settings → Wi-Fi and
+Quick Start Wi-Fi first save the reader's place. An unconfirmed save keeps
+Newt in the current menu. Installing an image always restarts into it.
+
+- On the X3, Newt writes a one-shot request in the empty RTC SD-resume
+  words and restarts. Startup consumes it before any reading allocation.
+  Only a software reset honors it. Leaving these pages restarts Newt.
+- On the A4, Newt closes the book source before opening the network pages
+  in the current boot. Back and ten idle minutes return to the calling
+  menu. Home returns to Home. After every scan or join, Newt checks that
+  the radio stopped, the driver and event loop shut down, the station
+  interface is gone, the flash fence is down and the frame and secrets
+  are clear. Uncertain cleanup forces a restart. Add books and Sync
+  still use separate boots.
 
 **How the installer writes** (`SlotInstaller`,
 `rust/core/src/slot_installer.rs`, one writer for every source):
@@ -161,9 +163,8 @@ written silently; a damaged one is replaced.
 
 ## Wi-Fi memory
 
-Newt links Wi-Fi for update mode only, and reading must not pay for it.
-Wi-Fi's static data lives in one range that every reading boot gives to the
-heap.
+The A4 keeps Wi-Fi memory available to the SDK. The X3 lends Wi-Fi's
+static data range to the heap on each reading boot as follows.
 
 - `tools/wifi-sections.py` derives Newt's `sections.ld` from the pinned
   ESP-IDF script (the first `-L` in `platformio-rust-app.ini` puts it ahead
@@ -221,7 +222,7 @@ the `phy` NVS namespace. So Newt fences flash while Wi-Fi may run.
 
 ## Wi-Fi setup
 
-Settings → Wi-Fi restarts into update mode on **Wi-Fi networks**, which
+Settings → Wi-Fi opens **Wi-Fi networks**, which
 scans as it opens. An open network (`WIFI_AUTH_OPEN` only) saves at once; a
 secured one asks for its password (Save from 8 characters). A saved network
 adds **Test** and **Forget** rows.
@@ -260,19 +261,20 @@ Then a full teardown. Check uses the same join.
 
 **Keeping the password out of output.** The password and key live in
 `SecretBytes` (`rust/firmware/wifi_secrets.rs`): pinned, no Clone, Copy,
-Default or formatting, wiped in place with volatile stores. A join copies
-the password into the driver's config and wipes both buffers before the
-driver starts. Every exit runs `update_mode::leave`, which empties the
-driver's config, stops Wi-Fi and wipes the password and entropy pool before
-the restart: `esp_restart` runs no destructor, and RAM survives it. DEV rows
+Default or formatting, wiped in place with volatile stores. A join wipes the password after preparing
+the station config and wipes that staging buffer after applying it. Before
+stopping the radio, Newt replaces the driver's config with an empty one.
+The A4 checks the result before allowing another operation. Leaving the
+page clears the password and entropy pool before returning or restarting.
+DEV rows
 carry codes and counts only; DEV FRAME refuses the networks and password
 pages.
 
 **Crash dumps and panic output.** A crash could copy a secret into the
 coredump partition or onto the console. One fail-closed word, `crashOutput`
 in `rust/firmware/native/crash_output.h`, decides: RAM-bearing output passes
-only while it holds exactly `0x52454144`. A reading boot sets it once update
-mode is ruled out (`nb_allow_reading_crash_output`,
+only while it holds exactly `0x52454144`. Only a boot that cannot enter Wi-Fi
+sets it (`nb_allow_reading_crash_output`,
 `rust/firmware/app_startup.rs`); nothing clears it. The gates sit on the
 console's channels, not on each printer:
 
@@ -400,9 +402,9 @@ idle logical frame to mbedTLS during a session
 If a block is still held after the last session, update mode restarts.
 The A4 uses the SDK allocator throughout.
 
-**A4 frontlight.** Wi-Fi and Update restore the saved light at startup
-and switch it off before restarting. Set the level before entering either
-menu. The drawer belongs to the reading boot. Update mode has its own
+**A4 frontlight.** Wi-Fi and Update keep the current light level and
+switch the light off before a restart. Set the level before entering either
+menu. The drawer stays in the reading UI. Update mode has its own
 touch targets, keeps queued taps live while typing a password and gives
 the network check exclusive use of the frame.
 

@@ -223,7 +223,7 @@ fn note<'a>(state: &State, facts: &Facts, row: Row, show_focus: bool, scratch: &
     if !show_focus { return None; }
     match row {
         Row::Card(_) => Some(b"Change it in a book's Reading settings."),
-        Row::SetUpWifi | Row::ChangeWifi => Some(b"Newt restarts to set up Wi-Fi, then comes back here."),
+        Row::SetUpWifi | Row::ChangeWifi => Some(newt_core::settings_contract::NETWORK_HELP.quick),
         Row::Skip if state.step == Step::Wifi => Some(b"Set it up later in Settings, Wi-Fi."),
         _ => None,
     }

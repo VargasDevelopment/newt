@@ -11,7 +11,7 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
 import host_common
 import preview_driver
 import rust_preview
-from a4_clock_update_test import write_a4_world
+from a4_clock_update_test import screen, write_a4_world
 from a4_touch_journey_test import SETTINGS_Y, panel_tap, usb_input, usb_replies
 
 
@@ -38,7 +38,7 @@ BACK = (76, 112)
 def typed(firmware, taps, **conf):
     """The saved network record, save lines, and serial after `taps` on the keyboard."""
     with host_common.native_fixture_root() as world:
-        write_a4_world(world, binary=firmware, extra_conf=conf)
+        write_a4_world(world, binary=firmware, extra_conf=from_settings(conf))
         taps = (*TO_PASSWORD, *taps)
         (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in (panel_tap(*t) for t in taps)))
         _, serial = rust_preview.run(firmware, world, list(range(10, 10 + len(taps))))
@@ -56,30 +56,30 @@ def save_password(firmware):
     print("PASS A4 Wi-Fi keyboard: Shift, ?123, Del, Space and Save by touch; Save waits for 8 characters")
 
 
+def from_settings(conf):
+    """Home and Settings each consume one tap and one refresh before the network page."""
+    return {key: value + 2 if key in ("touch.queue", "refresh.press", "refresh.touch") else value
+            for key, value in conf.items()}
+
+
 def boot_wifi_samples(firmware, world, samples, **conf):
-    """Open Wi-Fi from Settings, then run the update-mode boot with raw `samples` and `conf`.
-    Clears `card-trace.txt` before the update-mode boot so panel traces belong solely to it."""
     write_a4_world(world, binary=firmware)
-    open_taps = TO_PASSWORD[:2]
-    (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in (panel_tap(*t) for t in open_taps)))
-    reason, left = rust_preview.boot(firmware, world, [10, 11], "power-on")
-    assert reason == "restart" and not left, "Wi-Fi row did not restart into update mode"
-    trace = world / "card-trace.txt"
-    if trace.exists():
-        trace.unlink()
-    preview_driver.write_conf(world, conf)
+    preview_driver.fresh(world)
+    (world / "card-trace.txt").unlink(missing_ok=True)
+    preview_driver.write_conf(world, from_settings(conf))
+    samples = [panel_tap(*t) for t in TO_PASSWORD[:2]] + samples
     (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in samples))
-    return rust_preview.boot(firmware, world, list(range(10, 10 + len(samples))), "software")
+    return rust_preview.boot(firmware, world, list(range(10, 10 + len(samples))), "power-on")
 
 
 def boot_wifi(firmware, world, taps, **conf):
-    """Open Wi-Fi from Settings, then run the update-mode boot with `taps` and `conf`."""
+    """Open Wi-Fi from Settings, then exercise the page with `taps` and `conf`."""
     return boot_wifi_samples(firmware, world, [panel_tap(*t) for t in taps], **conf)
 
 
 def trace_modes(world):
     trace = (world / "card-trace.txt").read_text()
-    return [op for line in trace.splitlines() if line and (op := line.split()[0]).startswith("binary-")]
+    return [op for line in trace.splitlines() if line and (op := line.split()[0]).startswith("binary-")][2:]
 
 
 def typing_modes(repaints):
@@ -90,7 +90,7 @@ def typing_modes(repaints):
 
 
 def password_refresh_modes(firmware, digits, **conf):
-    """Run Wi-Fi password entry with `digits` and return `(saved_bytes, update_boot_modes)`."""
+    """Run Wi-Fi password entry with `digits` and return `(saved_bytes, network_modes)`."""
     with host_common.native_fixture_root() as world:
         taps = (TO_PASSWORD[2], *digits)
         boot_wifi(firmware, world, taps, **{"card.trace": "panel", "card.trace.panel": 1, **conf})
@@ -102,7 +102,7 @@ def password_refresh_modes(firmware, digits, **conf):
 
 
 def fast_typing(firmware):
-    # In the update-mode boot: tap 1 opens Password (refresh 3), tap 2 is "1" (refresh 4),
+    # In the network page: tap 1 opens Password (refresh 3), tap 2 is "1" (refresh 4),
     # and tap 3 is "2". When "2" is already queued behind "1" (`touch.queue=2`), both
     # coalesce into one fast repaint (10 fast typing repaints for 11 digits). When "2"
     # arrives during refresh 4 (`refresh.touch=4`), it paints next (11 fast typing repaints).
@@ -171,7 +171,7 @@ def burst_stops_on_exit_and_power(firmware):
         samples = [panel_tap(*TO_PASSWORD[2]), panel_tap(*key(60, 0)), panel_tap(*key(108, 0)), HOME_KEY]
         reason, left = boot_wifi_samples(firmware, world, samples, **{"touch.queue": 2, "touch.queue.count": 2})
         serial = (world / "serial.log").read_text()
-        assert reason == "restart" and not left and "Newt restarting into Newt" in serial, \
+        assert reason == "idle" and not left and screen(world) == "0", \
             "burst ending in Home did not leave update mode cleanly"
         assert SAVE_LINE not in serial, "burst ending in Home unexpectedly saved a network"
 
@@ -183,7 +183,7 @@ def burst_stops_on_exit_and_power(firmware):
             "refresh.touch": 9, "touch.queue": 8, "touch.queue.count": 2,
         })
         serial = (world / "serial.log").read_text()
-        assert reason == "restart" and "Newt restarting into Newt" in serial, \
+        assert reason == "idle" and screen(world) == "2", \
             "Power queued alongside a burst did not leave update mode"
         assert SAVE_LINE not in serial, "queued burst bypassed Power priority and saved the network"
     print("PASS A4 Wi-Fi keyboard: queued burst stops on Back and Home; physical Power keeps priority")
@@ -271,20 +271,17 @@ def layout_flip_retires(firmware):
 
 
 def boot_update(firmware, world, update, taps, **conf):
-    """Open Update from Settings, then run the update-mode boot with `taps` and `conf`."""
+    """Open Update from Settings, then exercise the page with `taps` and `conf`."""
     rust_preview.run(firmware, world, preview_driver.SKIP_QUICK_START)
     preview_driver.update_fixtures.write(world, update=update, a4=True)
-    open_taps = ((440, 658), (220, SETTINGS_Y["Update"]))
-    (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in (panel_tap(*t) for t in open_taps)))
-    reason, left = rust_preview.boot(firmware, world, [10, 11], "power-on")
-    assert reason == "restart" and not left, "Update row did not restart into update mode"
-    preview_driver.write_conf(world, conf)
+    taps = ((440, 658), (220, SETTINGS_Y["Update"]), *taps)
+    preview_driver.write_conf(world, from_settings(conf))
     (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in (panel_tap(*t) for t in taps)))
-    return rust_preview.boot(firmware, world, list(range(10, 10 + len(taps))), "software")
+    return rust_preview.boot(firmware, world, list(range(10, 10 + len(taps))), "power-on")
 
 
 def update_list_continuity(firmware):
-    # In the update-mode boot, refresh 1 paints UpdatePage::List, and refresh 2
+    # In the network page, refresh 1 paints UpdatePage::List, and refresh 2
     # is the repaint caused by tapping the offer at (220, 180).
     # On UpdatePage::List, tapping an unselectable (older) offer repaints the
     # refusal note in place: a follow-up tap on Back made during refresh 2 must
@@ -292,7 +289,7 @@ def update_list_continuity(firmware):
     with host_common.native_fixture_root() as world:
         reason, left = boot_update(firmware, world, "older", ((220, 180), BACK), **{"refresh.touch": 2})
         serial = (world / "serial.log").read_text()
-        assert reason == "restart" and not left and "Newt restarting into Newt" in serial, \
+        assert reason == "idle" and not left and screen(world) == "2", \
             "Update List refusal repaint dropped follow-up Back tap during refresh"
 
     # Cross-page transition: UpdatePage::List -> Confirm (newer offer with another
@@ -313,15 +310,11 @@ def networks_focus_continuity(firmware):
     # refresh 3 must still land and return to Newt.
     with host_common.native_fixture_root() as world:
         write_a4_world(world, binary=firmware)
-        open_taps = ((440, 658), (220, SETTINGS_Y["Wifi"]))
-        (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in (panel_tap(*t) for t in open_taps)))
-        reason, left = rust_preview.boot(firmware, world, [10, 11], "power-on")
-        assert reason == "restart" and not left, "Wi-Fi row did not restart into update mode"
-        preview_driver.write_conf(world, {"refresh.touch": 3})
-        (world / "touch.txt").write_text(f"{panel_tap(*BACK)[0]} {panel_tap(*BACK)[1]} {panel_tap(*BACK)[2]}\n")
-        reason, left = rust_preview.boot(firmware, world, [5, 10], "software")
-        serial = (world / "serial.log").read_text()
-        assert reason == "restart" and not left and "Newt restarting into Newt" in serial, \
+        taps = (*TO_PASSWORD[:2], BACK)
+        preview_driver.write_conf(world, from_settings({"refresh.touch": 3}))
+        (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in (panel_tap(*t) for t in taps)))
+        reason, left = rust_preview.boot(firmware, world, [10, 11, 5, 12], "power-on")
+        assert reason == "idle" and not left and screen(world) == "2", \
             "Networks in-place focus repaint dropped follow-up Back tap during refresh"
     print("PASS A4 Wi-Fi Networks: in-place focus repaint preserves follow-up tap during refresh")
 
@@ -330,16 +323,14 @@ def usb_keyboard(firmware):
     with host_common.native_fixture_root() as world:
         write_a4_world(world, binary=firmware)
         preview_driver.fresh(world)
-        usb_input(world, ["TAP 440 658", f"TAP 220 {SETTINGS_Y['Wifi']}"])
-        assert rust_preview.boot(firmware, world, [], "power-on") == ("restart", [])
-        preview_driver.fresh(world)
-        usb_input(world, ["TAP 220 237", "FRAME", "TAP 60 495", "TAP 76 112"])
-        assert rust_preview.boot(firmware, world, [], "software") == ("idle", [])
+        usb_input(world, ["TAP 440 658", f"TAP 220 {SETTINGS_Y['Wifi']}", "TAP 220 237",
+                          "FRAME", "TAP 60 495", "TAP 76 112"])
+        assert rust_preview.boot(firmware, world, [], "power-on") == ("idle", [])
         replies = usb_replies((world / "serial.log").read_text())
-        assert replies[2] == ["ERROR no-frame"], "USB exposed a private frame"
-        for i in (1, 3, 4):
+        assert replies[4] == ["ERROR no-frame"], "USB exposed a private frame"
+        for i in (1, 2, 3, 5, 6):
             assert replies[i][:2] == ["ACCEPTED", "CONSUMED"] and replies[i][2].startswith("RENDER_RETURN ")
-    print("PASS USB A4 separate Wi-Fi boot accepts keyboard taps and keeps FRAME private")
+    print("PASS USB A4 Wi-Fi page accepts keyboard taps and keeps FRAME private")
 
 
 CONTROL_PARTS = ("1/2", "2/2")

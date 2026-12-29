@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
-//! Update-mode entry guard and reboot request handoff. Product callers lend the actual
-//! reader exit and restart ports to the separate update boot.
+//! Save the reader before handing off to the input loop or a separate boot.
 #![forbid(unsafe_code)]
 use newt_c3_board::retained::RetainedError;
 use newt_core::{app::{self, Action, AppState, DevicePage, Screen, SettingsNotice, SettingsRow},
     update_mode_request::UpdateModeRequest};
 use newt_core::save_notice::SaveOutcome;
 
-/// Actual reader exit, existing retained-word request and nonreturning restart.
-/// No default implementation and no durable/selection/controller owner here.
+/// Save before either scheduling the page or setting a retained request.
 pub trait Ports {
     fn save(&mut self) -> SaveOutcome;
+    #[cfg(all(feature = "a4", feature = "wifi-update"))]
+    fn schedule(&mut self, page: UpdateModeRequest);
     fn request(&mut self, page: UpdateModeRequest) -> Result<(), RetainedError>;
     fn restart(&mut self, into: &'static str) -> !;
 }
@@ -20,6 +20,13 @@ pub fn enter_update_mode(ports: &mut impl Ports, page: UpdateModeRequest,
     #[cfg(feature = "wifi-update")]
     {
         if ports.save() == SaveOutcome::Unconfirmed { return Ok(false); }
+        #[cfg(feature = "a4")]
+        if newt_c3_board::wifi_session::IN_PROCESS
+            && matches!(page, UpdateModeRequest::Wifi | UpdateModeRequest::QuickStartWifi | UpdateModeRequest::Update)
+        {
+            ports.schedule(page);
+            return Ok(true);
+        }
         ports.request(page)?;
         ports.restart(into)
     }

@@ -19,21 +19,35 @@ static unsigned scans, ps_off_calls, joins;
 static struct { char name[33]; int32_t rssi; uint8_t open; } heard[16];
 static unsigned heard_count, heard_next;
 
-void newt_wifi_fence(uint8_t raised) { fenced = raised != 0; }
+void newt_wifi_fence(uint8_t raised) { fenced = raised || preview_conf_is("wifi.fail", "fence"); }
 uint8_t newt_wifi_fenced(void) { return fenced; }
 /* The NVS guard's two refusal counters; the host store never refuses. */
 void newt_wifi_refusals(uint8_t *out) { out[0] = 0; out[1] = 0; }
 void newt_wifi_silence_log(void) { logs_silenced = 1; }
 int32_t newt_wifi_create_loop(void) { return 0; }
-int32_t newt_wifi_delete_loop(void) { return 0; }
-int32_t newt_wifi_init_no_nvs(void) { return 0; }
+int32_t newt_wifi_delete_loop(void) {
+    preview_update_trace("wifi", "delete");
+    return preview_conf_is("wifi.fail", "loop") || preview_conf_is("wifi.fail", "netif") ? -1 : 0;
+}
+int32_t newt_wifi_init_no_nvs(void) { return preview_conf_is("wifi.fail", "init") ? -1 : 0; }
 void newt_wifi_usb_bbpll(void) {}
 int32_t newt_wifi_storage_ram(void) { return 0; }
 int32_t newt_wifi_mode_station(void) { return 0; }
 int32_t newt_wifi_start(void) { wifi_started = 1; return 0; }
-int32_t newt_wifi_stop(void) { wifi_started = 0; return 0; }
-int32_t newt_wifi_deinit(void) { return 0; }
-int32_t newt_wifi_clear_config(void) { return 0; }
+int32_t newt_wifi_stop(void) {
+    preview_update_trace("wifi", "stop");
+    if (preview_conf_is("wifi.fail", "stop")) return -1;
+    wifi_started = 0;
+    return 0;
+}
+int32_t newt_wifi_deinit(void) {
+    preview_update_trace("wifi", "deinit");
+    return preview_conf_is("wifi.fail", "deinit") ? -1 : 0;
+}
+int32_t newt_wifi_clear_config(void) {
+    preview_update_trace("wifi", "wipe");
+    return preview_conf_is("wifi.fail", "wipe") ? -1 : 0;
+}
 int32_t nb_wifi_power_save_off(void) {
     if (!wifi_started) return -1;
     ps_off_calls++;
@@ -128,7 +142,11 @@ int32_t newt_wifi_join_register_ip(void *scope) { (void)scope; return 0; }
 void newt_wifi_join_prepare(void *scope, const uint8_t *name, const uint8_t *password, size_t size) {
     (void)scope; (void)name; (void)password; (void)size;
 }
-int32_t newt_wifi_join_set_config(void *scope) { (void)scope; return 0; }
+int32_t newt_wifi_join_set_config(void *scope) {
+    (void)scope;
+    preview_update_trace("wifi", "configure");
+    return 0;
+}
 void newt_wifi_join_wipe_config(void *scope) { (void)scope; }
 /* Pinned IDF reasons the firmware classifies: 15 4WAY_HANDSHAKE_TIMEOUT
  * (wrong password), 201 NO_AP_FOUND, 2 AUTH_EXPIRE (other failure). A timeout
@@ -159,7 +177,7 @@ uint8_t newt_wifi_join_addressed(void *scope) { (void)scope; return join.address
 uint16_t newt_wifi_join_reason(void *scope) { (void)scope; return join.reason; }
 uint8_t newt_wifi_join_connected(void *scope) { (void)scope; return join.connected; }
 int32_t newt_wifi_disconnect(void) { join.connected = join.addressed = 0; return 0; }
-void newt_wifi_join_destroy_station(void *scope) { (void)scope; join.station = 0; }
+void newt_wifi_join_destroy_station(void *scope) { (void)scope; if (join.station) preview_update_trace("wifi", "destroy"); join.station = 0; }
 int32_t newt_wifi_join_unregister_ip(void) { return 0; }
 int32_t newt_wifi_join_unregister_wifi(void) { return 0; }
 

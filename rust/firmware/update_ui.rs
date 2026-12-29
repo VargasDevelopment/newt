@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The selected update boot's actual clock, input and completed publication.
+//! The network pages' live clock, input and completed publication.
 //! Parts lends these owners while the same Board serves partition progress.
 #![forbid(unsafe_code)]
 use crate::{app_image::Events, app_runtime::{display::{self, DisplayReceipt}, run_loop::ImageError},
@@ -43,7 +43,13 @@ pub trait TargetPage {
     fn draw(&self, bar: &newt_system_ui::SystemBar, frame: &mut Frame, targets: impl newt_system_ui::HitTargetSink);
 }
 
-pub struct ModeUi<'sdk> {
+#[cfg(feature = "a4")]
+mod visit;
+
+pub type ModeUi<'sdk> = NetworkUi<'static, 'sdk>;
+
+pub struct NetworkUi<'io, 'sdk> {
+    lifetime: core::marker::PhantomData<&'io mut ()>,
     pub bus: BoardBus<'sdk, SerialConsole>,
     #[cfg(feature = "a4")]
     pub light: newt_core::frontlight::Runtime,
@@ -52,16 +58,16 @@ pub struct ModeUi<'sdk> {
     displayed: DisplayReceipt,
     budget: UiRefresh,
     hardware: HardwareReader<'sdk>,
-    #[cfg(all(feature = "dev-usb", not(feature = "hub")))]
+    #[cfg(all(feature = "dev-usb", not(any(feature = "hub", feature = "a4"))))]
     bridge: Bridge,
-    #[cfg(all(feature = "hub", feature = "dev-usb"))]
-    bridge: &'static mut Bridge,
+    #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))]
+    bridge: &'io mut Bridge,
     #[cfg(feature = "dev-usb")]
     link: newt_core::dev_link::LinkWatch,
-    #[cfg(all(feature = "dev-usb", not(feature = "hub")))]
+    #[cfg(all(feature = "dev-usb", not(any(feature = "hub", feature = "a4"))))]
     panels: PanelRing,
-    #[cfg(all(feature = "hub", feature = "dev-usb"))]
-    panels: &'static mut PanelRing,
+    #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))]
+    panels: &'io mut PanelRing,
     #[cfg(feature = "dev-usb")]
     fingerprint: u64,
     /// Read once by the Update page, before its radio; None on Hub pages.
@@ -69,16 +75,16 @@ pub struct ModeUi<'sdk> {
     pub saved_hub: Option<newt_sdk_heap::Fixed<newt_native_storage::hub_state_probe::SavedHub>>,
 }
 
-impl<'sdk> ModeUi<'sdk> {
+impl<'io, 'sdk> NetworkUi<'io, 'sdk> {
     /// Stops the image if the hardware reader fails, as its one caller did.
     /// Returning `Self`, not a Result, lets it be built straight into
     /// run_update's slot: unwrapping a Result kept a second ~1 KB copy in that
     /// frame for the whole update boot (#170).
     #[inline(never)]
     pub fn new(board: Board<'sdk>, log: SerialConsole, probe: &Probe,
-        #[cfg(all(feature = "hub", feature = "dev-usb"))]
+        #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))]
         bridge: &'static mut core::mem::MaybeUninit<Bridge>,
-        #[cfg(all(feature = "hub", feature = "dev-usb"))]
+        #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))]
         panels: &'static mut core::mem::MaybeUninit<PanelRing>,
     ) -> Self {
         let hardware = board.hardware_reader();
@@ -90,15 +96,15 @@ impl<'sdk> ModeUi<'sdk> {
         let fingerprint = crate::app_dev::fingerprint(&mut hardware);
         let mut info = DeviceInfo::default();
         info.panel = Some(crate::app_runtime::info::panel_label(probe));
-        Self { bus: BoardBus { board, log }, clock: HomeClockSource::new(), info,
+        Self { lifetime: core::marker::PhantomData, bus: BoardBus { board, log }, clock: HomeClockSource::new(), info,
             displayed: DisplayReceipt::default(), budget: UiRefresh::default(), hardware,
             #[cfg(feature = "a4")] light: newt_core::frontlight::Runtime::new(),
-            #[cfg(all(feature = "dev-usb", not(feature = "hub")))] bridge: Bridge::new(boot),
-            #[cfg(all(feature = "hub", feature = "dev-usb"))]
+            #[cfg(all(feature = "dev-usb", not(any(feature = "hub", feature = "a4"))))] bridge: Bridge::new(boot),
+            #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))]
             bridge: crate::reading_storage::initialize(bridge, || Bridge::new(boot)),
             #[cfg(feature = "dev-usb")] link: newt_core::dev_link::LinkWatch::default(),
-            #[cfg(all(feature = "dev-usb", not(feature = "hub")))] panels: PanelRing::default(),
-            #[cfg(all(feature = "hub", feature = "dev-usb"))]
+            #[cfg(all(feature = "dev-usb", not(any(feature = "hub", feature = "a4"))))] panels: PanelRing::default(),
+            #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))]
             panels: crate::reading_storage::initialize(panels, PanelRing::default),
             #[cfg(feature = "dev-usb")] fingerprint,
             #[cfg(all(feature = "hub", feature = "dev-usb"))] saved_hub: None }
@@ -130,7 +136,7 @@ impl<'sdk> ModeUi<'sdk> {
     pub fn begin_clock(&mut self) { self.clock.begin_reader(&mut self.bus, Some(read_board_clock)); }
 
     pub fn with_parts<R>(&mut self, work: impl FnOnce(&mut Board<'sdk>, &mut Parts<'_, 'sdk>) -> R) -> R {
-        let Self { bus, clock, info, displayed, budget, hardware,
+        let Self { lifetime: _, bus, clock, info, displayed, budget, hardware,
             #[cfg(feature = "a4")] light: _,
             #[cfg(feature = "dev-usb")] bridge,
             #[cfg(feature = "dev-usb")] link,
@@ -517,8 +523,7 @@ impl Parts<'_, '_> {
             events.task.gate().with_pending(|pending| self.bridge.drain_pending(pending));
             let free_heap = self.hardware.free_heap_bytes()?;
             let largest = self.hardware.largest_heap_block_bytes()?;
-            // Frozen globals remain on Home with no reader/evidence/catalog
-            // constructed in this boot. Update never introduces a DEV screen.
+            // Network pages publish no reading diagnostics or catalog.
             #[cfg(feature = "hub")]
             let (paged, logical) = (!self.joining, logical.filter(|_| !self.joining));
             #[cfg(not(feature = "hub"))]

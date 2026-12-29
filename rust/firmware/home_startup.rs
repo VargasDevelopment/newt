@@ -172,6 +172,8 @@ pub struct HomeRuntime<'sdk, L, N, P> {
     /// The A4 frontlight, driven from its durable record before input starts.
     #[cfg(feature = "a4")]
     pub light: newt_core::frontlight::Runtime,
+    #[cfg(all(feature = "a4", feature = "wifi-update"))]
+    pub network: newt_core::update_mode_request::UpdateModeRequest,
 }
 impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
     pub fn start(bus: BoardBus<'sdk, L>, nvs: N, card: P) -> Self {
@@ -192,6 +194,8 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
             card,
             #[cfg(feature = "a4")]
             light: newt_core::frontlight::Runtime::new(),
+            #[cfg(all(feature = "a4", feature = "wifi-update"))]
+            network: Default::default(),
         };
         home.begin();
         home

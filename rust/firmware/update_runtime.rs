@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Required effects for the separate update boot. No reading owner, input
+//! Required effects for the network pages. No reading owner, input
 //! task, radio, TLS heap or credential backing is constructed by this module.
 #![forbid(unsafe_code)]
 use core::ffi::CStr;

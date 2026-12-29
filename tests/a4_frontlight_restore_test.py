@@ -12,7 +12,7 @@ import host_common
 import preview_driver
 import rust_preview
 from gate_tier import negative_controls
-from a4_clock_update_test import BACK, CONFIRM, OPEN_UPDATE, settings_row
+from a4_clock_update_test import BACK, CONFIRM, OPEN_UPDATE, retained_update, settings_row
 from a4_touch_journey_test import panel_tap
 
 NEXT, POWER = 3, 6
@@ -115,10 +115,8 @@ def check_update(firmware, world):
         (wifi, [nwtl(1, 80, 70, damaged=True)], None, None),
         (OPEN_UPDATE, [on], "absent", None),
     ):
-        # Stop at the real reset. Give the next process different NVS and
-        # discard the reading boot's pin trace so it cannot satisfy this test.
-        prepare(world, [off if expected else on])
-        assert rust_preview.boot(firmware, world, entry, "power-on") == ("restart", [])
+        # Legacy separate boots still need their own cold restore.
+        retained_update(world, wifi=entry == wifi)
         folder = prepare(world, slots, fault)
         assert rust_preview.boot(firmware, world, [], "software") == ("idle", [])
         log = (world / "serial.log").read_text()
@@ -129,8 +127,12 @@ def check_update(firmware, world):
             return "retry" if fault == "flaky" else "restore"
         assert [p.read_bytes() for p in sorted(folder.glob("slot*"))] == slots
 
-    prepare(world, [on])
-    assert rust_preview.boot(firmware, world, OPEN_UPDATE, "power-on") == ("restart", [])
+    for entry in (OPEN_UPDATE, wifi):
+        prepare(world, [on])
+        assert rust_preview.boot(firmware, world, [*entry, BACK], "power-on") == ("idle", [])
+        assert "Newt update mode start:" in (world / "serial.log").read_text()
+        assert light(world)[0] == WARM_80, "in-process visit lost the saved light"
+    retained_update(world)
     prepare(world, [on])
     assert rust_preview.boot(firmware, world, [BACK], "software") == ("restart", [])
     state, writes = light(world)

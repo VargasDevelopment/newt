@@ -3,7 +3,7 @@
 //! loans between SDK partition calls. Only its frozen uncertainty byte lives
 //! for the boot; the three-sector allocation lives for one install.
 #![forbid(unsafe_code)]
-use crate::{app_image::Events, update_runtime::UpdateView, update_ui::ModeUi};
+use crate::{app_image::Events, update_runtime::UpdateView, update_ui::NetworkUi};
 use newt_c3_board::{Error, image::ImagePartitions};
 use newt_core::{frame::Frame, update_card::{CardImage, Yield, slot_installer::{
     InstallIssue, Ports, SlotInstaller, SECTOR_BYTES, identity::{OtaRecord, OTA_SECTOR_BYTES}, selection::OtaFlash}}};
@@ -11,11 +11,11 @@ use newt_device_ui::update::{self, UpdatePage};
 use newt_native_io::UpdateFiles;
 use newt_sdk_heap::Bytes;
 
-pub struct Installer { selection_unconfirmed: bool }
+pub struct Installer { pub(crate) selection_unconfirmed: bool }
 impl Installer {
     pub const fn new() -> Self { Self { selection_unconfirmed: false } }
 
-    pub fn install(&mut self, ui: &mut ModeUi<'_>, view: &mut UpdateView<'_>, logical: &mut Frame,
+    pub fn install(&mut self, ui: &mut NetworkUi<'_, '_>, view: &mut UpdateView<'_>, logical: &mut Frame,
         events: &mut Events<'_, '_>, radio_on: bool,
     ) -> Result<InstallIssue, Error> {
         ui.paint_retiring(view, Some(logical), radio_on, events.control)?;

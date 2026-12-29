@@ -17,7 +17,7 @@ unsafe extern "C" {
 /// (`entry.cpp::nb_withhold_console`).
 ///
 /// # Safety
-/// Call once as the first step of the update-mode boot on the sole firmware
+/// Call once at startup on a boot that can open Wi-Fi, on the sole firmware
 /// startup thread, before Wi-Fi or other update-mode code can write to or open
 /// console VFS paths (which `withholdConsole` redirects and unregisters).
 /// Inlined directly into `run_update` so the linked crash-output gate verifies
