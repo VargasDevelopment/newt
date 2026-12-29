@@ -73,9 +73,11 @@ fn validate(bytes: &Bucket) -> Option<()> {
     Some(())
 }
 
-fn merge<N: Native>(card: &mut Card<'_, N>, lineage: &Lineage, bytes: &mut Bucket, history: bool) -> Option<()> {
+/// Raise the shared totals to the card's own. False: the card holds an
+/// import that could not be read, and the rest is there.
+fn merge<N: Native>(card: &mut Card<'_, N>, lineage: &Lineage, bytes: &mut Bucket, history: bool) -> Option<bool> {
     let local = hub_stats::local(card.native, card.facts)?;
-    let imported = hub_stats::imports(card.native, card.facts);
+    let (imported, whole) = hub_stats::imports(card.native, card.facts);
     if card.facts.barrier_owed() { return None; }
     absorb(&mut bytes[40..48], pack::read(card.native, lineage.legacy())?);
     absorb(&mut bytes[48..56], imported);
@@ -92,7 +94,8 @@ fn merge<N: Native>(card: &mut Card<'_, N>, lineage: &Lineage, bytes: &mut Bucke
     }
     let fence = pack::read(card.native, lineage.fence())?;
     // Months from before the fence need a row to hang from as well.
-    publish(bytes, lineage.origin(), fence, local, history && fence != [0; 2])
+    publish(bytes, lineage.origin(), fence, local, history && fence != [0; 2])?;
+    Some(whole)
 }
 
 /// Where this card stands among the directory's rows.
@@ -101,12 +104,19 @@ struct Place {
     me: Option<usize>,
     /// The other rows whose reading this card may already hold, one bit each.
     inside: u32,
+    /// The directory lacks some of this card's reading.
+    short: bool,
 }
 
 // Membership and Sync project the same confirmed directory. A card's fence
 // can include more history than its surviving rows in a fresh collection.
-fn project(bytes: &Bucket, origin: Origin, fence: Counts, mut overlap: impl FnMut(Origin) -> Option<Counts>) -> (View, Place) {
+// `legacy`: this card's own part of the directory's legacy counts, which are
+// the largest of any card's and so cannot say what this card has sent.
+fn project(bytes: &Bucket, origin: Origin, fence: Counts, legacy: Counts,
+    mut overlap: impl FnMut(Origin) -> Option<Counts>,
+) -> (View, Place) {
     let mut own: Counts = core::array::from_fn(|i| get32(bytes, 40 + 4*i));
+    let mut sent = legacy;
     let mut peers = [0u32; 2];
     let mut through = fence;
     let mut place = Place::default();
@@ -124,10 +134,13 @@ fn project(bytes: &Bucket, origin: Origin, fence: Counts, mut overlap: impl FnMu
             let value = get32(row, 16 + 4*i);
             let here = shared.map_or(value, |limit| limit[i].min(value));
             own[i] = own[i].saturating_add(here);
+            // An unknown overlap proves nothing about this card's reading.
+            if id == origin || shared.is_some() { sent[i] = sent[i].saturating_add(here); }
             peers[i] = peers[i].saturating_add(value - here);
             if id == origin { through[i] = fence[i].saturating_add(value); }
         }
     }
+    place.short = (0..2).any(|i| sent[i] < through[i]);
     // Without peer reading, leave an incomplete directory for load_view
     // to reject so All time keeps its local label.
     let native = if peers == [0; 2] { own } else {
@@ -247,18 +260,21 @@ fn ancestor<N: Native>(card: &mut Card<'_, N>, stored: &Stored, room: &mut Netwo
         .then(|| heads.iter().any(|hash| *hash != [0; 32] && hash[..] == room.turn.bucket[8..40]))
 }
 
+/// For Sync, Ok only when the totals and the months both finished, with all
+/// that the card holds.
 #[inline(never)]
 pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     link: &mut L, card: &mut Card<'_, N>, stored: &Stored, sign: &mut Signer<'_, P, R>,
     head: &Checkpoint, room: &mut Network<'_>, purpose: Purpose,
 ) -> Result<(), Outcome<L::Failure>> {
     let keys = sign.credentials.keys.as_ref().ok_or(Outcome::Keyless)?;
+    let sync = matches!(purpose, Purpose::Sync);
     let mut lineage = None;
     let lineage = hub_stats::load_in(card.native, card.facts, room.turn.bucket, &mut lineage)
         .ok()
         .and_then(|()| lineage)
         .filter(|l| Some(*l.creator()) == hub_stats::creator(&sign.credentials.device));
-    if matches!(purpose, Purpose::Sync) && lineage.is_none() { return Ok(()); }
+    if sync && lineage.is_none() { return Err(Outcome::Unsaved); }
     let id = record_id(&keys.id, &[b"newt-stats-dir-1", &head.collection]);
     let proof = |room: &Network<'_>| if suite2(room) { Absence::Prove } else { Absence::ReadOnly };
     let base = fetch(link, card, stored, sign, head, &id, proof(room), room)?;
@@ -277,10 +293,11 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     };
     room.turn.bucket[8..40].copy_from_slice(&head.head);
     // Suite 2 also carries the months behind the totals.
-    let history = matches!(purpose, Purpose::Sync) && suite2(room);
-    if let (Purpose::Sync, Some(lineage)) = (purpose, &lineage) {
-        merge(card, lineage, room.turn.bucket, history).ok_or(Outcome::Unsaved)?;
-    }
+    let history = sync && suite2(room);
+    let mut whole = match &lineage {
+        Some(lineage) if sync => merge(card, lineage, room.turn.bucket, history).ok_or(Outcome::Unsaved)?,
+        _ => true,
+    };
     if (card.lost)() { return Err(Outcome::CardLost); }
     if Some(sha256(room.turn.bucket)) != before {
         let expected = cas(link, sign, head, &id, base.as_ref(), room)?;
@@ -289,14 +306,18 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     }
     if let Some(lineage) = &lineage {
         let fence = pack::read_fence(card.native, lineage.fence()).ok_or(Outcome::Unsaved)?;
-        let (view, place) = project(room.turn.bucket, lineage.origin(), fence.counts, |id| {
-            hub_stats::overlap(card.native, lineage, id, fence)
+        // Unreadable: none of it is known to be sent.
+        let legacy = pack::read(card.native, lineage.legacy()).unwrap_or_default();
+        let (view, place) = project(room.turn.bucket, lineage.origin(), fence.counts, legacy, |id| {
+            hub_stats::overlap(card.native, lineage, id, fence, &mut whole)
         });
+        whole &= !place.short;
         hub_stats::cache(card.native, card.facts, &head.head, lineage, view, room.roster.sector)
             .ok_or(Outcome::Unconfirmed)?;
         if history { history::update(link, card, stored, sign, head, lineage, place, room)?; }
     }
     if (card.lost)() { return Err(Outcome::CardLost); }
+    if sync && !(history && whole) { return Err(Outcome::Unsaved); }
     Ok(())
 }
 
@@ -314,11 +335,11 @@ mod tests {
         publish(&mut bytes, retained, [0; 2], [360, 6], false).unwrap();
         publish(&mut bytes, peer, [0; 2], [418, 5], false).unwrap();
         let fence = [126_480, 5355];
-        let (view, _) = project(&bytes, current, fence, |id| (id == peer).then_some([0; 2]));
+        let (view, _) = project(&bytes, current, fence, [125_802, 5343], |id| (id == peer).then_some([0; 2]));
         assert_eq!(view.apply(fence, [0; 2]), [126_898, 5360]);
         // A stale clone must respect the current row's high water.
         publish(&mut bytes, current, fence, [126_540, 5356], false).unwrap();
-        let (view, _) = project(&bytes, current, fence, |id| (id == peer).then_some([0; 2]));
+        let (view, _) = project(&bytes, current, fence, [125_802, 5343], |id| (id == peer).then_some([0; 2]));
         assert_eq!(view.apply(fence, [0; 2]), [126_958, 5361]);
         assert_eq!(view.apply([126_600, 5357], [0; 2]), [127_018, 5362]);
     }

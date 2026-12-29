@@ -118,8 +118,8 @@ fn a_later_place_reopened_without_a_turn_is_sent() {
     assert_eq!(reader.pass(&mut hub, newest(at(45))), CURRENT);
     let ahead = Progress { sequence: at(45).sequence + 3, ..at(60) };
     press_unmoved(&mut reader, ahead);
-    assert_eq!(reader.pass(&mut hub, newest(ahead)), CURRENT);
-    assert_eq!(revision(&hub), Some(2), "the place read offline was not sent");
+    assert_eq!(reader.pass(&mut hub, newest(ahead)), CURRENT, "the place read offline was not sent");
+    assert_eq!(revision(&hub), Some(2));
     assert_eq!(reader.parts().mark, Some(Mark { record: ahead, owed: false }));
 }
 

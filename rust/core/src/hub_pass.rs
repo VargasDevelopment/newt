@@ -43,16 +43,21 @@ pub enum Step<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ended {
-    /// The reader has an offer to answer.
+    /// The reader has an offer to answer, and it is the Hub's live record.
     Waiting,
+    /// As `Waiting`, but the Hub's live record is not the offered one.
+    WaitingOld,
     /// The reply is refused.
     Stopped(Verdict),
     /// The saved upload was sent and is not seen on the Hub.
     Unconfirmed,
     /// A saved upload this reply does not settle.
     Unsettled,
-    /// Nothing to send.
+    /// The newest record was read, and Sync has nothing of it to send.
     Current,
+    /// This reader's place is not on the Hub, and this pass cannot send it: its
+    /// record could not be read, or no press names it.
+    Unsent,
 }
 
 /// What a step comes to. It is decided from a borrowed book, so that no copy
@@ -257,7 +262,7 @@ impl<'p> Pass<'p> {
         row: impl FnOnce(u64) -> Option<Hash>,
     ) -> Next<'a> {
         match &book.parts().pending {
-            Pending::Rival { .. } => Next::Done(Ended::Waiting),
+            Pending::Rival { offer, .. } => Next::Done(waits(offer, live)),
             Pending::Upload(upload) => match self.version(wire, upload, row) {
                 Some((own, base)) => self.settle(book, upload, own, base, live),
                 None if self.stale_upload(wire, upload) => Next::Save(Edit::Dropped),
@@ -382,14 +387,14 @@ impl<'p> Pass<'p> {
             let gap = verdict == Verdict::Gap || waiting.is_some_and(|offer| offer.gap);
             return Next::Save(Edit::Offer { offer: offer(live, gap), observed: true });
         }
-        if waiting.is_some() {
-            return Next::Done(Ended::Waiting);
+        if let Some(offer) = waiting {
+            return Next::Done(waits(offer, live));
         }
         if verdict.stops() {
             return Next::Done(Ended::Stopped(verdict));
         }
         let Some(Newest { record, named }) = self.newest.as_ref() else {
-            return Next::Done(Ended::Current);
+            return Next::Done(Ended::Unsent);
         };
         let mark = parts.mark.as_ref();
         let passage = parts
@@ -409,7 +414,7 @@ impl<'p> Pass<'p> {
                 let predecessor = live.map(|live| live.version.digest);
                 Next::Seal { passage: *passage, revision, predecessor }
             }
-            _ => Next::Done(Ended::Current),
+            _ => Next::Done(if sends(record, mark) { Ended::Unsent } else { Ended::Current }),
         }
     }
 }
@@ -422,6 +427,11 @@ fn behind(record: &Progress, mark: Option<&Mark>) -> bool {
 
 fn weigh(observed: Option<&RemoteVersion>, live: Option<&Live<'_>>) -> Verdict {
     Verdict::of(observed, live.map(|live| (&live.version, live.predecessor.as_ref())))
+}
+
+/// How a pass ends with an offer: only the live record is the Hub's place.
+fn waits(offer: &Offer<'_>, live: Option<&Live<'_>>) -> Ended {
+    if live.is_some_and(|live| live.version.digest == offer.version.digest) { Ended::Waiting } else { Ended::WaitingOld }
 }
 
 fn offer<'a>(live: &Live<'a>, gap: bool) -> Offer<'a> {

@@ -190,7 +190,7 @@ fn hub_absence_requires_authenticated_adjacent_neighbors() {
         "nonconsecutive neighbors");
     assert_eq!(fixture.pass(&mut reader, Ok(&corrupt), false), (Outcome::Refused, 1),
         "corrupt neighbor");
-    assert_eq!(fixture.pass(&mut reader, Ok(&valid), false), (CURRENT, 1));
+    assert_eq!(fixture.pass(&mut reader, Ok(&valid), false), (UNSENT, 1));
     assert_eq!(reader.parts(), Parts::EMPTY);
 }
 

@@ -1223,7 +1223,7 @@ fn main() {
         let mut c_ok = boot::Card::new();
         let mut l_ok = FirmwareLink::new(hub_v1.https());
         let (out_ok, _) = run_pass(&mut c_ok, &mut l_ok, &creds_v1, Suite::V1, &digest_a);
-        assert_eq!(out_ok, PassOutcome::Desk(Turn::Done(Ended::Current)), "min_suite=1 must keep Suite 1 compatibility");
+        assert_eq!(out_ok, PassOutcome::Desk(Turn::Done(Ended::Unsent)), "min_suite=1 must keep Suite 1 compatibility");
     }
     println!("PASS 7. Negative controls (Suite 1 joiner 403, Suite 1 successor downgrade refusal, min_suite=2 client refusal, empty has_more=1 refusal, min_suite=1 compatibility)");
 

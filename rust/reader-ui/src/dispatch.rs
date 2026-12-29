@@ -64,9 +64,11 @@ pub enum ReaderUiNotice {
     SavedPlaceApproximate,
     PartialSave,
     #[cfg(feature = "hub-demo")]
-    HubSyncSent,
+    HubSyncComplete,
     #[cfg(feature = "hub-demo")]
-    HubSyncUpToDate,
+    HubSyncHistoryUnconfirmed,
+    #[cfg(feature = "hub-demo")]
+    HubSyncPlaceUnconfirmed,
     #[cfg(feature = "hub-demo")]
     HubSyncEpochUpdated,
     #[cfg(feature = "hub-demo")]
@@ -97,9 +99,12 @@ pub enum ReaderUiNotice {
 pub fn notice_for_hub_result(result: newt_core::update_mode_request::HubSyncResult) -> ReaderUiNotice {
     use newt_core::update_mode_request::HubSyncResult as R;
     match result {
-        R::None => ReaderUiNotice::None,
-        R::Sent => ReaderUiNotice::HubSyncSent,
-        R::UpToDate => ReaderUiNotice::HubSyncUpToDate,
+        // The offer check ends with the offer, or with `notice_for_quiet_offer`.
+        R::None | R::OfferWaiting | R::OfferHistoryUnconfirmed
+        | R::OldOfferWaiting | R::OldOfferHistoryUnconfirmed => ReaderUiNotice::None,
+        R::Synced => ReaderUiNotice::HubSyncComplete,
+        R::HistoryUnconfirmed => ReaderUiNotice::HubSyncHistoryUnconfirmed,
+        R::PlaceUnconfirmed => ReaderUiNotice::HubSyncPlaceUnconfirmed,
         R::EpochUpdated => ReaderUiNotice::HubSyncEpochUpdated,
         R::Unreachable => ReaderUiNotice::HubSyncUnreachable,
         R::Absent => ReaderUiNotice::HubSyncAbsent,
@@ -115,13 +120,26 @@ pub fn notice_for_hub_result(result: newt_core::update_mode_request::HubSyncResu
     }
 }
 
+/// A Sync that left an offer the reader is not asked about. `place`: the
+/// shown page holds it, its end is on the card, and the Hub has it as well.
+#[cfg(feature = "hub-demo")]
+pub fn notice_for_quiet_offer(place: bool, history: bool) -> ReaderUiNotice {
+    match (place, history) {
+        (true, true) => ReaderUiNotice::HubSyncComplete,
+        (true, false) => ReaderUiNotice::HubSyncHistoryUnconfirmed,
+        (false, true) => ReaderUiNotice::HubSyncPlaceUnconfirmed,
+        (false, false) => ReaderUiNotice::HubSyncResultUnconfirmed,
+    }
+}
+
 pub fn is_hub_sync_notice(notice: ReaderUiNotice) -> bool {
     #[cfg(feature = "hub-demo")]
     {
         matches!(
             notice,
-            ReaderUiNotice::HubSyncSent
-                | ReaderUiNotice::HubSyncUpToDate
+            ReaderUiNotice::HubSyncComplete
+                | ReaderUiNotice::HubSyncHistoryUnconfirmed
+                | ReaderUiNotice::HubSyncPlaceUnconfirmed
                 | ReaderUiNotice::HubSyncEpochUpdated
                 | ReaderUiNotice::HubSyncUnreachable
                 | ReaderUiNotice::HubSyncAbsent

@@ -256,7 +256,7 @@ fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
                 }
             }
             (None, Some(Synced::Pass(Ok(ended)))) => {
-                hub_one_book::classify_outcome(Some(ended), pass_report.sent, pass_report.contacted)
+                hub_one_book::classify_outcome(Some(ended), &pass_report)
             }
         };
         // A kept frame or a radio that did not stop still leaves the same

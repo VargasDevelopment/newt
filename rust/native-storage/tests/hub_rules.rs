@@ -850,7 +850,7 @@ fn every_observation_that_continues_becomes_an_offer() {
     let other = Sealed { fill: 9, ..first.clone() };
     assert_eq!(step(seen(&first), Some(&live(&other))), stopped(Verdict::Conflict), "same revision");
     assert_eq!(step(seen(&first), Some(&live(&other.next(2)))), stopped(Verdict::Conflict));
-    assert_eq!(step(Parts::EMPTY, None), Did::Done(Ended::Current));
+    assert_eq!(step(Parts::EMPTY, None), Did::Done(Ended::Unsent));
 }
 
 #[test]
@@ -873,10 +873,11 @@ fn a_waiting_offer_is_replaced_and_keeps_its_gap() {
     assert!(replaced(after_gap, &second), "only an answer ends a gap");
     // Nothing is sent or compared while one waits.
     assert_eq!(step(waiting(), Some(&first.live(50))), Did::Done(Ended::Waiting));
-    assert_eq!(step(waiting(), None), Did::Done(Ended::Waiting));
+    assert_eq!(step(waiting(), None), Did::Done(Ended::WaitingOld));
     let rival = Pending::Rival { offer: gap, upload: upload(&second, at(10)) };
     let rival = Parts { pending: rival, ..waiting() };
-    assert_eq!(step(rival, Some(&third.live(60))), Did::Done(Ended::Waiting));
+    assert_eq!(step(rival, Some(&third.live(60))), Did::Done(Ended::WaitingOld), "the Hub went past the offer");
+    assert_eq!(step(rival, Some(&first.live(50))), Did::Done(Ended::Waiting));
 }
 
 #[test]
@@ -897,16 +898,18 @@ fn only_the_newest_named_moved_record_is_sealed() {
     let moved = ready(mark(at(5), false), bound);
     let seals = Did::Seal(2, Some(first.digest()));
     let current = Did::Done(Ended::Current);
+    // Only a place that needs no sending may end as current.
+    let unsent = Did::Done(Ended::Unsent);
     assert_eq!(with(newest(at(10)), moved, Some(&live)), seals);
     let none = Parts { passage: bound, ..Parts::EMPTY };
     assert_eq!(with(newest(at(10)), none, None), Did::Seal(1, None), "the first record");
-    assert_eq!(with(None, moved, Some(&live)), current, "no record");
+    assert_eq!(with(None, moved, Some(&live)), unsent, "no record");
     let unnamed = Some(Newest::new(at(10), None));
-    assert_eq!(with(unnamed, moved, Some(&live)), current, "an unnamed record");
+    assert_eq!(with(unnamed, moved, Some(&live)), unsent, "an unnamed record");
     let unbound = ready(mark(at(5), false), Some(passage(at(9))));
-    assert_eq!(with(newest(at(10)), unbound, Some(&live)), current, "another record's passage");
+    assert_eq!(with(newest(at(10)), unbound, Some(&live)), unsent, "another record's passage");
     let missing = ready(mark(at(5), false), None);
-    assert_eq!(with(newest(at(10)), missing, Some(&live)), current, "no passage");
+    assert_eq!(with(newest(at(10)), missing, Some(&live)), unsent, "no passage");
     let still = Progress { forward_pages: 0, ..at(10) };
     let unread = ready(mark(at(5), false), Some(passage(still)));
     assert_eq!(with(newest(still), unread, Some(&live)), seals, "no page read");
@@ -919,7 +922,7 @@ fn only_the_newest_named_moved_record_is_sealed() {
     let mut last = first.clone();
     (last.revision, last.over) = (u32::MAX.into(), Some([5; 32]));
     let full = Parts { observed: Some(last.version()), ..moved };
-    assert_eq!(with(newest(at(10)), full, Some(&last.live(5))), current, "no revision is left");
+    assert_eq!(with(newest(at(10)), full, Some(&last.live(5))), unsent, "no revision is left");
     // A record behind the mark, or unmarked, meets the live one first.
     let offers = |name: &str, newest, mark| match with(newest, ready(mark, bound), Some(&live)) {
         Did::Save(parts) => {

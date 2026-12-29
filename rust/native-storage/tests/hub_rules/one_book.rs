@@ -439,7 +439,7 @@ impl Newt {
             native: &mut self.card.fat,
             facts: &mut self.card.facts,
             state: STATE,
-            lost: || false,
+            lost: card::close_lost,
             #[cfg(feature = "hub-adoption-bench")] after_rotation_sector: &mut || {},
         };
         let mut frame = vec![0xff; newt_core::frame::FRAME_BYTES];
@@ -565,6 +565,9 @@ impl Newt {
 }
 
 const CURRENT: Outcome<Lost> = Outcome::Desk(newt_core::hub_desk::Turn::Done(Ended::Current));
+/// How a pass without a newest record ends once the book itself is settled.
+const UNSENT: Outcome<Lost> = Outcome::Desk(newt_core::hub_desk::Turn::Done(Ended::Unsent));
+const WAITING_OLD: Outcome<Lost> = Outcome::Desk(newt_core::hub_desk::Turn::Done(Ended::WaitingOld));
 const WAITING: Outcome<Lost> = Outcome::Desk(newt_core::hub_desk::Turn::Done(Ended::Waiting));
 
 /// The live record's revision.
@@ -589,7 +592,7 @@ fn adopted(roster: Roster) -> (u8, Hash, Role) {
 fn a_genesis_after_an_adopted_head_is_refused() {
     let mut hub = Hub::new(&["first-add"]);
     let mut reader = Newt::new(&hub, 1);
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     let kept = adopted(reader.roster());
     assert_eq!(kept, (1, hub.heads()[1], Role::None));
     hub.genesis_with_suffix = true;
@@ -602,7 +605,7 @@ fn a_refused_suffix_asks_the_whole_chain_and_freezes_only_on_another_history() {
     // The same chain: nothing is proved, and nothing is saved.
     let mut hub = Hub::new(&["first-add"]);
     let mut reader = Newt::new(&hub, 1);
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     let kept = adopted(reader.roster());
     hub.suffix_status = Some(REFUSED);
     assert_eq!(reader.pass(&mut hub, None), Outcome::Refused, "the same chain proves nothing");
@@ -626,7 +629,7 @@ fn a_successor_is_adopted_only_with_its_authoritys_signature() {
         assert_eq!(adopted(reader.roster()).0, 0, "{why}: adopted");
     };
     let mut hub = Hub::new(&["first-add"]);
-    assert_eq!(Newt::new(&hub, 1).pass(&mut hub, None), CURRENT, "the authority's signature");
+    assert_eq!(Newt::new(&hub, 1).pass(&mut hub, None), UNSENT, "the authority's signature");
     let last = hub.successors[0].len() - 1;
     hub.successors[0][last] ^= 1;
     refused(&mut hub, "a tampered signature");
@@ -650,7 +653,7 @@ fn a_successor_is_adopted_only_with_its_authoritys_signature() {
 fn only_a_refused_suffix_asks_the_whole_chain() {
     let mut hub = Hub::new(&["first-add"]);
     let mut reader = Newt::new(&hub, 1);
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     let kept = adopted(reader.roster());
     let mut asked = |hub: &mut Hub, challenge, suffix| {
         (hub.challenge_status, hub.suffix_status) = (challenge, suffix);
@@ -672,7 +675,7 @@ fn only_a_refused_suffix_asks_the_whole_chain() {
 fn a_wrong_parent_suffix_asks_the_whole_chain_once() {
     let mut hub = Hub::new(&[]);
     let mut reader = Newt::new(&hub, 1);
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     let kept = adopted(reader.roster());
     assert_eq!(kept.0, 0);
     hub.serve(&["wrong-parent"]);
@@ -719,7 +722,7 @@ fn a_roster_save_that_may_be_on_the_card_is_unconfirmed() {
 
     // A freeze that did not sync is not Frozen.
     let mut reader = Newt::new(&hub, 1);
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     let mut fork = Hub::new(&["first-alternative"]);
     reader.fail_syncs();
     assert_eq!(reader.pass(&mut fork, None), Outcome::Unconfirmed, "a freeze that did not sync");
@@ -771,7 +774,7 @@ fn a_stay_is_not_asked_again_until_a_newer_record() {
     assert_eq!(b.pass(&mut hub, newest(at(10))), CURRENT);
     assert_eq!(a.pass(&mut hub, newest(at(30))), WAITING);
     a.stay(at(30));
-    assert_eq!(a.pass(&mut hub, newest(at(30))), CURRENT, "a cold reopen after Stay");
+    assert_eq!(a.pass(&mut hub, newest(at(30))), UNSENT, "a cold reopen after Stay: no press sends the kept place yet");
     assert_eq!(a.parts().pending, Pending::None);
 
     // Back before the kept place, and Sync: that place is sent, not asked about.
@@ -913,12 +916,28 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
     use newt_core::hub_rules::Verdict;
     use newt_core::hub_slots::Saved;
     use newt_core::update_mode_request::HubSyncResult as R;
-    use newt_native_storage::hub_one_book::{Outcome, PassReport, classify_outcome};
+    use newt_native_storage::hub_one_book::{self, Outcome, PassReport};
+    fn classify_outcome<F>(outcome: Option<&Outcome<F>>, sent: bool, contacted: bool) -> R {
+        hub_one_book::classify_outcome(outcome, &PassReport { sent, contacted, ..PassReport::default() })
+    }
 
-    assert_eq!(classify_outcome::<Lost>(Some(&CURRENT), true, true), R::Sent);
-    assert_eq!(classify_outcome::<Lost>(Some(&CURRENT), false, true), R::UpToDate);
-    assert_eq!(classify_outcome::<Lost>(Some(&WAITING), false, true), R::None);
-    assert_eq!(classify_outcome::<Lost>(Some(&WAITING), true, true), R::None);
+    // A no-op Sync is as complete as one that sent something, and an
+    // unfinished history is named in both.
+    for sent in [false, true] {
+        for (outcome, history, result) in [
+            (&CURRENT, true, R::Synced),
+            (&CURRENT, false, R::HistoryUnconfirmed),
+            (&UNSENT, true, R::PlaceUnconfirmed),
+            (&UNSENT, false, R::SyncUnconfirmed),
+            (&WAITING, true, R::OfferWaiting),
+            (&WAITING, false, R::OfferHistoryUnconfirmed),
+            (&WAITING_OLD, true, R::OldOfferWaiting),
+            (&WAITING_OLD, false, R::OldOfferHistoryUnconfirmed),
+        ] {
+            let report = PassReport { sent, contacted: true, history, ..PassReport::default() };
+            assert_eq!(hub_one_book::classify_outcome(Some(outcome), &report), result, "sent: {sent}, history: {history}");
+        }
+    }
     assert_eq!(
         classify_outcome::<Lost>(Some(&Outcome::Desk(Turn::Done(Ended::Stopped(Verdict::Absent)))), false, true),
         R::Absent,
@@ -979,7 +998,7 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
     let pre_out = a.pass_with_link(&mut pre, newest(at(10)), &mut || 0, &mut pre_report);
     assert_eq!(pre_out, Outcome::Link(Lost::Cut));
     assert!(!pre_report.contacted && !pre_report.sent);
-    assert_eq!(classify_outcome(Some(&pre_out), pre_report.sent, pre_report.contacted), R::Unreachable);
+    assert_eq!(hub_one_book::classify_outcome(Some(&pre_out), &pre_report), R::Unreachable);
 
     // End-to-end: first calls finish, then a later call stalls/cuts while a
     // place waits -> contacted=true -> SyncUnconfirmed (the device case).
@@ -989,7 +1008,7 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
     let mid_out = a.pass_with_link(&mut mid, newest(at(10)), &mut || 0, &mut mid_report);
     assert_eq!(mid_out, Outcome::Link(Lost::Cut));
     assert!(mid_report.contacted);
-    assert_eq!(classify_outcome(Some(&mid_out), mid_report.sent, mid_report.contacted), R::SyncUnconfirmed);
+    assert_eq!(hub_one_book::classify_outcome(Some(&mid_out), &mid_report), R::SyncUnconfirmed);
 
     // End-to-end: CAS sent and link cuts before reply -> sent=true, contacted=true -> SyncUnconfirmed.
     hub.cut_after_write = true;
@@ -998,9 +1017,9 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
     hub.cut_after_write = false;
     assert_eq!(cas_out, Outcome::Link(Lost::Cut));
     assert!(cas_report.sent && cas_report.contacted);
-    assert_eq!(classify_outcome(Some(&cas_out), cas_report.sent, cas_report.contacted), R::SyncUnconfirmed);
+    assert_eq!(hub_one_book::classify_outcome(Some(&cas_out), &cas_report), R::SyncUnconfirmed);
 
-    // End-to-end PassReport distinguishes Sent from UpToDate and records timestamps.
+    // End-to-end the report records timestamps. This Hub keeps no history.
     let mut hub2 = Hub::new(&["first-add"]);
     let mut c = Newt::new(&hub2, 1);
     c.press(at(10));
@@ -1013,9 +1032,9 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
     assert_eq!(outcome, CURRENT);
     assert!(report.sent && report.contacted);
     assert!(report.call_done_ms.is_some() && report.card_save_done_ms.is_some());
-    assert_eq!(classify_outcome(Some(&outcome), report.sent, report.contacted), R::Sent);
+    assert_eq!(hub_one_book::classify_outcome(Some(&outcome), &report), R::HistoryUnconfirmed);
 
-    // Second pass at the same place sends nothing -> UpToDate.
+    // A second pass at the same place sends nothing and says the same.
     let mut report2 = PassReport::default();
     let outcome2 = c.pass_reported(&mut hub2, newest(at(10)), &mut || {
         now_ms += 10;
@@ -1023,7 +1042,7 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
     }, &mut report2);
     assert_eq!(outcome2, CURRENT);
     assert!(!report2.sent && report2.contacted);
-    assert_eq!(classify_outcome(Some(&outcome2), report2.sent, report2.contacted), R::UpToDate);
+    assert_eq!(hub_one_book::classify_outcome(Some(&outcome2), &report2), R::HistoryUnconfirmed);
 
     // Hub reset clears the book record -> Absent.
     hub2.live = None;
@@ -1032,7 +1051,7 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
         now_ms += 10;
         now_ms
     }, &mut report3);
-    assert_eq!(classify_outcome(Some(&outcome3), report3.sent, report3.contacted), R::Absent);
+    assert_eq!(hub_one_book::classify_outcome(Some(&outcome3), &report3), R::Absent);
 }
 
 /// Suppress the interaction, not the information: when B silently retires A's
@@ -1152,7 +1171,7 @@ fn r3_kept_successor_is_resent_until_hub_advances_and_survives_forged_receipt() 
     hub.commit_status = None;
     hub.forge_commit_receipt = true;
     hub.commits.clear();
-    assert_eq!(main.pass(&mut hub, None), CURRENT);
+    assert_eq!(main.pass(&mut hub, None), UNSENT);
     assert_eq!(hub.commits.len(), 1, "expected resend commit attempt");
     assert!(hub.successors.is_empty(), "Hub stayed at v=0 under forged resend receipt");
     assert_eq!(adopted(main.roster()).2, Role::Kept, "unsigned Committed receipt must not drop Role::Kept");
@@ -1191,12 +1210,12 @@ fn r3_kept_successor_is_resent_until_hub_advances_and_survives_forged_receipt() 
     main2.credentials.device = WIRE.authority(&hub2.genesis).unwrap();
     let s2 = stage_and_keep(&mut main2, &hub2, &["first-add"], "transfer", &["transfer-wrap-a", "transfer-wrap-z"]);
     assert_eq!(adopted(main2.roster()).2, Role::Kept);
-    assert_eq!(main2.pass(&mut hub2, None), CURRENT, "2-wrap handover resend must succeed");
+    assert_eq!(main2.pass(&mut hub2, None), UNSENT, "2-wrap handover resend must succeed");
     assert_eq!(hub2.successors.len(), 2);
     assert_eq!(hub2.successors[1], s2);
     assert_eq!(adopted(main2.roster()), (2, hub2.heads()[2], Role::Kept));
     hub2.commits.clear();
-    assert_eq!(main2.pass(&mut hub2, None), CURRENT);
+    assert_eq!(main2.pass(&mut hub2, None), UNSENT);
     assert!(hub2.commits.is_empty(), "2-wrap handover must not resend once Hub holds S2");
 }
 
@@ -1224,7 +1243,7 @@ fn r3_never_resends_when_two_behind_not_authority_or_after_forget() {
     let mut member = Newt::new(&hub_one_behind, 2);
     // Member adopted first-add from a Hub without staging it (Role::None).
     let mut hub_with_add = Hub::new(&["first-add"]);
-    assert_eq!(member.pass(&mut hub_with_add, None), CURRENT);
+    assert_eq!(member.pass(&mut hub_with_add, None), UNSENT);
     assert_eq!(adopted(member.roster()).2, Role::None);
     assert_eq!(member.pass(&mut hub_one_behind, None), Outcome::Refused, "non-kept head must refuse");
     assert_eq!(hub_one_behind.sent(ROSTER_COMMIT), 0, "non-kept head must never resend");
@@ -1251,7 +1270,7 @@ fn r3_never_resends_when_two_behind_not_authority_or_after_forget() {
         assert_eq!(roster::forget::<_, HubWire>(&mut file, &roster::Forget::Stored(stored), work.sector), Saved::Saved(()));
     }
     assert_eq!(forgot.roster(), Roster::Empty, "Forget clears kept roster");
-    assert_eq!(forgot.pass(&mut hub_forgot, None), CURRENT, "post-Forget starts clean from genesis");
+    assert_eq!(forgot.pass(&mut hub_forgot, None), UNSENT, "post-Forget starts clean from genesis");
     assert_eq!(hub_forgot.sent(ROSTER_COMMIT), 0, "post-Forget must never resend");
     assert!(hub_forgot.successors.is_empty());
 }

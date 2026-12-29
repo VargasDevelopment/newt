@@ -41,13 +41,26 @@ SD_RESUME_WORDS = 35
 WIFI_MAGIC = 0x5744_574E
 HUB_SYNC_MAGIC = 0x4844_574E
 HUB_RETURN_MAGIC = 0x5244_574E
+# HubSyncResult: an offer waits, after a history that synced or did not. The
+# old ones are not the Hub's newest place.
+SYNC_OFFER, SYNC_OFFER_HISTORY, SYNC_OLD_OFFER, SYNC_OLD_OFFER_HISTORY = 16, 17, 18, 19
+SYNC_PLACE = 20
 
 ASKED = "Newt Hub prompt: Done(Some(Ask("
 RETIRED = "Newt Hub prompt: Done(Some(Retired(Saved(()))))"
+UNCONFIRMED_RETIRE = "Newt Hub prompt: Done(Some(Retired(Unconfirmed)))"
+CARD_LOST = "Newt Hub prompt: Lost"
 NOTHING = "Newt Hub prompt: Done(Some(Nothing))"
 NOT_SETTLED = "Newt Hub: the page is not settled:"
 NOT_STARTED = "Newt Hub sync not started"
 RECORD_CLOSE = "card-close:/newt-sd/Newt/State/nh"
+# The save that ends an offer is unconfirmed, or the card is lost there.
+RETIRE_REFUSED = {"store.refuse": "card-write:/newt-sd/Newt/State/nh", "store.refuse.after": "0"}
+RETIRE_LOST = {"store.refuse": RECORD_CLOSE, "store.refuse.after": "0"}
+# The offer is read once, then not again after its page was found.
+SECOND_LOOKUP_FAILS = {"store.refuse": "card-read:/newt-sd/Newt/State/nh", "store.refuse.skip": "12"}
+# Back stops the return's open before anything is drawn.
+INTERRUPTED_OPEN = {"card.back": "/Pages/", "card.after_refresh": "0", "card.button": str(BACK)}
 RESUME_WRITE = "card-write:/newt-sd/Newt/State/newt-resume"
 SELECTION_WRITE = "card-write:/newt-sd/Newt/State/newt-selected"
 PAGE = re.compile(r"Reader page: spine=(\d+) page=(\d+) count=(\d+) character=(\d+)")
@@ -373,7 +386,7 @@ def hub_sync_notice_clears_after_timeout(firmware, read, book, scratch):
     run(firmware, bare_dir, ())
     bare_pbm = (bare_dir / "frame.pbm").read_bytes()
 
-    for code in (1, 3, 6, 8):  # Sent, Unreachable, SaveUnconfirmed, SyncUnconfirmed.
+    for code in (1, 3, 6, 8):  # Synced, Unreachable, SaveUnconfirmed, SyncUnconfirmed.
         # 1800 ms stays under firmware SETTLE_MS (2000 ms) even after immediate
         # HubReturn verification resets ports.c's settled counter.
         early, reason, left, early_log = boot_hub_return(
@@ -872,6 +885,135 @@ def offer_on_shown_page_retires_silently_across_layouts(firmware, read, book, sc
     return None
 
 
+def _shown_place(firmware, read, book, scratch) -> tuple[int, int]:
+    """The place that starts the page the book reopens on."""
+    _, _, _, log = boot_hub_return(firmware, read, book, scratch, 0, conf={"idle.settle_ms": "1000"})
+    spine, _, _, character = PAGE.findall(log)[-1]
+    return int(spine), int(character)
+
+
+def sync_that_left_an_offer_asks_or_tells_its_result(firmware, read, book, scratch):
+    """A Sync that found another Newt's place ends in Go/Stay or in its result,
+    never in silence:
+      - the shown page already holds the place: the same notice as without an
+        offer, by whether the reading history synced;
+      - that place is not the Hub's newest, or the end of the offer is not
+        confirmed: never a synced place, and never Go/Stay for the shown page;
+      - another place: Go/Stay, the same as before, whatever the history did.
+    The same in a boot without memory for the reader's session (NO_SESSION)."""
+    def ended(tag, code, offered=None, conf=None):
+        world, reason, left, log = boot_hub_return(
+            firmware, read, book, scratch / tag, code, conf={"idle.settle_ms": "1000", **(conf or {})},
+            with_offer=offered is not None, offered=offered or OFFERED)
+        assert reason == "idle" and not left, f"{tag} ended {reason!r}, left {left}"
+        return (world / "frame.pbm").read_bytes(), log
+
+    bare, synced, history, place, neither = (ended(f"plain-{code}", code)[0] for code in (0, 1, 2, SYNC_PLACE, 8))
+    if len({bare, synced, history, place, neither}) != 5:
+        return "two different results drew the same frame"
+    # The page shows the charge too.
+    low = {frame: ended(f"low-plain-{code}", code, conf=LOW_BATTERY)[0]
+           for code, frame in ((1, synced), (2, history), (SYNC_PLACE, place), (8, neither))}
+    shown = _shown_place(firmware, read, book, scratch / "shown")
+    for code, expected, unconfirmed in (
+        (SYNC_OFFER, synced, place), (SYNC_OFFER_HISTORY, history, neither),
+        (SYNC_OLD_OFFER, place, place), (SYNC_OLD_OFFER_HISTORY, neither, neither),
+    ):
+        frame, log = ended(f"held-{code}", code, shown)
+        if RETIRED not in log or ASKED in log:
+            return f"code {code}: the shown place was not retired: {log[-600:]}"
+        if frame == bare:
+            return f"code {code}: Sync was silent about a place the page already shows"
+        if frame != expected:
+            return f"code {code}: the result is not the one shown without an offer"
+        # A nearly empty battery puts off other checks, not this one.
+        if ended(f"low-{code}", code, shown, LOW_BATTERY)[0] != low[expected]:
+            return f"code {code}: no result at a low charge"
+
+        # The same Sync, but the card does not confirm the end of the offer.
+        inside = (shown[0], shown[1] + 1)
+        for tag, conf, outcome, at in (("unsaved", RETIRE_REFUSED, UNCONFIRMED_RETIRE, shown),
+                                       ("lost", RETIRE_LOST, CARD_LOST, shown),
+                                       ("unread", SECOND_LOOKUP_FAILS, NOTHING, inside)):
+            frame, log = ended(f"{tag}-{code}", code, at, conf)
+            if ASKED in log:
+                return f"code {code} {tag}: asked about a place the page already shows"
+            if outcome not in log:
+                return f"code {code} {tag}: the refused save did not reach the offer: {log[-600:]}"
+            if frame in (bare, synced, history):
+                return f"code {code} {tag}: an unconfirmed place was reported as synced, or not at all"
+            if frame != unconfirmed:
+                return f"code {code} {tag}: the unconfirmed part is not named"
+
+    asked, _ = ended("asked", 0, OFFERED)
+    for code in (SYNC_OFFER, SYNC_OFFER_HISTORY, SYNC_OLD_OFFER, SYNC_OLD_OFFER_HISTORY):
+        frame, log = ended(f"asked-{code}", code, OFFERED)
+        if ASKED not in log or frame != asked:
+            return f"code {code}: Go/Stay changed"
+    return None
+
+
+def interrupted_return_still_tells_its_result(firmware, read, book, scratch):
+    """A press that stops the return's open does not cost the reader its
+    result: the owed reopen shows it, with or without an offer."""
+    shown = _shown_place(firmware, read, book, scratch / "shown")
+    for code, offered in ((1, None), (SYNC_OFFER, shown)):
+        frames = []
+        for tag, conf in (("whole", {}), ("interrupted", INTERRUPTED_OPEN)):
+            world, reason, left, _ = boot_hub_return(
+                firmware, read, book, scratch / f"{tag}-{code}", code, conf={"idle.settle_ms": "1000", **conf},
+                with_offer=offered is not None, offered=offered or OFFERED)
+            if reason != "idle" or left:
+                return f"code {code} {tag} ended {reason!r}, left {left}"
+            opens = [line for line in (world / "serial.log").read_text(errors="replace").splitlines() if PAGE.search(line)]
+            if not opens:
+                return f"code {code} {tag}: the book did not reopen"
+            frames.append((world / "frame.pbm").read_bytes())
+        if frames[0] != frames[1]:
+            return f"code {code}: the interrupted return lost its result"
+    return None
+
+
+# In the open menu: Reading settings, the refresh interval, Save.
+NEW_REFRESH = (RIGHT, RIGHT, CONFIRM, *[RIGHT] * 4, CONFIRM, RIGHT, CONFIRM)
+
+
+def waiting_result_outlives_settings_but_not_home(firmware, read, book, scratch):
+    """A press can come before the offer check. New Reading settings reopen the
+    same book, which still shows the result. A Read from Home shows none."""
+    shown = _shown_place(firmware, read, book, scratch / "shown")
+    for tag, pressed, keys, paints, why in (
+        # The press opens the menu. The notice is drawn, and cleared after its time.
+        ("settings", CONFIRM, NEW_REFRESH, 2, "new settings lost the result"),
+        ("home", BACK, (BACK,), 0, "the result came back after Home"),
+    ):
+        _, reason, left, log = boot_hub_return(
+            firmware, read, book, scratch / tag, SYNC_OFFER, keys=keys, with_offer=True, offered=shown,
+            conf={"card.back": ".epub", "card.after_refresh": "1", "card.button": str(pressed)})
+        assert reason == "idle" and not left, f"{tag} ended {reason!r}, left {left}"
+        before, checked, after = log.partition(RETIRED)
+        if not checked or before.count("Reader admission") != 2:
+            return f"{tag}: the offer check did not wait for the second open"
+        if len(PAGE.findall(after)) != paints:
+            return why
+    return None
+
+
+def answered_offer_leaves_no_result(firmware, read, book, scratch):
+    """Go/Stay was this Sync's result. After Stay, new Reading settings reopen
+    the book, and that offer check has nothing to report."""
+    _, reason, left, log = boot_hub_return(
+        firmware, read, book, scratch / "stay", SYNC_OFFER, keys=(CONFIRM, CONFIRM, *NEW_REFRESH), with_offer=True)
+    assert reason == "idle" and not left, f"ended {reason!r}, left {left}"
+    reopened = log.partition(ASKED)[2].partition("Reader admission")[2]
+    _, checked, after = reopened.partition(NOTHING)
+    if not checked:
+        return "no second offer check after Stay"
+    if PAGE.search(after):
+        return "a result came back after Stay"
+    return None
+
+
 def hub_sync_notice_does_not_return_after_home_read(firmware, read, book, scratch):
     """Leaving to Home before 3 s and reopening via Read never brings the notice
     back and fires no lingering timeout refresh."""
@@ -926,7 +1068,7 @@ NO_DRAIN = (
     "queued duplicate presses acted on the page",
 )
 LONG_NOTICE_TOO_SHORT = (
-    ("reader_image_hub_demo.rs", "if length > 80 { 5_000 } else { 3_000 }", "let _ = length; 3_000"),
+    ("reader_image_hub_demo.rs", "if length > 60 { 5_000 } else { 3_000 }", "let _ = length; 3_000"),
     "notice 9 painted the wrong number of pages at 2500 idle ms",
 )
 NO_AUTO_DISMISS = (
@@ -940,14 +1082,9 @@ KEEP_NOTICE_ON_PRESS = (
 )
 KEEP_RETURN_NOTICE_ON_REOPEN = (
     ("reader_image_hub_demo.rs",
-     "    pub(super) fn take_return_notice(&mut self) -> ReaderUiNotice {\n"
-     "        core::mem::replace(&mut self.return_notice, ReaderUiNotice::None)\n"
-     "    }\n\n"
-     "    pub(super) fn clear_return_notice(&mut self) {\n"
-     "        self.return_notice = ReaderUiNotice::None;\n"
-     "    }",
-     "    pub(super) fn take_return_notice(&mut self) -> ReaderUiNotice { self.return_notice }\n"
-     "    pub(super) fn clear_return_notice(&mut self) {}"),
+     "        self.returning_open = false;\n"
+     "        self.return_notice = ReaderUiNotice::None;\n",
+     ""),
     "notice reappeared after Home -> Read",
 )
 
@@ -980,6 +1117,58 @@ NO_FAST_RETURN_OFFER = (
     ("reader_image_work.rs", "            if let Some(repaint) = self.hub_return_idle_image(home, ui, logical, events, delay) {",
      "            if false && self.hub_return_idle_image(home, ui, logical, events, delay).is_some() { let repaint = false;"),
     "offer did not appear",
+)
+SILENT_HELD_OFFER = (
+    ("reader_image_hub_demo.rs", "newt_reader_ui::notice_for_quiet_offer(place && newest, history);", "ReaderUiNotice::None;"),
+    "Sync was silent about a place the page already shows",
+)
+UNCONFIRMED_PLACE_SYNCED = (
+    ("reader_image_hub_demo.rs", "matches!(prompted, Sat::Done(Some(Prompted::Retired(Saved::Saved(())))))", "matches!(prompted, Sat::Done(Some(Prompted::Retired(_))))"),
+    "an unconfirmed place was reported as synced",
+)
+UNCONFIRMED_HISTORY_SYNCED = (
+    ("reader_image_hub_demo.rs", "HubSyncResult::OfferHistoryUnconfirmed => Some((true, false)),",
+     "HubSyncResult::OfferHistoryUnconfirmed => Some((true, true)),"),
+    "code 17: the result is not the one shown without an offer",
+)
+OLD_OFFER_SYNCED = (
+    ("reader_image_hub_demo.rs", "HubSyncResult::OldOfferWaiting => Some((false, true)),",
+     "HubSyncResult::OldOfferWaiting => Some((true, true)),"),
+    "code 18: the result is not the one shown without an offer",
+)
+ASK_ABOUT_THE_SHOWN_PAGE = (
+    ("reader_image_hub_demo.rs", "if !matches!(held, Sat::Done(Some(Prompted::Ask(_)))) {",
+     "if matches!(held, Sat::Done(Some(Prompted::Retired(_))) | Sat::Lost) {"),
+    "code 16 unread: asked about a place the page already shows",
+)
+LOSE_RESULT_ON_REOPEN = (
+    ("reader_image_hub_demo.rs", "        self.owed = true;\n",
+     "        self.owed = true;\n        if !self.returning_open { self.offer_synced = None; }\n"),
+    "new settings lost the result",
+)
+KEEP_RESULT_PAST_HOME = (
+    ("reader_image_open.rs", "self.hub.chosen();", "self.hub.finish_return_open();"),
+    "the result came back after Home",
+)
+KEEP_RESULT_PAST_QUESTION = (
+    ("reader_image_hub_demo.rs", "        // The question is this Sync's result.\n        self.hub.offer_synced = None;\n", ""),
+    "a result came back after Stay",
+)
+LOW_BATTERY = {"add-books.battery": "15", "add-books.charging": "off"}
+WAIT_FOR_CHARGE = (
+    ("reader_image_hub_demo.rs", "let due = self.hub.offer_synced.is_some()", "let due = false"),
+    "code 16: no result at a low charge",
+)
+NO_SESSION = ("reader_image_open.rs", "if context.is_none() { *context = session::Session::try_new(&mut native, key, &cancel, millis); }",
+              "if context.is_none() { *context = None; }")
+SESSION_NEEDED = (
+    ("reader_image_hub_demo.rs", "self.session.as_ref().is_none_or(", "self.session.as_ref().is_some_and("),
+    "code 16: the shown place was not retired",
+)
+LOSE_INTERRUPTED_RESULT = (
+    ("reader_image_open.rs", "if !matches!(self.memory, ReaderBacking::Interrupted) { self.hub.finish_return_open(); }",
+     "self.hub.finish_return_open();"),
+    "code 1: the interrupted return lost its result",
 )
 PEERS_ONLY_FOR_THE_HABIT = (
     ("reader_image_paint.rs", "if let Some(identity) = crate::hub_keys::public_identity(&mut home.nvs) {",
@@ -1150,6 +1339,13 @@ CASES = [
     (hub_return_offer_check_runs_without_settle_and_press_cancels, [NO_FAST_RETURN_OFFER]),
     (hub_sync_notices_fit_portrait_and_landscape_text_sizes, []),
     (holding_check_survives_card_button_interrupt, []),
+    (sync_that_left_an_offer_asks_or_tells_its_result,
+     [SILENT_HELD_OFFER, UNCONFIRMED_PLACE_SYNCED, UNCONFIRMED_HISTORY_SYNCED, OLD_OFFER_SYNCED,
+      ASK_ABOUT_THE_SHOWN_PAGE, WAIT_FOR_CHARGE]),
+    (sync_that_left_an_offer_asks_or_tells_its_result, [SESSION_NEEDED], NO_SESSION),
+    (interrupted_return_still_tells_its_result, [LOSE_INTERRUPTED_RESULT]),
+    (waiting_result_outlives_settings_but_not_home, [LOSE_RESULT_ON_REOPEN, KEEP_RESULT_PAST_HOME]),
+    (answered_offer_leaves_no_result, [KEEP_RESULT_PAST_QUESTION]),
     (offer_on_shown_page_retires_silently_across_layouts,
      [NO_HOLDING_RETIRE, NO_RIVAL_HOLDING_RETIRE, NO_GAP_HOLDING_RETIRE]),
 ]
@@ -1188,8 +1384,11 @@ def render_all(firmware: Path, read: Path, book: bytes, out_dir: Path, scratch: 
 
     # 2. HubSyncResult notices rendered on the real reopened book page.
     notices = [
-        (1, "notice-sent.png", "Synced. Your place was sent."),
-        (2, "notice-up-to-date.png", "Synced. You're up to date."),
+        (1, "notice-synced.png", "Your reading is synced."),
+        (2, "notice-history-unconfirmed.png",
+         "Your place is synced. Reading history couldn't be confirmed. Try again."),
+        (SYNC_PLACE, "notice-place-unconfirmed.png",
+         "Reading history is synced. Your place couldn't be confirmed. Try again."),
         (3, "notice-unreachable.png", "Sync didn't finish. Couldn't reach Newt Hub."),
         (4, "notice-absent.png", "Sync stopped. Newt Hub doesn't have this book's place."),
         (5, "notice-stopped.png", "Sync stopped."),
@@ -1209,7 +1408,23 @@ def render_all(firmware: Path, read: Path, book: bytes, out_dir: Path, scratch: 
         save_pbm_as_png(notice_dir / "frame.pbm", out_dir / filename)
         manifest.append(f"- {filename} (firmware render): {copy}")
 
-    # 3. Longer SaveUnconfirmed (code 6), SyncUnconfirmed (code 8) and refusal (code 9) across
+    # 2b. How a Sync ends when the offered place is the page already shown, and
+    #     when it is another one.
+    shown = _shown_place(firmware, read, book, scratch / "render-shown")
+    for code, offered, conf, filename, what in (
+        (SYNC_OFFER, shown, {}, "offer-on-page-synced.png", "Your reading is synced."),
+        (SYNC_OFFER, shown, RETIRE_REFUSED, "offer-on-page-place-unconfirmed.png",
+         "Reading history is synced. Your place couldn't be confirmed. Try again."),
+        (SYNC_OFFER, OFFERED, {}, "offer-conflict.png", "Go/Stay for another place"),
+    ):
+        ended, reason, left, _ = boot_hub_return(
+            firmware, read, book, scratch / f"render-{filename}", code,
+            conf={"idle.settle_ms": "1000", **conf}, with_offer=True, offered=offered)
+        assert reason == "idle" and not left, f"{filename} ended {reason!r}, left {left}"
+        save_pbm_as_png(ended / "frame.pbm", out_dir / filename)
+        manifest.append(f"- {filename} (firmware render): {what}")
+
+    # 3. The two new results, longer SaveUnconfirmed (code 6), SyncUnconfirmed (code 8) and refusal (code 9) across
     #    portrait & landscape at default (Px27) and largest (Px34) text sizes.
     lantern = (ROOT / "tests/fixtures/the-small-lantern.epub").read_bytes()
     base = scratch / "render-lantern-base"
@@ -1228,7 +1443,7 @@ def render_all(firmware: Path, read: Path, book: bytes, out_dir: Path, scratch: 
     ):
         layout_world = scratch / f"render-layout-{name}"
         _configure_layout(firmware, base, layout_world, ori, sz)
-        for code, tag in ((6, "save-unconfirmed"), (8, "sync-unconfirmed"), (9, "refused")):
+        for code, tag in ((1, "synced"), (2, "history-unconfirmed"), (6, "save-unconfirmed"), (8, "sync-unconfirmed"), (9, "refused")):
             notice_dir, reason, left, _ = boot_hub_return(
                 firmware, layout_world, lantern, scratch / f"render-{name}-{code}", code,
                 conf={"idle.settle_ms": "1000"})
@@ -1267,18 +1482,22 @@ def main():
 
         selected = [case for case in CASES if not args.cases or case[0].__name__ in args.cases]
 
+        def relinked(edits):
+            """The firmware with these edits; a path with a folder is a dependency's."""
+            return rust_preview.control([edit for edit in edits if "/" not in edit[0]],
+                                        dependencies=[edit for edit in edits if "/" in edit[0]])
+
         def check(case, binary):
             with tempfile.TemporaryDirectory(dir=scratch) as one:
                 return case(binary, read, book, Path(one))
 
-        for case, controls in selected:
-            problem = check(case, firmware)
-            assert problem is None, f"{case.__name__}: {problem}"
-            print(f"PASS {case.__name__}", flush=True)
+        # `given`: edits that the case itself runs under.
+        for case, controls, *given in selected:
+            problem = check(case, relinked(given) if given else firmware)
+            assert problem is None, f"{case.__name__} {given}: {problem}"
+            print(f"PASS {case.__name__}{' given ' + given[0][2].strip() if given else ''}", flush=True)
             for (path, old, new), expected in controls:
-                edit = (path, old, new)
-                own, dependencies = ([], [edit]) if "/" in path else ([edit], [])
-                problem = check(case, rust_preview.control(own, dependencies=dependencies))
+                problem = check(case, relinked([*given, (path, old, new)]))
                 label = f"{old.strip()[:40]!r} -> {new.strip()[:40]!r}"
                 assert problem and expected in problem, f"{case.__name__}: {label} gave {problem}"
                 count += 1

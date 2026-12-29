@@ -321,8 +321,11 @@ pub fn render_chapter_failure(
 #[cfg(feature = "hub-demo")]
 pub fn hub_sync_notice_text(notice: ReaderUiNotice) -> Option<&'static [u8]> {
     match notice {
-        ReaderUiNotice::HubSyncSent => Some(b"Synced. Your place was sent."),
-        ReaderUiNotice::HubSyncUpToDate => Some(b"Synced. You're up to date."),
+        ReaderUiNotice::HubSyncComplete => Some(b"Your reading is synced."),
+        ReaderUiNotice::HubSyncHistoryUnconfirmed =>
+            Some(b"Your place is synced. Reading history couldn't be confirmed. Try again."),
+        ReaderUiNotice::HubSyncPlaceUnconfirmed =>
+            Some(b"Reading history is synced. Your place couldn't be confirmed. Try again."),
         ReaderUiNotice::HubSyncEpochUpdated => Some(b"Sync access updated. Sync again to share your place."),
         ReaderUiNotice::HubSyncUnreachable => Some(b"Sync didn't finish. Couldn't reach Newt Hub."),
         ReaderUiNotice::HubSyncAbsent => Some(b"Sync stopped. Newt Hub doesn't have this book's place."),

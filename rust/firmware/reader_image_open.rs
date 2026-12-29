@@ -287,10 +287,7 @@ impl Runtime {
     ) {
         if ui.app.screen != Screen::EpubReading {
             #[cfg(feature = "hub")]
-            {
-                self.hub.clear_return_notice();
-                self.hub.finish_return_open();
-            }
+            self.hub.finish_return_open();
             return;
         }
         let notice = (ui.info.storage(), ui.info.page_save_unconfirmed());
@@ -304,8 +301,6 @@ impl Runtime {
                 self.acknowledge_work_image(home, ui, logical,
                     newt_reader_ui::SlowWork::Opening, events.control, events.action);
             }
-            self.hub.clear_return_notice();
-            self.hub.finish_return_open();
             if !self.opened() {
                 self.reader_ui.notice = newt_reader_ui::ReaderUiNotice::None;
             }
@@ -342,7 +337,10 @@ impl Runtime {
         prepared: Option<[u8; 32]>, session_checkpoint: bool, origin: OpenOrigin,
     ) -> bool {
         #[cfg(feature = "hub")]
-        Self::mount_stats(home, ui);
+        {
+            Self::mount_stats(home, ui);
+            if origin == OpenOrigin::Reader { self.hub.chosen(); }
+        }
         let _action = events.action.scope(crate::reader_action::ActionStage::SessionSetup);
         let Events { queue, control, task, action: trace } = events;
         let at = millis();
@@ -351,6 +349,9 @@ impl Runtime {
             let opened = self.open_selected_armed(home, ui, logical, &mut events, profile, prepared, session_checkpoint,
                 origin, at, owned);
             if !self.opened() { self.reflow_anchor = None; }
+            // A press stopped this open: the owed reopen still shows the result.
+            #[cfg(feature = "hub")]
+            if !matches!(self.memory, ReaderBacking::Interrupted) { self.hub.finish_return_open(); }
             let snapshot = events.control.snapshot(millis());
             if let Some(profile) = profile { super::profile::finish(self, profile, snapshot, &mut home.bus.log); }
             opened
@@ -371,7 +372,7 @@ impl Runtime {
         self.reader_ui.notice = newt_reader_ui::ReaderUiNotice::None;
         #[cfg(feature = "hub")]
         if self.selection.active() {
-            self.reader_ui.notice = self.hub.take_return_notice();
+            self.reader_ui.notice = self.hub.return_notice();
         }
         self.reading_refresh.reset();
         if self.idle.screen != Screen::EpubReading as u8 { self.idle.resume = None; }

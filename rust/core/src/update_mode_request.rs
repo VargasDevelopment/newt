@@ -36,8 +36,10 @@ const SETTINGS_AFTER_HUB_MAGIC: u32 = 0x5444_574e;
 pub enum HubSyncResult {
     #[default]
     None = 0,
-    Sent = 1,
-    UpToDate = 2,
+    /// The place and the reading history are both on the Hub and here.
+    Synced = 1,
+    /// The place synced. The reading history could not be confirmed.
+    HistoryUnconfirmed = 2,
     Unreachable = 3,
     Absent = 4,
     Stopped = 5,
@@ -51,6 +53,17 @@ pub enum HubSyncResult {
     BookNotReady = 13,
     LocalSaveUnconfirmed = 14,
     EpochUpdated = 15,
+    /// The history synced, and another Newt's place waits on the card. The
+    /// reading boot offers it, or finds it on the shown page and reports.
+    OfferWaiting = 16,
+    /// As `OfferWaiting`, but the history could not be confirmed.
+    OfferHistoryUnconfirmed = 17,
+    /// As `OfferWaiting`, but the place is not the Hub's newest.
+    OldOfferWaiting = 18,
+    /// Neither of them is confirmed.
+    OldOfferHistoryUnconfirmed = 19,
+    /// The history synced. The place could not be confirmed.
+    PlaceUnconfirmed = 20,
 }
 
 #[cfg(feature = "hub")]
@@ -58,8 +71,8 @@ impl HubSyncResult {
     const fn from_code(code: u32) -> Option<Self> {
         match code {
             0 => Some(Self::None),
-            1 => Some(Self::Sent),
-            2 => Some(Self::UpToDate),
+            1 => Some(Self::Synced),
+            2 => Some(Self::HistoryUnconfirmed),
             3 => Some(Self::Unreachable),
             4 => Some(Self::Absent),
             5 => Some(Self::Stopped),
@@ -73,6 +86,11 @@ impl HubSyncResult {
             13 => Some(Self::BookNotReady),
             14 => Some(Self::LocalSaveUnconfirmed),
             15 => Some(Self::EpochUpdated),
+            16 => Some(Self::OfferWaiting),
+            17 => Some(Self::OfferHistoryUnconfirmed),
+            18 => Some(Self::OldOfferWaiting),
+            19 => Some(Self::OldOfferHistoryUnconfirmed),
+            20 => Some(Self::PlaceUnconfirmed),
             _ => None,
         }
     }
@@ -234,8 +252,8 @@ mod hub_result_tests {
     fn hub_return_carries_each_result_across_software_restart_and_clears_on_power_loss() {
         for result in [
             HubSyncResult::None,
-            HubSyncResult::Sent,
-            HubSyncResult::UpToDate,
+            HubSyncResult::Synced,
+            HubSyncResult::HistoryUnconfirmed,
             HubSyncResult::Unreachable,
             HubSyncResult::Absent,
             HubSyncResult::Stopped,
@@ -249,6 +267,11 @@ mod hub_result_tests {
             HubSyncResult::BookNotReady,
             HubSyncResult::LocalSaveUnconfirmed,
             HubSyncResult::EpochUpdated,
+            HubSyncResult::OfferWaiting,
+            HubSyncResult::OfferHistoryUnconfirmed,
+            HubSyncResult::OldOfferWaiting,
+            HubSyncResult::OldOfferHistoryUnconfirmed,
+            HubSyncResult::PlaceUnconfirmed,
         ] {
             let (mut magic, mut version, mut checksum) = (0x1234, 0, 0);
             request(&mut magic, &mut version, &mut checksum, UpdateModeRequest::HubReturn(result));
@@ -263,7 +286,7 @@ mod hub_result_tests {
         }
 
         // Unknown result code past the closed set is rejected untouched.
-        const UNKNOWN_RETURN: u32 = HUB_RETURN_MAGIC + 0xff;
+        const UNKNOWN_RETURN: u32 = HUB_RETURN_MAGIC + HubSyncResult::PlaceUnconfirmed as u32 + 1;
         let (mut magic, mut version, mut checksum) = (0, UNKNOWN_RETURN, !UNKNOWN_RETURN);
         assert_eq!(take(&mut magic, &mut version, &mut checksum, true), UpdateModeRequest::None);
         assert_eq!(version, UNKNOWN_RETURN);

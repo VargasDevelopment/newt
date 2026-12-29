@@ -26,7 +26,7 @@ use newt_reader_ui::{ReaderPanel, ReaderUiNotice};
 
 fn sync_feedback_ms(notice: ReaderUiNotice) -> u32 {
     let length = newt_reader_ui::hub_sync_notice_text(notice).map_or(0, <[u8]>::len);
-    if length > 80 { 5_000 } else { 3_000 }
+    if length > 60 { 5_000 } else { 3_000 }
 }
 
 /// What the demo carries between draws. Nothing of it is durable: a restart
@@ -42,6 +42,9 @@ pub(super) struct Demo {
     landing: Option<(Asked, Locator, Page)>,
     /// One-shot Sync result notice carried across HubReturn.
     return_notice: ReaderUiNotice,
+    /// This Sync left an offer, so its result waits for the offer check:
+    /// whether the offer is the Hub's newest place, and the history synced.
+    offer_synced: Option<(bool, bool)>,
     /// Monotonic time (`millis`) when the currently shown Hub sync result notice
     /// was first drawn on the reading page.
     notice_shown_at: Option<u32>,
@@ -62,8 +65,21 @@ impl Demo {
         self.landing = None;
     }
 
+    /// The reader opens a book: this Sync's result is for none after it.
+    pub(super) fn chosen(&mut self) {
+        self.finish_return_open();
+        self.offer_synced = None;
+    }
+
     pub(super) fn returning(&mut self, result: HubSyncResult) {
         self.return_notice = newt_reader_ui::notice_for_hub_result(result);
+        self.offer_synced = match result {
+            HubSyncResult::OfferWaiting => Some((true, true)),
+            HubSyncResult::OfferHistoryUnconfirmed => Some((true, false)),
+            HubSyncResult::OldOfferWaiting => Some((false, true)),
+            HubSyncResult::OldOfferHistoryUnconfirmed => Some((false, false)),
+            _ => None,
+        };
         self.timing_return_page = true;
         self.timing_return_offer = true;
         self.returning_open = true;
@@ -74,20 +90,18 @@ impl Demo {
         self.returning_open
     }
 
+    /// The return ends: its result is on the page, or for no later open.
     pub(super) fn finish_return_open(&mut self) {
         self.returning_open = false;
+        self.return_notice = ReaderUiNotice::None;
     }
 
     pub(super) fn clear_return_offer_fast(&mut self) {
         self.return_offer_fast = false;
     }
 
-    pub(super) fn take_return_notice(&mut self) -> ReaderUiNotice {
-        core::mem::replace(&mut self.return_notice, ReaderUiNotice::None)
-    }
-
-    pub(super) fn clear_return_notice(&mut self) {
-        self.return_notice = ReaderUiNotice::None;
+    pub(super) fn return_notice(&self) -> ReaderUiNotice {
+        self.return_notice
     }
 
     pub(super) fn note_page_painted(&mut self, showing_notice: bool, now: u32) {
@@ -110,6 +124,11 @@ impl Demo {
     pub(super) fn take_return_page_timing(&mut self) -> bool {
         core::mem::replace(&mut self.timing_return_page, false)
     }
+}
+
+/// The offered place is the shown one, and the offer's end is on the card.
+fn retired(prompted: &Sat<Option<Prompted>>) -> bool {
+    matches!(prompted, Sat::Done(Some(Prompted::Retired(Saved::Saved(())))))
 }
 
 /// Drain physical presses queued during Sync acknowledgment and save so they
@@ -155,7 +174,9 @@ impl Runtime {
             == Verification::Pending)
         {
             let now = millis();
-            let due = now.wrapping_sub(self.last_progress.get()) >= self.checkpoint_interval(now);
+            // A Sync result that waits for the offer is due at any charge.
+            let due = self.hub.offer_synced.is_some()
+                || now.wrapping_sub(self.last_progress.get()) >= self.checkpoint_interval(now);
             let optional = (ui.info.charging_known && ui.info.charging)
                 || (ui.info.battery_known && ui.info.battery_percent >= 20);
             if !due && !optional {
@@ -198,13 +219,27 @@ impl Runtime {
         let settled = self.hub_settled(home, ui, logical, events);
         self.publish_notice_image(ui);
         let notice_changed = notice_before != (ui.info.storage(), ui.info.page_save_unconfirmed());
-        let repaint = settled.is_some_and(|settled| self.hub_prompt_with(home, ui, logical, events, &settled));
+        let repaint = match settled {
+            Some(settled) => self.hub_prompt_with(home, ui, logical, events, &settled),
+            None => self.hub_tell_offer(false),
+        };
         if core::mem::replace(&mut self.hub.timing_return_offer, false) {
             #[cfg(feature = "hub-demo")]
             let _ = writeln!(home.bus.log, "Newt Hub timing: return_offer_checked {}", home.bus.board.millis());
         }
         // A failed page proof may have closed the book; redraw what is left.
         Some(repaint || notice_changed || !self.opened())
+    }
+
+    /// A Sync is never silent: without a question, its result shows here. A
+    /// notice this open already shows about the book stays, as for every
+    /// result. True to repaint.
+    #[inline(never)]
+    fn hub_tell_offer(&mut self, place: bool) -> bool {
+        let Some((newest, history)) = self.hub.offer_synced.take() else { return false };
+        if !self.opened() || self.reader_ui.notice != ReaderUiNotice::None { return false; }
+        self.reader_ui.notice = newt_reader_ui::notice_for_quiet_offer(place && newest, history);
+        true
     }
 
     /// Settle a verified reopen before checking for an offer, without weakening
@@ -462,19 +497,27 @@ impl Runtime {
         }
     }
 
+    /// The card's offer for the shown page, ended there if `page` holds it.
+    #[inline(never)]
+    fn hub_offer(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
+        settled: &Settled, page: Option<&Page>,
+    ) -> Sat<Option<Prompted>> {
+        let digest = *self.selection.digest();
+        self.with_hub_room(home, &ui.displayed, logical, |native, facts, room|
+            hub_reading::sit(native, facts, FIRMWARE_STATE, &digest, room,
+                |desk, room| desk.prompt(settled, TEXT_MODEL, page, room)))
+    }
+
     // Offer lookup runs after the open settles. Keep its buffers out of that save.
     #[inline(never)]
     fn hub_prompt_with(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
         events: &mut Events<'_, '_>, settled: &Settled,
     ) -> bool {
-        let digest = *self.selection.digest();
-        let prompted = self.with_hub_room(home, &ui.displayed, logical, |native, facts, room|
-            hub_reading::sit(native, facts, FIRMWARE_STATE, &digest, room,
-                |desk, room| desk.prompt(settled, TEXT_MODEL, None, room)));
-        let Sat::Done(Some(Prompted::Ask(asked))) = prompted else {
+        let prompted = self.hub_offer(home, ui, logical, settled, None);
+        let Sat::Done(Some(Prompted::Ask(asked))) = &prompted else {
             #[cfg(feature = "hub-demo")]
             let _ = writeln!(home.bus.log, "Newt Hub prompt: {prompted:?}");
-            return false;
+            return self.hub_tell_offer(retired(&prompted));
         };
         let spines = self.book().map_or(0, |book| book.reader.selection().spines);
         // Exact only: the same text model, in a chapter this book has.
@@ -490,19 +533,20 @@ impl Runtime {
             && place.character >= settled.start().character
             && let Some(page) = self.hub_holding_image(home, ui, logical, events, place)
         {
-            let retired = self.with_hub_room(home, &ui.displayed, logical, |native, facts, room|
-                hub_reading::sit(native, facts, FIRMWARE_STATE, &digest, room,
-                    |desk, room| desk.prompt(settled, TEXT_MODEL, Some(&page), room)));
-            if matches!(retired, Sat::Done(Some(Prompted::Retired(_))) | Sat::Lost) {
+            let held = self.hub_offer(home, ui, logical, settled, Some(&page));
+            // Whatever its end came to, a place on the shown page is no question.
+            if !matches!(held, Sat::Done(Some(Prompted::Ask(_)))) {
                 #[cfg(feature = "hub-demo")]
-                let _ = writeln!(home.bus.log, "Newt Hub prompt: {retired:?}");
-                return false;
+                let _ = writeln!(home.bus.log, "Newt Hub prompt: {held:?}");
+                return self.hub_tell_offer(retired(&held));
             }
         }
         if !self.opened() { return true; }
         #[cfg(feature = "hub-demo")]
         let _ = writeln!(home.bus.log, "Newt Hub prompt: {prompted:?}");
-        self.hub.asked = Some(asked);
+        self.hub.asked = Some(*asked);
+        // The question is this Sync's result.
+        self.hub.offer_synced = None;
         newt_reader_ui::open_offer(&mut self.reader_ui, place);
         // The offer is not reading time.
         self.pause_external_reader(millis());
@@ -635,7 +679,8 @@ impl Runtime {
         settled
     }
 
+    /// A book opened without a session was read whole and checked first.
     fn verified(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| session.verification.state() == Verification::Verified)
+        self.session.as_ref().is_none_or(|session| session.verification.state() == Verification::Verified)
     }
 }

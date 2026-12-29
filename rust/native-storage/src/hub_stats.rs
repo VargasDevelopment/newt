@@ -57,25 +57,33 @@ pub fn origin(creator: Creator, prior: Option<Origin>, random: [u8; 16]) -> Opti
 // Reading already shared with a clone. A verified hand-off bounds the
 // overlap even when the original kept reading. For an evicted origin the
 // file name survives, but its interval is unknown. Treat unknown as wholly
-// shared, including a missing pinned pack or failed lookup.
+// shared, including a missing pinned pack or failed lookup. `whole` turns
+// false when the card could not say.
 #[inline(never)]
-pub(crate) fn overlap(native: &mut impl Native, lineage: &Lineage, id: Origin, fence: pack::Fence) -> Option<Counts> {
+pub(crate) fn overlap(native: &mut impl Native, lineage: &Lineage, id: Origin, fence: pack::Fence, whole: &mut bool) -> Option<Counts> {
+    let mut known = |answer: Option<bool>| {
+        *whole &= answer.is_some();
+        answer
+    };
     if let Some(pair) = lineage.handoffs().find(|pair| pair.from.origin() == id) {
-        let start = pack::read(native, &pair.from)?;
-        let end = pack::read(native, &pair.to)?;
-        return Some(interval(start, end));
+        let start = pack::read(native, &pair.from);
+        let end = pack::read(native, &pair.to);
+        known(start.and(end).map(|_| true));
+        return Some(interval(start?, end?));
     }
-    if id != lineage.legacy().origin() && !pack::exists(native, id)? {
+    if id != lineage.legacy().origin() && !known(pack::exists(native, id))? {
         return Some([0; 2]);
     }
     // An idle replacement shares a fence with its successor, which can
     // itself become a hand-off. Legacy alone would match its own eviction.
-    if pack::matches(native, id, fence) == Some(true) {
+    if known(pack::matches(native, id, fence)) == Some(true) {
         return Some([0; 2]);
     }
     for pair in lineage.handoffs() {
-        if let Some(start) = pack::read_fence(native, &pair.from)
-            && pack::matches(native, id, start) == Some(true)
+        let start = pack::read_fence(native, &pair.from);
+        known(start.map(|_| true));
+        if let Some(start) = start
+            && known(pack::matches(native, id, start)) == Some(true)
         {
             return Some([0; 2]);
         }
@@ -196,18 +204,23 @@ pub(crate) fn local<N: Native>(native: &mut N, facts: &mut StateFacts) -> Option
     local_in(native, facts, &mut scratch)
 }
 
-pub(crate) fn imports<N: Native>(native: &mut N, facts: &mut StateFacts) -> Counts {
+/// The imported counts, and whether every import on the card could be read.
+pub(crate) fn imports<N: Native>(native: &mut N, facts: &mut StateFacts) -> (Counts, bool) {
     let mut history = CrossInkHistory::default();
-    load_imports(native, facts, &mut history);
-    [history.seconds, history.pages]
+    let whole = load_imports(native, facts, &mut history);
+    ([history.seconds, history.pages], whole)
 }
 
+/// False: an import on the card could not be read, and is not in `history`.
 #[inline(never)]
-pub(crate) fn load_imports<N: Native>(native: &mut N, facts: &mut StateFacts, history: &mut CrossInkHistory) {
+#[must_use]
+pub(crate) fn load_imports<N: Native>(native: &mut N, facts: &mut StateFacts, history: &mut CrossInkHistory) -> bool {
     let mut mounted = Mounted;
     let mut router = ReadingStateRouter::new(Mounted, facts, &mut mounted, native);
     // Match All time even when only one of the two imports is readable.
-    newt_core::crosspoint_import::load_imported(&mut router, history, None);
+    let mut unreadable = false;
+    newt_core::crosspoint_import::load_imported(&mut router, history, Some(&mut unreadable));
+    !unreadable
 }
 
 #[inline(never)]

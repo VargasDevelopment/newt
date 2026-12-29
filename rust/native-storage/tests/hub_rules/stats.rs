@@ -34,7 +34,7 @@ pub(super) fn mount(reader: &mut Newt, origin: u8) -> Option<Lineage> {
     hub_stats::mount(&mut reader.card.fat, &mut reader.card.facts, creator, |_| Origin::new([origin; 16]))
 }
 
-fn display(reader: &mut Newt) -> Option<[u32; 2]> {
+pub(super) fn display(reader: &mut Newt) -> Option<[u32; 2]> {
     let creator = hub_stats::creator(&reader.credentials.device)?;
     let mut medium = Mounted;
     let mut router = ReadingStateRouter::new(Mounted, &mut reader.card.facts, &mut medium, &mut reader.card.fat);
@@ -109,7 +109,7 @@ fn damaged_temp_and_failed_sync_never_publish() {
     file.durable[20] ^= 1;
     reader.boot();
     assert!(mount(&mut reader, 3).is_none(), "unverified pack renamed");
-    assert_eq!(reader.pass(&mut hub, None), CURRENT, "damaged pack hid settled book");
+    assert_eq!(reader.pass(&mut hub, None), UNSENT, "damaged pack hid settled book");
     assert_eq!(hub.sent(RECORD_CAS), 0);
 }
 
@@ -126,15 +126,17 @@ fn x3_and_a4_merge_offline_once_without_writeback() {
     local(&mut x3, 180, 11);
     local(&mut a4, 360, 15);
     let before = [records(&x3), records(&a4)];
-    assert_eq!(x3.pass(&mut hub, None), CURRENT);
+    let mut report = hub_one_book::PassReport::default();
+    assert_eq!(x3.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+    assert!(!report.history, "Suite 1 totals without the months");
     assert_eq!(records(&x3), before[0], "merged data entered local records");
     hub.cut_after_write = true;
-    assert_eq!(a4.pass(&mut hub, None), CURRENT, "lost Stats reply hid settled book");
+    assert_eq!(a4.pass(&mut hub, None), UNSENT, "lost Stats reply hid settled book");
     assert_eq!(display(&mut a4), None, "no unconfirmed view");
     hub.cut_after_write = false;
     for reader in [&mut a4, &mut x3] {
         reader.boot();
-        assert_eq!(reader.pass(&mut hub, None), CURRENT);
+        assert_eq!(reader.pass(&mut hub, None), UNSENT);
         reader.boot();
         assert_eq!(display(reader), Some([480, 24]), "shared 60 seconds and 2 turns count once");
     }
@@ -153,15 +155,15 @@ fn no_stats_without_current_opaque_directory() {
     local(&mut reader, 0, 0);
     mount(&mut reader, 2).unwrap();
     local(&mut reader, 120, 12);
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     for (min, roster) in [(0, head), (2, head), (1, [0; 32])] {
         directory(&mut hub, min, roster);
-        assert_eq!(reader.pass(&mut hub, None), CURRENT);
+        assert_eq!(reader.pass(&mut hub, None), UNSENT);
         assert_eq!(hub.sent(RECORD_CAS), 0, "unsafe Stats publish");
     }
     directory(&mut hub, 1, head);
     *hub.stats.as_mut().unwrap().1.last_mut().unwrap() ^= 1;
-    assert_eq!(reader.pass(&mut hub, None), CURRENT, "corrupt Stats hid settled book");
+    assert_eq!(reader.pass(&mut hub, None), UNSENT, "corrupt Stats hid settled book");
     assert_eq!(hub.sent(RECORD_CAS), 0);
 }
 
@@ -222,12 +224,12 @@ fn fork_hands_off_unpublished_reading_even_if_the_old_card_syncs_later() {
     assert_eq!(mount(&mut b, 2).unwrap().handoffs().count(), 1);
     local(&mut a, 70, 12);
     local(&mut b, 80, 11);
-    assert_eq!(b.pass(&mut hub, None), CURRENT);
+    assert_eq!(b.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut b), Some([80, 11]));
     assert_eq!(mount(&mut b, 3).unwrap().handoffs().count(), 1);
-    assert_eq!(a.pass(&mut hub, None), CURRENT);
+    assert_eq!(a.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut a), Some([110, 18]));
-    assert_eq!(b.pass(&mut hub, None), CURRENT);
+    assert_eq!(b.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut b), Some([110, 18]));
     assert_eq!(hub.sent(RECORD_CAS), 2);
 }
@@ -272,8 +274,8 @@ fn cloned_unfolded_checkpoint_is_counted_once() {
     // Both readers subsequently fold the same checkpoint, then read independently.
     local(&mut a, 70, 12);
     local(&mut b, 80, 11);
-    assert_eq!(a.pass(&mut hub, None), CURRENT);
-    assert_eq!(b.pass(&mut hub, None), CURRENT);
+    assert_eq!(a.pass(&mut hub, None), UNSENT);
+    assert_eq!(b.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut b), Some([110, 18]), "leased checkpoint counted twice");
 }
 
@@ -288,7 +290,7 @@ fn stats_waits_for_the_local_ledger() {
     mount(&mut reader, 2).unwrap();
     reader.card.model.files.remove(&format!("{FIRMWARE_STATS}/newt-stats.nrs"));
     reader.boot();
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     assert_eq!(hub.sent(RECORD_CAS), 0, "missing ledger published a partial seed");
 }
 
@@ -302,13 +304,13 @@ fn distinct_pre_enrollment_histories_share_one_legacy_maximum_per_counter() {
     local(&mut a4, 14_400, 30);
     mount(&mut x3, 3).unwrap();
     mount(&mut a4, 4).unwrap();
-    assert_eq!(x3.pass(&mut hub, None), CURRENT);
-    assert_eq!(a4.pass(&mut hub, None), CURRENT);
+    assert_eq!(x3.pass(&mut hub, None), UNSENT);
+    assert_eq!(a4.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut a4), Some([36_000, 30]));
     local(&mut x3, 36_100, 12);
     local(&mut a4, 14_460, 33);
-    assert_eq!(x3.pass(&mut hub, None), CURRENT);
-    assert_eq!(a4.pass(&mut hub, None), CURRENT);
+    assert_eq!(x3.pass(&mut hub, None), UNSENT);
+    assert_eq!(a4.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut a4), Some([36_160, 35]));
 }
 
@@ -324,7 +326,7 @@ fn forget_then_fresh_setup_keeps_previously_published_handoffs() {
     // The card moved to another member, which published the first origin.
     reader.credentials.device = [2; 16];
     mount(&mut reader, 2).unwrap();
-    assert_eq!(reader.pass(&mut old, None), CURRENT);
+    assert_eq!(reader.pass(&mut old, None), UNSENT);
     assert_eq!(display(&mut reader), Some([2400, 45]));
     let saved = records(&reader);
 
@@ -340,7 +342,7 @@ fn forget_then_fresh_setup_keeps_previously_published_handoffs() {
         .filter(|(name, _)| name.starts_with(FIRMWARE_STATS)).collect();
     main.boot();
     mount(&mut main, 3).unwrap();
-    assert_eq!(main.pass(&mut fresh, None), CURRENT);
+    assert_eq!(main.pass(&mut fresh, None), UNSENT);
     main.boot();
     assert_eq!(display(&mut main), Some([2400, 45]), "fresh collection lost local reading");
     assert_eq!(records(&main), saved);
@@ -351,11 +353,11 @@ fn forget_then_fresh_setup_keeps_previously_published_handoffs() {
     mount(&mut peer, 1).unwrap();
     local(&mut peer, 2700, 52);
     local(&mut main, 2520, 48);
-    assert_eq!(peer.pass(&mut fresh, None), CURRENT);
-    assert_eq!(main.pass(&mut fresh, None), CURRENT);
+    assert_eq!(peer.pass(&mut fresh, None), UNSENT);
+    assert_eq!(main.pass(&mut fresh, None), UNSENT);
     for device in [&mut main, &mut peer] {
         device.boot();
-        assert_eq!(device.pass(&mut fresh, None), CURRENT);
+        assert_eq!(device.pass(&mut fresh, None), UNSENT);
         assert_eq!(display(device), Some([2820, 55]));
     }
     assert_eq!(fresh.sent(RECORD_CAS), 3);
@@ -389,7 +391,7 @@ fn suite2_directory_survives_lost_replies_and_roster_changes() {
     local(&mut main, 0, 0);
     mount(&mut main, 1).unwrap();
     local(&mut main, 90, 4);
-    assert_eq!(main.pass(&mut hub, None), CURRENT);
+    assert_eq!(main.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut main), Some([90, 4]));
     let saved = records(&main);
     hub.successors.push(add);
@@ -399,14 +401,14 @@ fn suite2_directory_survives_lost_replies_and_roster_changes() {
     main.boot();
     assert_eq!(display(&mut main), None, "older roster totals still visible");
     hub.cut_after_write = false;
-    assert_eq!(main.pass(&mut hub, None), CURRENT);
+    assert_eq!(main.pass(&mut hub, None), UNSENT);
     assert_eq!(hub.sent(RECORD_CAS), 3, "retry rewrote confirmed counters");
     assert_eq!(display(&mut main), Some([90, 4]));
     assert_eq!(records(&main), saved);
     let mut peer = Newt::new(&hub, 2);
     local(&mut peer, 0, 0);
     mount(&mut peer, 2).unwrap();
-    assert_eq!(peer.pass(&mut hub, None), CURRENT);
+    assert_eq!(peer.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut peer), Some([90, 4]), "renewal dropped another origin");
 }
 
@@ -416,11 +418,11 @@ fn sync_retries_missing_and_stale_directories_but_refuses_unknown_heads() {
     let mut reader = Newt::new(&hub, 1);
     local(&mut reader, 5, 1);
     mount(&mut reader, 1).unwrap();
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     assert_eq!(hub.sent(RECORD_CAS), 1, "missing setup retry");
     hub.successors.push(add);
     reader.boot();
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     assert_eq!(hub.sent(RECORD_CAS), 2, "missing renewal retry");
     for (min, head) in [(1, [42; 32]), (0, hub.collection()), (2, hub.collection())] {
         directory(&mut hub, min, head);
@@ -436,13 +438,13 @@ fn confirmed_add_refreshes_the_view_without_a_book_sync() {
     local(&mut main, 0, 0);
     mount(&mut main, 1).unwrap();
     local(&mut main, 120, 6);
-    assert_eq!(main.pass(&mut hub, None), CURRENT);
+    assert_eq!(main.pass(&mut hub, None), UNSENT);
     hub.successors.push(add);
     let mut peer = Newt::new(&hub, 2);
     local(&mut peer, 0, 0);
     mount(&mut peer, 2).unwrap();
     local(&mut peer, 90, 4);
-    assert_eq!(peer.pass(&mut hub, None), CURRENT);
+    assert_eq!(peer.pass(&mut hub, None), UNSENT);
     local(&mut main, 130, 7);
     maintain(&mut main, &mut hub).unwrap();
     main.boot();
@@ -465,17 +467,19 @@ fn peer_reading_survives_eviction_and_repeat_sync() {
     }
     let saved = records(&main);
     maintain(&mut main, &mut hub).unwrap();
-    assert_eq!(main.pass(&mut hub, None), CURRENT);
+    assert_eq!(main.pass(&mut hub, None), UNSENT);
     hub.successors.push(add);
     maintain(&mut main, &mut hub).unwrap();
     let mut peer = Newt::new(&hub, 2);
     local(&mut peer, 0, 0);
     mount(&mut peer, 30).unwrap();
     local(&mut peer, 418, 5);
-    assert_eq!(peer.pass(&mut hub, None), CURRENT);
+    assert_eq!(peer.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut peer), Some([126_580, 5354]), "changed the shared directory");
     for _ in 0..2 {
-        assert_eq!(main.pass(&mut hub, None), CURRENT);
+        let mut report = hub_one_book::PassReport::default();
+        assert_eq!(main.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+        assert!(!report.history, "another Newt's reading hid reading that never reached the Hub");
         main.boot();
         assert_eq!(display(&mut main), Some([126_898, 5360]), "peer reading lost to eviction");
     }
@@ -504,15 +508,15 @@ fn a_clone_can_replay_an_evicted_origin_alongside_new_reading() {
             local(&mut peer, 150, 3);
         }
     }
-    assert_eq!(main.pass(&mut hub, None), CURRENT);
-    assert_eq!(peer.pass(&mut hub, None), CURRENT);
-    assert_eq!(main.pass(&mut hub, None), CURRENT);
+    assert_eq!(main.pass(&mut hub, None), UNSENT);
+    assert_eq!(peer.pass(&mut hub, None), UNSENT);
+    assert_eq!(main.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut main), Some([510, 9]), "counted a replayed origin twice");
     assert_eq!(display(&mut peer), Some([510, 9]));
     // Its published row still belongs to this card if a retained file is lost.
     main.card.model.files.remove(&format!("{FIRMWARE_STATS}/sy0d0d0d0d0d0d0.bin")).unwrap();
     main.boot();
-    assert_eq!(main.pass(&mut hub, None), CURRENT);
+    assert_eq!(main.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut main), Some([510, 9]), "missing pinned pack counted as a peer");
 }
 
@@ -535,9 +539,9 @@ fn a_clone_sees_new_reading_on_the_original_after_eviction() {
         clone.boot();
         mount(&mut clone, 30).unwrap();
         local(&mut main, 898 + before, 13 + before);
-        assert_eq!(main.pass(&mut hub, None), CURRENT);
+        assert_eq!(main.pass(&mut hub, None), UNSENT);
         for _ in 0..2 {
-            assert_eq!(clone.pass(&mut hub, None), CURRENT);
+            assert_eq!(clone.pass(&mut hub, None), UNSENT);
             clone.boot();
             assert_eq!(display(&mut clone), Some([898 + before as u32, 13 + before as u32]),
                 "clone missed original reading, shared turns {before}");
@@ -548,7 +552,7 @@ fn a_clone_sees_new_reading_on_the_original_after_eviction() {
         mount(&mut clone, 31).unwrap();
         clone.credentials.device = [2; 16];
         mount(&mut clone, 32).unwrap();
-        assert_eq!(clone.pass(&mut hub, None), CURRENT);
+        assert_eq!(clone.pass(&mut hub, None), UNSENT);
         assert_eq!(display(&mut clone), Some([918 + before as u32, 14 + before as u32]),
             "re-enrollment lost original reading, shared turns {before}");
     }
@@ -563,9 +567,67 @@ fn missing_oldest_handoff_falls_back_to_local_all_time() {
         local(&mut reader, u64::from(i)*60, u64::from(i));
         mount(&mut reader, i).unwrap();
     }
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    let mut report = hub_one_book::PassReport::default();
+    assert_eq!(reader.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+    assert!(!report.history, "reading that never reached the Hub was reported as synced");
     reader.boot();
     assert_eq!(display(&mut reader), None, "incomplete view displaced local All time");
+}
+
+#[test]
+fn a_larger_legacy_of_another_newt_does_not_hide_a_lost_handoff() {
+    let (mut hub, _) = suite2::stats_roster();
+    let mut peer = Newt::new(&hub, 2);
+    local(&mut peer, 600, 10);
+    mount(&mut peer, 9).unwrap();
+    let mut report = hub_one_book::PassReport::default();
+    assert_eq!(peer.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+    assert!(report.history, "the larger legacy did not reach the Hub");
+    let mut reader = Newt::new(&hub, 1);
+    for i in 1..=3 {
+        reader.credentials.device = [i; 16];
+        local(&mut reader, u64::from(i)*60, u64::from(i));
+        mount(&mut reader, i).unwrap();
+    }
+    let middle = format!("{FIRMWARE_STATS}/sy0202020202020.bin");
+    let intact = reader.card.model.files[&middle].clone();
+    reader.card.model.files.get_mut(&middle).unwrap().durable[20] ^= 1;
+    reader.boot();
+    for (whole, why) in [(false, "a larger legacy hid the lost hand-off"), (true, "every hand-off reached the Hub")] {
+        let mut report = hub_one_book::PassReport::default();
+        assert_eq!(reader.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+        assert_eq!(report.history, whole, "{why}");
+        reader.card.model.files.insert(middle.clone(), intact.clone());
+        reader.boot();
+    }
+}
+
+#[test]
+fn an_evicted_original_does_not_vouch_for_a_copy() {
+    let (mut hub, add) = suite2::stats_roster();
+    hub.successors.push(add);
+    let (mut main, mut copy) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+    local(&mut main, 0, 0);
+    mount(&mut main, 1).unwrap();
+    local(&mut main, 60, 1);
+    copy.card.model.dirs = main.card.model.dirs.clone();
+    copy.card.model.files = main.card.model.files.clone();
+    copy.boot();
+    // Reading after the copy: as much as the hand-off that the copy loses.
+    local(&mut main, 120, 2);
+    let mut report = hub_one_book::PassReport::default();
+    assert_eq!(main.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+    assert!(report.history, "the original did not reach the Hub");
+    for i in 1..=8u8 {
+        copy.credentials.device = [20 + i; 16];
+        local(&mut copy, 60 * u64::from(i), u64::from(i));
+        mount(&mut copy, 20 + i).unwrap();
+    }
+    copy.credentials.device = [2; 16];
+    mount(&mut copy, 40).unwrap();
+    let mut report = hub_one_book::PassReport::default();
+    assert_eq!(copy.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+    assert!(!report.history, "the original's reading stood in for a hand-off that never reached the Hub");
 }
 
 #[test]
@@ -579,16 +641,16 @@ fn damaged_middle_fence_does_not_freeze_published_history() {
         local(&mut reader, u64::from(i-1)*60, u64::from(i-1));
         mount(&mut reader, i).unwrap();
     }
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     let middle = format!("{FIRMWARE_STATS}/sy0202020202020.bin");
     reader.card.model.files.get_mut(&middle).unwrap().durable[20] ^= 1;
     reader.boot();
     local(&mut reader, 180, 3);
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     let mut peer = Newt::new(&hub, 2);
     local(&mut peer, 0, 0);
     mount(&mut peer, 4).unwrap();
-    assert_eq!(peer.pass(&mut hub, None), CURRENT);
+    assert_eq!(peer.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut peer), Some([180, 3]), "damaged hand-off froze intact reading");
     assert_eq!(hub.sent(RECORD_CAS), 2);
 }
@@ -623,7 +685,7 @@ fn lent_scratch_paths_match_and_reject_undersized_buffers() {
         hub_stats::mount_in(&mut reader.card.fat, &mut reader.card.facts, creator, &mut scratch, |_| Origin::new([9; 16])),
         Some(()),
     );
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     local(&mut reader, 240, 8);
     let mut room = [0u8; newt_core::hub_roster_state::PART + newt_core::hub_slots::SECTOR];
     assert_eq!(
@@ -688,8 +750,8 @@ fn peers_receive_the_readable_imports_once() {
             import_record(&mut reader, CROSS_INK_NAMESPACE, bytes);
         }
         for _ in 0..2 {
-            assert_eq!(reader.pass(&mut hub, None), CURRENT);
-            assert_eq!(peer.pass(&mut hub, None), CURRENT);
+            assert_eq!(reader.pass(&mut hub, None), UNSENT);
+            assert_eq!(peer.pass(&mut hub, None), UNSENT);
             assert_eq!(display(&mut peer), Some(expected));
         }
     }
@@ -708,7 +770,7 @@ fn a_rebuilt_ledger_keeps_the_shared_high_water_mark() {
     local(&mut reader, 0, 0);
     let lineage = mount(&mut reader, 3).unwrap();
     local(&mut reader, 180, 9);
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     let mut medium = Mounted;
     {
         let mut router = ReadingStateRouter::new(Mounted, &mut reader.card.facts, &mut medium, &mut reader.card.fat);
@@ -725,10 +787,10 @@ fn a_rebuilt_ledger_keeps_the_shared_high_water_mark() {
     drop(router);
     assert_eq!((rebuilt.result, rebuilt.seconds, rebuilt.pages), (StatsResult::Done, 120, 6));
     assert_eq!(mount(&mut reader, 4), Some(lineage));
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut reader), Some([180, 9]));
     assert_eq!(hub.sent(RECORD_CAS), 1);
     local(&mut reader, 200, 10);
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut reader), Some([200, 10]));
 }
