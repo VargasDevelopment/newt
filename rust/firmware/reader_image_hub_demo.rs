@@ -170,7 +170,9 @@ impl Runtime {
             == Verification::Pending)
         {
             let now = millis();
-            let due = now.wrapping_sub(self.last_progress.get()) >= self.checkpoint_interval(now);
+            // A Sync result that waits for the offer is due at any charge.
+            let due = self.hub.offer_synced.is_some()
+                || now.wrapping_sub(self.last_progress.get()) >= self.checkpoint_interval(now);
             let optional = (ui.info.charging_known && ui.info.charging)
                 || (ui.info.battery_known && ui.info.battery_percent >= 20);
             if !due && !optional {

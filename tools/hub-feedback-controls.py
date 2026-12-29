@@ -911,6 +911,9 @@ def sync_that_left_an_offer_asks_or_tells_its_result(firmware, read, book, scrat
     bare, synced, history, place, neither = (ended(f"plain-{code}", code)[0] for code in (0, 1, 2, SYNC_PLACE, 8))
     if len({bare, synced, history, place, neither}) != 5:
         return "two different results drew the same frame"
+    # The page shows the charge too.
+    low = {frame: ended(f"low-plain-{code}", code, conf=LOW_BATTERY)[0]
+           for code, frame in ((1, synced), (2, history), (SYNC_PLACE, place), (8, neither))}
     shown = _shown_place(firmware, read, book, scratch / "shown")
     for code, expected, unconfirmed in (
         (SYNC_OFFER, synced, place), (SYNC_OFFER_HISTORY, history, neither),
@@ -923,6 +926,9 @@ def sync_that_left_an_offer_asks_or_tells_its_result(firmware, read, book, scrat
             return f"code {code}: Sync was silent about a place the page already shows"
         if frame != expected:
             return f"code {code}: the result is not the one shown without an offer"
+        # A nearly empty battery puts off other checks, not this one.
+        if ended(f"low-{code}", code, shown, LOW_BATTERY)[0] != low[expected]:
+            return f"code {code}: no result at a low charge"
 
         # The same Sync, but the card does not confirm the end of the offer.
         inside = (shown[0], shown[1] + 1)
@@ -1094,6 +1100,11 @@ ASK_ABOUT_THE_SHOWN_PAGE = (
     ("reader_image_hub_demo.rs", "if !matches!(held, Sat::Done(Some(Prompted::Ask(_)))) {",
      "if matches!(held, Sat::Done(Some(Prompted::Retired(_))) | Sat::Lost) {"),
     "code 16 unread: asked about a place the page already shows",
+)
+LOW_BATTERY = {"add-books.battery": "15", "add-books.charging": "off"}
+WAIT_FOR_CHARGE = (
+    ("reader_image_hub_demo.rs", "let due = self.hub.offer_synced.is_some()", "let due = false"),
+    "code 16: no result at a low charge",
 )
 NO_SESSION = ("reader_image_open.rs", "if context.is_none() { *context = session::Session::try_new(&mut native, key, &cancel, millis); }",
               "if context.is_none() { *context = None; }")
@@ -1277,7 +1288,7 @@ CASES = [
     (holding_check_survives_card_button_interrupt, []),
     (sync_that_left_an_offer_asks_or_tells_its_result,
      [SILENT_HELD_OFFER, UNCONFIRMED_PLACE_SYNCED, UNCONFIRMED_HISTORY_SYNCED, OLD_OFFER_SYNCED,
-      ASK_ABOUT_THE_SHOWN_PAGE]),
+      ASK_ABOUT_THE_SHOWN_PAGE, WAIT_FOR_CHARGE]),
     (sync_that_left_an_offer_asks_or_tells_its_result, [SESSION_NEEDED], NO_SESSION),
     (interrupted_return_still_tells_its_result, [LOSE_INTERRUPTED_RESULT]),
     (offer_on_shown_page_retires_silently_across_layouts,

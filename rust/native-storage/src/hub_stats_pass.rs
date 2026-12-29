@@ -134,7 +134,8 @@ fn project(bytes: &Bucket, origin: Origin, fence: Counts, legacy: Counts,
             let value = get32(row, 16 + 4*i);
             let here = shared.map_or(value, |limit| limit[i].min(value));
             own[i] = own[i].saturating_add(here);
-            sent[i] = sent[i].saturating_add(here);
+            // An unknown overlap proves nothing about this card's reading.
+            if id == origin || shared.is_some() { sent[i] = sent[i].saturating_add(here); }
             peers[i] = peers[i].saturating_add(value - here);
             if id == origin { through[i] = fence[i].saturating_add(value); }
         }

@@ -603,6 +603,34 @@ fn a_larger_legacy_of_another_newt_does_not_hide_a_lost_handoff() {
 }
 
 #[test]
+fn an_evicted_original_does_not_vouch_for_a_copy() {
+    let (mut hub, add) = suite2::stats_roster();
+    hub.successors.push(add);
+    let (mut main, mut copy) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+    local(&mut main, 0, 0);
+    mount(&mut main, 1).unwrap();
+    local(&mut main, 60, 1);
+    copy.card.model.dirs = main.card.model.dirs.clone();
+    copy.card.model.files = main.card.model.files.clone();
+    copy.boot();
+    // Reading after the copy: as much as the hand-off that the copy loses.
+    local(&mut main, 120, 2);
+    let mut report = hub_one_book::PassReport::default();
+    assert_eq!(main.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+    assert!(report.history, "the original did not reach the Hub");
+    for i in 1..=8u8 {
+        copy.credentials.device = [20 + i; 16];
+        local(&mut copy, 60 * u64::from(i), u64::from(i));
+        mount(&mut copy, 20 + i).unwrap();
+    }
+    copy.credentials.device = [2; 16];
+    mount(&mut copy, 40).unwrap();
+    let mut report = hub_one_book::PassReport::default();
+    assert_eq!(copy.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+    assert!(!report.history, "the original's reading stood in for a hand-off that never reached the Hub");
+}
+
+#[test]
 fn damaged_middle_fence_does_not_freeze_published_history() {
     let mut hub = Hub::new(&["first-add"]);
     let head = hub.heads()[1];

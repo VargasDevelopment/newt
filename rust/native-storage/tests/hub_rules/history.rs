@@ -706,14 +706,22 @@ fn a_card_lost_during_history_keeps_the_place_confirmed() {
     read(&mut main, &months(SEASON, NIGHT), 12, 3);
     mount(&mut main, 1).unwrap();
     let (mut last, mut lost) = (Newt::new(&hub, 1), Newt::new(&hub, 1));
-    for reader in [&mut last, &mut lost] { copy_card(&main, reader); }
-    let before = (hub.stats.clone(), hub.history.clone());
-    sync(&mut last, &mut hub);
-    (hub.stats, hub.history) = before;
+    for reader in [&mut last, &mut lost] {
+        copy_card(&main, reader);
+        reader.boot();
+        reader.press(at(10));
+    }
+    let before = (hub.live.clone(), hub.stats.clone(), hub.history.clone());
+    last.card.model.trace.clear();
+    let mut report = PassReport::default();
+    assert_eq!(last.pass_reported(&mut hub, newest(at(10)), &mut || 0, &mut report), CURRENT);
+    assert!(report.history, "the history was not confirmed");
+    (hub.live, hub.stats, hub.history) = before;
     let closes = last.card.model.trace.iter().filter(|line| line.starts_with("close ")).count() as u32;
     lost.card.model.faults.push(Fault::new(Op::Close, closes, 1, Effect::Errno("EIO"), 0));
     let mut report = PassReport::default();
-    assert_eq!(lost.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT, "the settled place was dropped");
+    let outcome = lost.pass_reported(&mut hub, newest(at(10)), &mut || 0, &mut report);
+    assert_eq!(outcome, CURRENT, "the settled place was dropped");
     assert!(card::close_lost(), "the lost close came after the pass");
     assert!(!report.history);
 }
