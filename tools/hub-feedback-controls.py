@@ -974,15 +974,17 @@ def interrupted_return_still_tells_its_result(firmware, read, book, scratch):
     return None
 
 
+# In the open menu: Reading settings, the refresh interval, Save.
+NEW_REFRESH = (RIGHT, RIGHT, CONFIRM, *[RIGHT] * 4, CONFIRM, RIGHT, CONFIRM)
+
+
 def waiting_result_outlives_settings_but_not_home(firmware, read, book, scratch):
     """A press can come before the offer check. New Reading settings reopen the
     same book, which still shows the result. A Read from Home shows none."""
     shown = _shown_place(firmware, read, book, scratch / "shown")
-    # The press opens the menu: Reading settings, the refresh interval, Save.
-    refresh = (RIGHT, RIGHT, CONFIRM, *[RIGHT] * 4, CONFIRM, RIGHT, CONFIRM)
     for tag, pressed, keys, paints, why in (
-        # The notice is drawn, and cleared again after its time.
-        ("settings", CONFIRM, refresh, 2, "new settings lost the result"),
+        # The press opens the menu. The notice is drawn, and cleared after its time.
+        ("settings", CONFIRM, NEW_REFRESH, 2, "new settings lost the result"),
         ("home", BACK, (BACK,), 0, "the result came back after Home"),
     ):
         _, reason, left, log = boot_hub_return(
@@ -994,6 +996,21 @@ def waiting_result_outlives_settings_but_not_home(firmware, read, book, scratch)
             return f"{tag}: the offer check did not wait for the second open"
         if len(PAGE.findall(after)) != paints:
             return why
+    return None
+
+
+def answered_offer_leaves_no_result(firmware, read, book, scratch):
+    """Go/Stay was this Sync's result. After Stay, new Reading settings reopen
+    the book, and that offer check has nothing to report."""
+    _, reason, left, log = boot_hub_return(
+        firmware, read, book, scratch / "stay", SYNC_OFFER, keys=(CONFIRM, CONFIRM, *NEW_REFRESH), with_offer=True)
+    assert reason == "idle" and not left, f"ended {reason!r}, left {left}"
+    reopened = log.partition(ASKED)[2].partition("Reader admission")[2]
+    _, checked, after = reopened.partition(NOTHING)
+    if not checked:
+        return "no second offer check after Stay"
+    if PAGE.search(after):
+        return "a result came back after Stay"
     return None
 
 
@@ -1132,6 +1149,10 @@ LOSE_RESULT_ON_REOPEN = (
 KEEP_RESULT_PAST_HOME = (
     ("reader_image_open.rs", "self.hub.chosen();", "self.hub.finish_return_open();"),
     "the result came back after Home",
+)
+KEEP_RESULT_PAST_QUESTION = (
+    ("reader_image_hub_demo.rs", "        // The question is this Sync's result.\n        self.hub.offer_synced = None;\n", ""),
+    "a result came back after Stay",
 )
 LOW_BATTERY = {"add-books.battery": "15", "add-books.charging": "off"}
 WAIT_FOR_CHARGE = (
@@ -1324,6 +1345,7 @@ CASES = [
     (sync_that_left_an_offer_asks_or_tells_its_result, [SESSION_NEEDED], NO_SESSION),
     (interrupted_return_still_tells_its_result, [LOSE_INTERRUPTED_RESULT]),
     (waiting_result_outlives_settings_but_not_home, [LOSE_RESULT_ON_REOPEN, KEEP_RESULT_PAST_HOME]),
+    (answered_offer_leaves_no_result, [KEEP_RESULT_PAST_QUESTION]),
     (offer_on_shown_page_retires_silently_across_layouts,
      [NO_HOLDING_RETIRE, NO_RIVAL_HOLDING_RETIRE, NO_GAP_HOLDING_RETIRE]),
 ]

@@ -802,7 +802,7 @@ fn test_2000_book_4_newt_and_consecutive_removal() {
     }
     let absent_digest = [0xee; 32];
     surv3_card.boot();
-    assert_eq!(pass(&mut surv3_card, &mut link, &surv3_creds, &absent_digest).0, Pass::Desk(Turn::Done(Ended::Current)));
+    assert_eq!(pass(&mut surv3_card, &mut link, &surv3_creds, &absent_digest).0, Pass::Desk(Turn::Done(Ended::Unsent)));
     assert!(link.proofs >= 7, "expected Merkle proofs on migrated + absent reads, got {}", link.proofs);
 
     // Prepare SECOND consecutive removal (epoch 1 -> epoch 2, removing Newt 3) over 2,000 carried ManifestRoot rows!

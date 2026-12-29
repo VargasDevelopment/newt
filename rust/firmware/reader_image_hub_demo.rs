@@ -545,6 +545,8 @@ impl Runtime {
         #[cfg(feature = "hub-demo")]
         let _ = writeln!(home.bus.log, "Newt Hub prompt: {prompted:?}");
         self.hub.asked = Some(*asked);
+        // The question is this Sync's result.
+        self.hub.offer_synced = None;
         newt_reader_ui::open_offer(&mut self.reader_ui, place);
         // The offer is not reading time.
         self.pause_external_reader(millis());

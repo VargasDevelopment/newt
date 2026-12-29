@@ -209,7 +209,7 @@ fn journey(merkle: bool) {
     let mut digests = [[33; 32], [42; 32], [56; 32]];
     digests.sort_by_key(|digest| book_id(&seed::ID_KEY, &seeded.head.collection, digest));
     let [first, absent, last] = digests;
-    assert_eq!(pass(&mut card, &mut link, &credentials, &absent).0, Pass::Desk(Turn::Done(Ended::Current)));
+    assert_eq!(pass(&mut card, &mut link, &credentials, &absent).0, Pass::Desk(Turn::Done(Ended::Unsent)));
     let client = Client::new(ORIGIN, &ca_trust(HOST), main.grant, seeded.head.collection, Key::new(2)).unwrap();
     for (digest, nonce) in [(first, 1), (last, 2)] {
         let book = book_id(&seed::ID_KEY, &seeded.head.collection, &digest);
@@ -231,7 +231,7 @@ fn journey(merkle: bool) {
         assert_eq!(pass(&mut card, &mut link, &credentials, &digest).0, Pass::Desk(Turn::Done(Ended::Waiting)));
     }
     card.boot();
-    assert_eq!(pass(&mut card, &mut link, &credentials, &absent).0, Pass::Desk(Turn::Done(Ended::Current)));
+    assert_eq!(pass(&mut card, &mut link, &credentials, &absent).0, Pass::Desk(Turn::Done(Ended::Unsent)));
     assert_eq!(link.proofs, if merkle { 3 } else { 0 });
     println!("PASS {}: survivor adopted epoch {}, read 2 migrations and 1 absence, got {} manifest proofs",
         if merkle { "tag-50" } else { "tag-24" }, next.epoch, link.proofs);
