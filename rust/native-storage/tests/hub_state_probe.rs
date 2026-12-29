@@ -30,7 +30,7 @@ use std::collections::VecDeque;
 use zeroize::Zeroizing;
 
 const PRODUCTION: &str = "https://hub.readnewt.com";
-const LOCAL: &str = "https://192.168.4.25:18443";
+const LOCAL: &str = "https://192.0.2.25:18443";
 const SETUP: &str = "/newt-sd/Newt/Sync/newt-sync.txt";
 const STRAY: &str = "/newt-sd/Sync/newt-sync.txt";
 const JOURNAL: &str = "/newt-sd/Newt/State/newt-hub.nhj";

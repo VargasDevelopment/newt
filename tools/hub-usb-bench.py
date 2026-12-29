@@ -44,7 +44,7 @@ adds = load('hub-add-controls')
 OFFICIAL = dev_usb.OFFICIAL_ORIGIN
 PREVIEW_HOST = hub_loopback_fixture.HOST
 PREVIEW_OFFICIAL = hub_loopback_fixture.ORIGIN
-LOCAL_HOST = '192.168.4.25'
+LOCAL_HOST = '192.0.2.25'
 LOCAL = f'https://{LOCAL_HOST}:18443'
 WIRE_SECONDS = 20
 
@@ -187,7 +187,7 @@ def plug_in(binary, world, relay, leaf, seed, pictures):
     adds.setup_world(binary, world, relay, seed).parent.rmdir()  # The bench makes the folder over USB.
     (world / 'hub-leaf.der').write_bytes(leaf)
     preview_driver.write_conf(world, {
-        'hub.local': LOCAL.removeprefix('https://'), 'hub.reply': 'accepted', 'hub.port': relay, 'hub.radio_seed': seed})
+        'hub.custom': LOCAL.removeprefix('https://'), 'hub.reply': 'accepted', 'hub.port': relay, 'hub.radio_seed': seed})
     for name in ('hub-opened.txt', 'hub-requests.txt', 'serial.log'):
         (world / name).unlink(missing_ok=True)
     return Newt(binary, world, pictures)

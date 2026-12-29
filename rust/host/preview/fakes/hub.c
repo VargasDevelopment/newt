@@ -19,10 +19,10 @@ extern void preview_advance(uint32_t ms);
 extern int newt_hub_certificate(const void *, int (*)(void *, void *, int, uint32_t *),
                                 void *, void *, int, uint32_t *, const uint8_t *, size_t);
 
-/* "hub.local=HOST:PORT" adds a self-hosted Hub, served at "hub.port" with the
+/* "hub.custom=HOST:PORT" adds a self-hosted Hub, served at "hub.port" with the
  * key in hub-leaf.der. Newt Hub itself is then unreachable. */
 static bool local_hub(const uint8_t *host, size_t length, uint16_t port) {
-    const char *local = preview_conf("hub.local");
+    const char *local = preview_conf("hub.custom");
     char name[300];
     snprintf(name, sizeof name, "%.*s:%u", (int)length, (const char *)host, port);
     return local && !strcmp(local, name);
@@ -71,7 +71,7 @@ int nhub_connect(struct link *link, int left) {
         if (!leaf) return -3;
         spki_length = fread(spki, 1, sizeof spki, leaf);
         fclose(leaf);
-    } else if (preview_conf("hub.local")) {
+    } else if (preview_conf("hub.custom")) {
         return -3;
     }
     if (newt_hub_certificate(link->hook, bundle, NULL, NULL, 0, &flags, spki, spki_length) || flags)

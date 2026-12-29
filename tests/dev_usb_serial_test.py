@@ -369,7 +369,7 @@ def diagnostic_v2_validation():
 
 
 HUB_CAPS = 'press,status,frame,diag2,put,hubstate'
-OFFICIAL, LOCAL = 'https://hub.readnewt.com', 'https://192.168.4.25:18443'
+OFFICIAL, LOCAL = 'https://hub.readnewt.com', 'https://192.0.2.25:18443'
 
 
 def hub_reply(status, origin='none'):
