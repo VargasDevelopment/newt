@@ -47,7 +47,7 @@ OBSERVE_NOTICE = (
 OBSERVE_SETUP = (
     "hub_bootstrap.rs", "    paint(ui, frame, message, true);",
     '    { use core::fmt::Write; let _ = writeln!(ui.bus.log, "Fixture setup: {}", '
-    'core::str::from_utf8(message).unwrap()); }\n'
+    'core::str::from_utf8(message.text()).unwrap()); }\n'
     '    paint(ui, frame, message, true);',
 )
 ERASE = (

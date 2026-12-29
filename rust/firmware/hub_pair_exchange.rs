@@ -63,13 +63,8 @@ pub(super) const DEADLINE_MS: u32 = 600_000;
 pub(super) fn remaining(began: u32, now: u32) -> u32 {
     DEADLINE_MS.saturating_sub(now.wrapping_sub(began))
 }
-pub(super) const ABANDONED: &[u8] = b"Couldn't complete pairing. Try again.";
-pub(super) const CANCELLED: &[u8] = b"Pairing cancelled.";
-pub(super) const EXPIRED: &[u8] = b"Pairing timed out. Start again from your main Newt.";
-pub(super) const PEER_ENDED: &[u8] = b"Pairing ended on the other Newt. Try again.";
 const RELAY_RETRIES: u8 = 5;
 const RELAY_WAIT_MS: u32 = 500;
-pub(super) const ADD_UNCONFIRMED: &[u8] = b"The other Newt may have been added. Choose Add another Newt to try again.";
 
 #[derive(Clone, Copy)]
 pub(super) enum PeerSide {
@@ -173,20 +168,20 @@ impl<R: TryCryptoRng> Relay<'_, '_, R> {
         }
     }
 
-    fn cancel_on_back<T>(&mut self, attempt: &Id, result: SetupResult<T>) -> SetupResult<T> {
-        if matches!(result, Err(reason) if reason == CANCELLED) {
-            self.link.began = None;
-            if let Ok(mut body) = PairingRequest::Cancel(attempt).body(self.body) {
-                let _ = self.link.call(&mut body, self.reply, self.entropy);
-            }
+    /// Tell the Hub when the reader's Back is what `ended` the attempt.
+    #[inline(never)]
+    fn cancel_on_back(&mut self, attempt: &Id, ended: Option<&Notice>) {
+        if ended != Some(&CANCELLED) { return; }
+        self.link.began = None;
+        if let Ok(mut body) = PairingRequest::Cancel(attempt).body(self.body) {
+            let _ = self.link.call(&mut body, self.reply, self.entropy);
         }
-        result
     }
 
     fn pending(&mut self) -> SetupResult<Id> {
         let response = self.request(PairingRequest::Pending)?;
         relay::pending(response).map_err(|_| ABANDONED)?
-            .ok_or(b"Set up Sync on your main Newt first.")
+            .ok_or(SET_UP_MAIN_FIRST)
     }
 
     #[inline(never)]
@@ -210,8 +205,8 @@ impl<R: TryCryptoRng> Relay<'_, '_, R> {
     /// Paginated `/v1/roster/read` (`limit = 1`), validating `has_more` and
     /// refusing any server page containing more than one successor.
     #[inline(never)]
-    fn read_roster_page(&mut self, p256: P256, after: Option<&Hash>, err: &'static [u8])
-        -> Result<Result<roster_client::ChainPage<'_>, HubFailure>, &'static [u8]>
+    fn read_roster_page(&mut self, p256: P256, after: Option<&Hash>, err: Notice)
+        -> Result<Result<roster_client::ChainPage<'_>, HubFailure>, Notice>
     {
         let mut req = roster_client::read_page(after, 1, self.body).map_err(|_| err)?;
         match self.link.call(&mut req, self.reply, self.entropy) {
@@ -253,7 +248,8 @@ pub(super) fn compare(
             suite, relay.entropy, work.first_chunk_mut().ok_or(NOT_READY)?, relay.reply,
         )?;
         let result = run(relay, identity, side, suite, attempt, &descriptor[..desc_len], cap, work);
-        relay.cancel_on_back(&attempt, result)
+        relay.cancel_on_back(&attempt, result.as_ref().err());
+        result
     })
 }
 
@@ -409,6 +405,8 @@ pub(super) fn confirm(
     let collection = compared.checkpoint.collection;
     let attempt = compared.attempt;
     let began = compared.began;
+    // Written in place: the proofs are too large to return through each scope.
+    let mut proofs = Err(NOT_READY);
     board.with_reader_io(|panel, _| panel.with_parse(|scratch| {
         let scratch = WipeSlice(scratch);
         let (body, rest) = scratch.0.split_first_chunk_mut::<MESSAGE_BODY>().ok_or(NOT_READY)?;
@@ -423,19 +421,19 @@ pub(super) fn confirm(
         // Drop the 3.6 KiB heap transcript BEFORE TLS handshakes in steps 7..10,
         // and restore it from lent scratch only after TLS closes.
         compared.release_transcript();
-        let result = update_https::with_hub_https(frame, duty, |http| {
+        update_https::with_hub_https(frame, duty, |http| {
             let link = SignedLink { http, clock: &mut clock, credentials: identity, collection: &collection, began: None };
             let mut relay = Relay {
                 link, entropy: &mut entropy, body, reply, roster, began, cancelled,
                 joining: role == Role::Joiner,
             };
-            let result = confirmations(&mut relay, identity, &attempt, &compared.confirmation, &tx_buf[..tx_len], role, work);
-            relay.cancel_on_back(&attempt, result)
+            proofs = confirmations(&mut relay, identity, &attempt, &compared.confirmation, &tx_buf[..tx_len], role, work);
+            relay.cancel_on_back(&attempt, proofs.as_ref().err());
         });
-        let proofs = result?;
-        compared.restore_transcript(&tx_buf[..tx_len])?;
-        Ok(proofs)
-    })).map_err(|_| NOT_READY)?.map_err(|_| NOT_READY)?
+        if proofs.is_ok() { compared.restore_transcript(&tx_buf[..tx_len])?; }
+        Ok(())
+    })).map_err(|_| NOT_READY)?.map_err(|_| NOT_READY)??;
+    proofs
 }
 
 #[inline(never)]
@@ -557,7 +555,7 @@ fn replay_meets_floor(state: &VerifiedRoster, floor: Suite) -> bool {
     state.suite() >= floor && state.min_suite() >= floor
 }
 
-fn checked_page<'a>(p256: P256, reply: &'a [u8], error: &'static [u8])
+fn checked_page<'a>(p256: P256, reply: &'a [u8], error: Notice)
     -> SetupResult<roster_client::ChainPage<'a>>
 {
     let page = roster_client::chain_page(p256, reply).map_err(|_| error)?;
@@ -566,7 +564,7 @@ fn checked_page<'a>(p256: P256, reply: &'a [u8], error: &'static [u8])
 
 fn replay_page<'a>(
     p256: P256, reply: &'a [u8], collection: &Hash, cursor: &mut Option<Hash>,
-    slot: &mut Option<VerifiedRoster>, error: &'static [u8],
+    slot: &mut Option<VerifiedRoster>, error: Notice,
     on_genesis: impl FnOnce(&[u8], &VerifiedRoster) -> SetupResult<()>,
 ) -> SetupResult<(bool, Option<SignedSuccessor<'a>>)> {
     let mut page = checked_page(p256, reply, error)?;
@@ -963,7 +961,7 @@ struct FetchedEnrollment {
     epoch_start: u8,
 }
 
-fn enrollment_notice(error: &'static [u8]) -> &'static [u8] {
+fn enrollment_notice(error: Notice) -> Notice {
     // Once we try to send step 10, Back or expiry only stops our wait.
     if error == CANCELLED || error == EXPIRED { UNCONFIRMED } else { error }
 }

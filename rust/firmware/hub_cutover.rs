@@ -40,17 +40,17 @@ pub(super) struct Buffers<'a> {
 }
 
 pub(super) struct CutoverCopy {
-    pub(super) prepare: &'static [u8],
-    pub(super) staging: &'static [u8],
-    pub(super) finishing: &'static [u8],
-    pub(super) retry: &'static [u8],
-    pub(super) stopped: &'static [u8],
-    pub(super) roster_changed: &'static [u8],
-    pub(super) refused: &'static [u8],
-    pub(super) add_pending: &'static [u8],
-    pub(super) other_pending: &'static [u8],
-    pub(super) main_required: &'static [u8],
-    pub(super) done: &'static [u8],
+    pub(super) prepare: Notice,
+    pub(super) staging: Notice,
+    pub(super) finishing: Notice,
+    pub(super) retry: Notice,
+    pub(super) stopped: Notice,
+    pub(super) roster_changed: Notice,
+    pub(super) refused: Notice,
+    pub(super) add_pending: Notice,
+    pub(super) other_pending: Notice,
+    pub(super) main_required: Notice,
+    pub(super) done: Notice,
 }
 
 #[cfg(feature = "sim-trace")]
@@ -65,13 +65,13 @@ pub(super) fn trace(ui: &mut ModeUi<'_>, phase: &str) {
 pub(super) fn run_passes(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>,
     frame: &mut Frame, sdk: &mut Sdk, events: &mut Events<'_, '_>,
-    retry: u8, retry_msg: &'static [u8], retry_req: crate::update_boot::UpdateModeRequest,
+    retry: u8, retry_msg: Notice, retry_req: crate::update_boot::UpdateModeRequest,
     again: Option<crate::update_boot::UpdateModeRequest>, label: &'static str,
     auto_retry_allowed: fn(&mut State, &mut Board<'_>, &mut Frame) -> bool,
     step: fn(
         &mut ModeUi<'_>, &mut State, &mut UpdateView<'_>,
         &mut Frame, &mut Sdk, &mut Events<'_, '_>,
-    ) -> SetupResult<Option<&'static [u8]>>,
+    ) -> SetupResult<Option<Notice>>,
 ) -> ! {
     // `Ok(None)` ends a call at a durable phase change: a finished Signed
     // package or a frozen Prepared draft. The next call resumes from the card,
@@ -81,8 +81,9 @@ pub(super) fn run_passes(
     for _ in 0..4 {
         result = step(ui, state, view, frame, sdk, events);
         // A fresh open of a screen that Done reopens cleans up a cutover this
-        // Newt already adopted and goes on. A retry ends with the cleanup.
-        if again.is_some() && retry == 0 && matches!(result, Err(message) if core::ptr::eq(message, CLEANED)) {
+        // Newt already adopted and goes on. A retry ends with the cleanup: an
+        // `Err`, so Done leaves for Settings, though nothing failed.
+        if again.is_some() && retry == 0 && matches!(result, Err(message) if message == CLEANED) {
             result = Ok(None);
         }
         if !matches!(result, Ok(None)) { break; }
@@ -130,7 +131,7 @@ pub(super) fn stage_and_freeze(
         &mut newt_native_storage::reading_state::StateFacts,
         &Inventory, &Hash, &Hash, &Hash,
     ) -> bool,
-) -> SetupResult<Option<&'static [u8]>> {
+) -> SetupResult<Option<Notice>> {
     let fresh = stored.phase() == Phase::Empty;
     check_enrollment(ui, state, view, frame, sdk, events, credentials, min_suite, at, fresh, copy)?;
     let id_key = &credentials.keys.as_ref().ok_or(copy.retry)?.id;
@@ -170,7 +171,7 @@ pub(super) fn stage_and_freeze(
         && let Some(confirm) = confirm_legacy.as_deref_mut()
     {
         confirm(ui, state, view, frame, events)?;
-        paint(ui, frame, b"Checking previous removal...", false);
+        paint(ui, frame, CHECKING_REMOVAL, false);
         staging.staged = removal::Stage::Retry;
         staging.aborted = false;
         network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, duty, facts| {
@@ -227,14 +228,14 @@ fn prepare_fresh(
         sealed = seal(joined, sealing_key, removal, work.key).is_some();
     })?;
     if !sealed { return Err(copy.retry); }
-    let wrote = state.cutover(&mut ui.bus.board, |file| {
+    let Some(wrote) = state.cutover(&mut ui.bus.board, |file| {
         match journal::prepare::<_, Sha256>(file, stored, &target, work.key, frame.first_chunk_mut()?) {
             Saved::Saved(wrote) => Some(wrote), _ => None,
         }
-    }).ok_or(copy.retry)?;
-    *stored = restore(state, &mut ui.bus.board, work, frame)
-        .filter(|restored| restored.holds(wrote))
-        .ok_or(copy.retry)?;
+    }) else { return Err(copy.retry); };
+    let Some(restored) = restore(state, &mut ui.bus.board, work, frame)
+        .filter(|restored| restored.holds(wrote)) else { return Err(copy.retry); };
+    *stored = restored;
     Ok(())
 }
 
@@ -530,24 +531,11 @@ pub(super) fn sign_draft(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, credentials: &DeviceCredentials,
     removal: &Removal, len: usize, copy: &CutoverCopy,
-) -> SetupResult<()> {
-    let (stored, offset, digest) = {
-        let mut stored = in_frame(frame, |work| {
-            state.cutover(&mut ui.bus.board, |file| journal::read::<_, Sha256>(file, work))
-        }).ok_or(copy.retry)?;
-        if !stored.can_sign() {
-            let wrote = state.cutover(&mut ui.bus.board, |file| {
-                journal::mirror_package::<_, Sha256>(file, &stored, frame.first_chunk_mut()?).held().ok()
-            }).ok_or(copy.retry)?;
-            stored = in_frame(frame, |work| {
-                state.cutover(&mut ui.bus.board, |file| journal::read::<_, Sha256>(file, work))
-            }).filter(|restored| restored.holds(wrote)).ok_or(copy.retry)?;
-        }
-        if !stored.can_sign() || stored.phase() != Phase::Prepared(len) || newt_native_io::close_lost() {
-            return Err(copy.retry);
-        }
-        let sealing_key = state.cutover_key(sdk).ok_or(copy.retry)?;
-        let (offset, digest) = in_frame(frame, |work| {
+) -> Option<()> {
+    let stored = mirrored(state, &mut ui.bus.board, frame, Phase::Prepared(len))?;
+    let (offset, digest) = {
+        let sealing_key = state.cutover_key(sdk)?;
+        let draft = in_frame(frame, |work| {
             let restored = state.cutover(&mut ui.bus.board, |file| journal::read::<_, Sha256>(file, work))?;
             if restored.phase() != Phase::Prepared(len) { return None; }
             let epoch_key = open_cutover_key(&sealing_key, &removal.parent.collection, &removal.intent, &removal.core, work.key).ok()?;
@@ -555,10 +543,10 @@ pub(super) fn sign_draft(
                 return None;
             }
             removal::draft_signature(P256::of::<SdkP256>(), &work.package[..len], removal)
-        }).ok_or(copy.retry)?;
+        })?;
         drop(sealing_key);
         frame.zeroize();
-        (stored, offset, digest)
+        draft
     };
     #[cfg(feature = "sim-trace")]
     trace(ui, "draft saved");
@@ -568,20 +556,15 @@ pub(super) fn sign_draft(
         if let Ok(mut entropy) = hub_entropy::open(joined) {
             signature = ecdsa::sign::<SdkP256>(&credentials.secrets.signing, &digest, &mut entropy).ok();
         }
-    }).map_err(|_| copy.retry)?;
-    let signature = signature.ok_or(copy.retry)?;
+    }).ok()?;
+    let signature = signature?;
     #[cfg(feature = "sim-trace")]
     trace(ui, "successor signed");
     let wrote = state.cutover(&mut ui.bus.board, |file| {
         journal::sign::<_, Sha256>(file, &stored, offset, &signature, frame.first_chunk_mut()?).held().ok()
-    }).ok_or(copy.retry)?;
-    let confirmed = in_frame(frame, |work| {
-        state.cutover(&mut ui.bus.board, |file| journal::read::<_, Sha256>(file, work))
-    }).filter(|restored| restored.holds(wrote) && restored.phase() == Phase::Signed(len));
-    if confirmed.is_none() || newt_native_io::close_lost() {
-        return Err(copy.retry);
-    }
-    Ok(())
+    })?;
+    let confirmed = read_journal(state, &mut ui.bus.board, frame)?;
+    (confirmed.holds(wrote) && confirmed.phase() == Phase::Signed(len) && !newt_native_io::close_lost()).then_some(())
 }
 
 #[inline(never)]
@@ -595,6 +578,29 @@ pub(super) fn restore(state: &mut State, board: &mut Board<'_>, work: &mut Buffe
     let sector = frame.first_chunk_mut()?;
     let mut work = Work { sector, key: work.key, package: work.package };
     state.cutover(board, |file| journal::read::<_, Sha256>(file, &mut work))
+}
+
+/// The saved cutover, read over a frame it wipes again.
+#[inline(never)]
+pub(super) fn read_journal(state: &mut State, board: &mut Board<'_>, frame: &mut [u8]) -> Option<journal::Stored> {
+    in_frame(frame, |work| state.cutover(board, |file| journal::read::<_, Sha256>(file, work)))
+}
+
+/// The saved package in the `expected` phase, once both slots hold it. A torn
+/// mirror is finished and read back first.
+#[inline(never)]
+fn mirrored(
+    state: &mut State, board: &mut Board<'_>, frame: &mut Frame, expected: Phase,
+) -> Option<journal::Stored> {
+    let in_both = |stored: &journal::Stored| stored.can_sign() || stored.can_publish();
+    let mut stored = read_journal(state, board, frame)?;
+    if !in_both(&stored) {
+        let wrote = state.cutover(board, |file| {
+            journal::mirror_package::<_, Sha256>(file, &stored, frame.first_chunk_mut()?).held().ok()
+        })?;
+        stored = read_journal(state, board, frame).filter(|restored| restored.holds(wrote))?;
+    }
+    (in_both(&stored) && stored.phase() == expected && !newt_native_io::close_lost()).then_some(stored)
 }
 
 pub(super) fn in_frame<T>(scratch: &mut [u8], read: impl FnOnce(&mut Work<'_>) -> Option<T>) -> Option<T> {
@@ -645,19 +651,16 @@ pub(super) fn read_saved_plan(
     (!newt_native_io::close_lost()).then_some(plan)
 }
 
-/// The end of an attempt over a cutover this Newt had already adopted: an
-/// `Err`, so Done leaves for Settings, though nothing failed. A static, so
-/// [`run_passes`] knows it by address.
-static CLEANED: &[u8] = b"Check Sync on your Newts.";
-
 #[inline(never)]
 #[expect(clippy::too_many_arguments, reason = "shared Signed-phase routing and firmware ports")]
 pub(super) fn resume_signed(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, credentials: &DeviceCredentials, min_suite: Suite,
     kind: CutoverKind, len: usize, copy: &CutoverCopy,
-) -> SetupResult<Option<&'static [u8]>> {
-    let (target, child) = read_signed_header(state, &mut ui.bus.board, frame, len).ok_or(copy.retry)?;
+) -> SetupResult<Option<Notice>> {
+    let Some((target, child)) = read_signed_header(state, &mut ui.bus.board, frame, len) else {
+        return Err(copy.retry);
+    };
     let upgrade = target == credentials.device;
     if credentials.checkpoint == child && (!upgrade || min_suite >= Suite::V2) {
         // Cleanup ends a retry; a fresh open goes on (see `run_passes`). The
@@ -676,22 +679,23 @@ pub(super) fn resume_signed(
     {
         SavedParent::Journal(credentials.checkpoint)
     } else {
-        SavedParent::Exact(state.main_checkpoint(&mut ui.bus.board, credentials, frame).ok_or(copy.main_required)?)
+        let Some(at) = state.main_checkpoint(&mut ui.bus.board, credentials, frame) else {
+            return Err(copy.main_required);
+        };
+        SavedParent::Exact(at)
     };
-    let removal = read_saved_plan(state, &mut ui.bus.board, anchor, Phase::Signed(len), kind, frame)
-        .ok_or(copy.retry)?;
-    publish_and_adopt_cutover(ui, state, view, frame, sdk, events, credentials, min_suite, &removal, len, copy)?;
-    Ok(Some(copy.done))
+    let removal = read_saved_plan(state, &mut ui.bus.board, anchor, Phase::Signed(len), kind, frame);
+    let removal = removal.as_ref().ok_or(copy.retry)?;
+    publish_and_adopt_cutover(ui, state, view, frame, sdk, events, credentials, min_suite, removal, len, copy)
+        .map(|()| Some(copy.done)).ok_or(copy.retry)
 }
 
 #[inline(never)]
 pub(super) fn cutover_state(
     state: &mut State, board: &mut Board<'_>, scratch: &mut [u8],
 ) -> Option<(Phase, usize, Option<[u8; 16]>)> {
-    in_frame(scratch, |work| {
-        state.cutover(board, |file| journal::read::<_, Sha256>(file, work))
-            .map(|stored| (stored.phase(), stored.progress_len(), stored.target().copied()))
-    })
+    read_journal(state, board, scratch)
+        .map(|stored| (stored.phase(), stored.progress_len(), stored.target().copied()))
 }
 
 pub(crate) fn finish_before_forget(state: &mut State, board: &mut Board<'_>, scratch: &mut [u8]) -> bool {
@@ -712,9 +716,7 @@ pub(crate) fn finish_before_forget(state: &mut State, board: &mut Board<'_>, scr
 #[inline(never)]
 pub(super) fn allows_add(
     state: &mut State, board: &mut Board<'_>, at: &Checkpoint, device: &[u8; 16], frame: &mut Frame,
-) -> Option<&'static [u8]> {
-    const REMOVE_BLOCK: &[u8] = b"Finish removing the Newt before adding one.";
-    const UPGRADE_BLOCK: &[u8] = b"Finish upgrading Sync before adding a Newt.";
+) -> Option<Notice> {
     in_frame(frame, |work| {
         let stored = state.cutover(board, |file| journal::read::<_, Sha256>(file, work))?;
         let blocked = if stored.target() == Some(device) { UPGRADE_BLOCK } else { REMOVE_BLOCK };
@@ -730,40 +732,17 @@ pub(super) fn allows_add(
 }
 
 #[inline(never)]
-fn ensure_mirrored_signed(
-    state: &mut State, board: &mut Board<'_>, frame: &mut Frame, len: usize, copy: &CutoverCopy,
-) -> SetupResult<()> {
-    let mut stored = in_frame(frame, |work| {
-        state.cutover(board, |file| journal::read::<_, Sha256>(file, work))
-    }).ok_or(copy.retry)?;
-    if !stored.can_publish() {
-        let wrote = state.cutover(board, |file| {
-            match journal::mirror_package::<_, Sha256>(file, &stored, frame.first_chunk_mut()?) {
-                Saved::Saved(wrote) => Some(wrote), _ => None,
-            }
-        }).ok_or(copy.retry)?;
-        stored = in_frame(frame, |work| {
-            state.cutover(board, |file| journal::read::<_, Sha256>(file, work))
-        }).filter(|restored| restored.holds(wrote)).ok_or(copy.retry)?;
-    }
-    if !stored.can_publish() || stored.phase() != Phase::Signed(len) || newt_native_io::close_lost() {
-        return Err(copy.retry);
-    }
-    Ok(())
-}
-
-#[inline(never)]
 #[expect(clippy::too_many_arguments, reason = "explicit firmware cutover publish ports")]
 fn publish_and_adopt_cutover(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, credentials: &DeviceCredentials,
     min_suite: Suite, removal: &Removal, len: usize, copy: &CutoverCopy,
-) -> SetupResult<()> {
-    ensure_mirrored_signed(state, &mut ui.bus.board, frame, len, copy)?;
+) -> Option<()> {
+    mirrored(state, &mut ui.bus.board, frame, Phase::Signed(len))?;
     #[cfg(feature = "sim-trace")]
     trace(ui, "commit package saved");
     let mut committed = None;
-    let sealing_key = state.cutover_key(sdk).ok_or(copy.retry)?;
+    let sealing_key = state.cutover_key(sdk)?;
     paint(ui, frame, copy.finishing, false);
     network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, duty, facts| {
         let Ok(mut entropy) = hub_entropy::open(joined) else { return; };
@@ -789,8 +768,8 @@ fn publish_and_adopt_cutover(
         if let Ok(Some(head)) = posted {
             committed = Reserve::sample(&mut entropy).ok().map(|reserve| (head, reserve));
         }
-    }).map_err(|_| copy.retry)?;
-    let (head, mut reserve) = committed.ok_or(copy.retry)?;
+    }).ok()?;
+    let (head, mut reserve) = committed?;
     #[cfg(feature = "sim-trace")]
     trace(ui, "commit reply");
     let facts = state.hub_facts();
@@ -804,14 +783,10 @@ fn publish_and_adopt_cutover(
         removal::upgrade::adopt_committed_cutover::<_, SdkP256>(
             &mut card, credentials, &sealing_key, removal, len, &head, min_suite, loan,
         )
-    })).ok().and_then(Result::ok).flatten().ok_or(copy.retry)?;
+    })).ok().and_then(Result::ok).flatten()?;
     let next_suite = JournalSuite { suite: suite as u8, min_suite: floor as u8 };
-    if !matches!(state.save_epoch(&mut ui.bus.board, sdk, frame, &mut reserve, keys, next_suite), Outcome::Saved)
-        || !state.cutover_finished(&mut ui.bus.board)
-    {
-        return Err(copy.retry);
-    }
-    Ok(())
+    (matches!(state.save_epoch(&mut ui.bus.board, sdk, frame, &mut reserve, keys, next_suite), Outcome::Saved)
+        && state.cutover_finished(&mut ui.bus.board)).then_some(())
 }
 
 #[inline(never)]

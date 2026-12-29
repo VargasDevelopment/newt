@@ -78,7 +78,7 @@ EDITOR = [
         use core::fmt::Write;
         let _ = writeln!(ui.bus.log, "Pairing code: {code:06}");
     }
-    if code < 1_000_000 { return Ok(b"Code entered."); }'''),
+    if code < 1_000_000 { return Ok(SETTING_UP); }'''),
     ('update_ui.rs', '            let full = !self.displayed.valid || (!defer && self.budget.needs_full()) || erase;',
      '''            let full = !self.displayed.valid || (!defer && self.budget.needs_full()) || erase;
             if defer_cleanup {
@@ -450,26 +450,26 @@ def render(directory, scratch):
     frames = [
         ('main-sync-settings', parts('paint_preview_sync(board, frame, true)')),
         ('connecting-to-wifi', 'paint(ui, frame, CONNECTING_WIFI, false);'),
-        ('contacting-your-hub', parts('paint_hub_progress(board, frame, CONTACTING_HUB, true)')),
+        ('contacting-your-hub', parts('paint_hub_progress(board, frame, CONTACTING_HUB.text(), true)')),
         ('add-another-newt', 'pair_code::show(ui, frame, events.control, 381642).unwrap();'),
         ('joiner-sync-settings', parts('paint_preview_sync(board, frame, false)')),
         ('enter-code-first-digit', parts('paint_hub_code(board, frame, &[0; 6], Some(0), true)')),
         ('enter-code-last-digit', parts('paint_hub_code(board, frame, &[3, 8, 1, 6, 4, 2], Some(5), true)')),
         ('preparing-secure-setup', 'paint(ui, frame, PREPARING, false);'),
-        ('connecting-to-main-newt', parts('paint_hub_progress(board, frame, CONNECTING_MAIN, true)')),
+        ('connecting-to-main-newt', parts('paint_hub_progress(board, frame, CONNECTING_MAIN.text(), true)')),
         ('compare-numbers-different', parts('paint_hub_comparison(board, frame, [3816, 4275, 9142], Some(false), true)')),
         ('compare-numbers-same', parts('paint_hub_comparison(board, frame, [3816, 4275, 9142], Some(true), true)')),
         ('compare-numbers-confirmed', parts('paint_hub_comparison(board, frame, [3816, 4275, 9142], None, false)')),
-        ('cancelling-pairing', parts('paint_hub_progress(board, frame, CANCELLING, false)')),
-        ('finishing-setup', parts('paint_hub_progress(board, frame, FINISHING, true)')),
+        ('cancelling-pairing', parts('paint_hub_progress(board, frame, CANCELLING.text(), false)')),
+        ('finishing-setup', parts('paint_hub_progress(board, frame, FINISHING.text(), true)')),
         ('connected', 'paint(ui, frame, CONNECTED, true);'),
         ('hub-unavailable', 'paint(ui, frame, notice(HubFailure::Status(503, false)), true);'),
         ('connection-timeout', 'paint(ui, frame, notice(HubFailure::Deadline), true);'),
         ('connection-failed', 'paint(ui, frame, notice(HubFailure::Connect), true);'),
-        ('pairing-cancelled', 'paint(ui, frame, exchange::CANCELLED, true);'),
-        ('code-expired', 'paint(ui, frame, exchange::EXPIRED, true);'),
+        ('pairing-cancelled', 'paint(ui, frame, CANCELLED, true);'),
+        ('code-expired', 'paint(ui, frame, EXPIRED, true);'),
         ('main-pairing-expired', 'paint(ui, frame, MAIN_EXPIRED, true);'),
-        ('peer-ended', 'paint(ui, frame, exchange::PEER_ENDED, true);'),
+        ('peer-ended', 'paint(ui, frame, PEER_ENDED, true);'),
     ]
     directory.mkdir(parents=True, exist_ok=True)
     for index, (name, paint) in enumerate(frames, 1):

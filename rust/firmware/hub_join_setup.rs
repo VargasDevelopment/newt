@@ -39,7 +39,7 @@ pub(super) enum Source<'a> {
 pub(super) fn run(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, source: Source<'_>, status: Status,
-) -> SetupResult<&'static [u8]> {
+) -> SetupResult<Notice> {
     let delivery = match source {
         Source::Setup(file) => file,
         Source::Code => None,
@@ -62,7 +62,7 @@ pub(super) fn run(
 pub(super) fn run_with_code(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, status: Status,
-) -> SetupResult<&'static [u8]> {
+) -> SetupResult<Notice> {
     let began = ui.bus.board.millis();
     let pending = if let Status::Pending { attempt, .. } = status {
         let saved = saved_credentials(state, &mut ui.bus.board, UNCONFIRMED)?;
@@ -91,9 +91,9 @@ pub(super) fn run_with_code(
     let (pending_attempt, mut credentials) = if let Some((attempt, saved)) = pending {
         (Some(attempt), saved)
     } else if status == Status::Joining {
-        (None, official_setup_identity(state, &mut ui.bus.board, frame, status)?)
+        (None, saved_identity(state, &mut ui.bus.board, frame, public::official)?)
     } else {
-        (None, stage_code_identity(ui, state, view, frame, sdk, events)?)
+        (None, stage_identity(ui, state, view, frame, sdk, events, NetworkScreen::Keep, None)?)
     };
     let mut redeemed = Err(WIFI_FAILED);
     if let Some(reason) = discard(ui, view, frame, events) { return Err(reason); }
@@ -101,7 +101,7 @@ pub(super) fn run_with_code(
         redeemed = if let Some(input) = cancelled() {
             Err(input.notice())
         } else if exchange::remaining(began, board.millis()) == 0 {
-            Err(exchange::EXPIRED)
+            Err(EXPIRED)
         } else {
             redeem_routing_code(board, frame, joined, duty, &credentials, code, began, cancelled)
         };
@@ -123,27 +123,37 @@ pub(super) fn run_with_code(
 }
 
 #[inline(never)]
-fn official_setup_identity(
-    state: &mut State, board: &mut Board<'_>, frame: &mut Frame, status: Status,
+fn saved_identity(
+    state: &mut State, board: &mut Board<'_>, frame: &mut Frame, usable: fn(&DeviceCredentials) -> bool,
 ) -> SetupResult<Fixed<DeviceCredentials>> {
     let scratch = frame.first_chunk_mut::<ACTIVATION_BYTES>().ok_or(NOT_READY)?;
-    let saved = state.load_setup_identity(board, scratch, status)
-        .filter(public::official).ok_or(UNCONFIRMED)?;
-    Fixed::try_new(saved).ok_or(NOT_READY)
+    // The guard checks in place: `Option::filter` would leave an unwiped copy of the secrets.
+    match state.load_setup_identity(board, scratch, Status::Joining) {
+        Some(saved) if usable(&saved) => Fixed::try_new(saved).ok_or(NOT_READY),
+        _ => Err(UNCONFIRMED),
+    }
 }
 
+// A new joining identity, saved before anything is sent. Without a setup file it
+// belongs to the official Hub, and its grant is random rather than bound to a file.
 #[inline(never)]
-fn stage_code_identity(
+#[expect(clippy::too_many_arguments, reason = "borrow the live ports for one entropy pass")]
+fn stage_identity(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
-    sdk: &mut Sdk, events: &mut Events<'_, '_>,
+    sdk: &mut Sdk, events: &mut Events<'_, '_>, screen: NetworkScreen<'_>, delivery: Option<&Setup<'_>>,
 ) -> SetupResult<Fixed<DeviceCredentials>> {
     let mut fresh = Err(WIFI_FAILED);
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |_, _, joined, _, _, _| {
+    network(ui, state, view, frame, sdk, events, screen, &mut |_, _, joined, _, _, _| {
         fresh = (|| {
             let entropy = &mut hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
+            let device = sample_id(entropy)?;
+            let (origin, trust, grant) = match delivery {
+                Some(file) => (file.origin(), file.trust(), grant_from_file(&device, file.invite())),
+                None => (newt_core::hub_time::OFFICIAL_ORIGIN, newt_hub_protocol::device::credentials::Trust::Ca, sample_id(entropy)?),
+            };
+            if grant == [0; 16] { return Err(NOT_READY); }
             let credentials = DeviceCredentials::new(
-                newt_core::hub_time::OFFICIAL_ORIGIN, newt_hub_protocol::device::credentials::Trust::Ca,
-                sample_id(entropy)?, sample_id(entropy)?, new_secrets(entropy)?, BEFORE_JOIN,
+                origin, trust, device, grant, new_secrets(entropy)?, BEFORE_JOIN,
             ).map_err(|_| NOT_READY)?;
             Ok((Fixed::try_new(credentials).ok_or(NOT_READY)?, Reserve::sample(entropy)?))
         })();
@@ -178,13 +188,13 @@ fn redeem_routing_code(
         if let Some(input) = cancelled() { return Err(input.notice()); }
         update_https::with_hub_https(frame, duty, |http| {
             let budget = exchange::remaining(began, clock.millis()).min(CLAIM_MS);
-            if budget == 0 { return Err(exchange::EXPIRED); }
+            if budget == 0 { return Err(EXPIRED); }
             http.limit(budget, &mut clock);
             http.hub_pass(&credentials.origin, &credentials.trust, &mut clock,
                 |pass| pass.post("/v1/pairing/redeem", request, &mut reply))
                 .and_then(core::convert::identity).map_err(|error| match error {
-                HubFailure::Status(403, _) => b"Code unavailable. Check it or get a new code.".as_slice(),
-                HubFailure::Deadline if exchange::remaining(began, clock.millis()) == 0 => exchange::EXPIRED,
+                HubFailure::Status(403, _) => CODE_UNAVAILABLE,
+                HubFailure::Deadline if exchange::remaining(began, clock.millis()) == 0 => EXPIRED,
                 other => notice(other),
             })
         })
@@ -198,7 +208,12 @@ fn begin(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, delivery: Option<&Setup<'_>>, status: Status,
 ) -> SetupResult<Fixed<Ready>> {
-    let mut credentials = load_or_stage(ui, state, view, frame, sdk, events, delivery, status)?;
+    let mut credentials = if status == Status::Joining {
+        saved_identity(state, &mut ui.bus.board, frame, |_| true)?
+    } else {
+        let file = delivery.filter(|setup| setup.purpose() == Purpose::Join).ok_or(NEED_FILE)?;
+        stage_identity(ui, state, view, frame, sdk, events, NetworkScreen::Status(PREPARING), Some(file))?
+    };
     #[cfg(feature = "dev-usb")]
     trace_contact(ui, &credentials, delivery);
     let mut redeemed = Err(WIFI_FAILED);
@@ -221,7 +236,7 @@ fn begin(
         }
     };
     if !newt_core::frame::INPUT_CAPS.touch_first() {
-        ui.with_hub_parts(events.control, |board, parts| parts.paint_hub_wait(board, frame, WAITING_FOR_MAIN, None))
+        ui.with_hub_parts(events.control, |board, parts| parts.paint_hub_wait(board, frame, WAITING_FOR_MAIN.text(), None))
             .map_err(|_| NOT_READY)?;
     }
     finish_comparison(ui, state, view, frame, sdk, events, credentials, collection, None)
@@ -285,39 +300,6 @@ fn stage_ready(
 }
 
 #[inline(never)]
-fn load_or_stage(
-    ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
-    sdk: &mut Sdk, events: &mut Events<'_, '_>, delivery: Option<&Setup<'_>>, status: Status,
-) -> SetupResult<Fixed<DeviceCredentials>> {
-    if status == Status::Joining {
-        let scratch = frame.first_chunk_mut::<ACTIVATION_BYTES>().ok_or(NOT_READY)?;
-        let credentials = state.load_setup_identity(&mut ui.bus.board, scratch, status).ok_or(UNCONFIRMED)?;
-        Fixed::try_new(credentials).ok_or(NOT_READY)
-    } else {
-        let delivery = delivery.filter(|setup| setup.purpose() == Purpose::Join).ok_or(NEED_FILE)?;
-        let mut fresh = Err(WIFI_FAILED);
-        network(ui, state, view, frame, sdk, events, NetworkScreen::Status(PREPARING), &mut |_, _, joined, _, _, _| {
-            fresh = (|| {
-                let entropy = &mut hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
-                let device = sample_id(entropy)?;
-                let grant = grant_from_file(&device, delivery.invite());
-                if grant == [0; 16] { return Err(NOT_READY); }
-                let credentials = DeviceCredentials::new(
-                    delivery.origin(), delivery.trust(), device, grant,
-                    new_secrets(entropy)?, BEFORE_JOIN,
-                ).map_err(|_| NOT_READY)?;
-                Ok((Fixed::try_new(credentials).ok_or(NOT_READY)?, Reserve::sample(entropy)?))
-            })();
-        })?;
-        let (credentials, mut reserved) = fresh?;
-        let scratch = frame.first_chunk_mut::<ACTIVATION_BYTES>().ok_or(NOT_READY)?;
-        confirm_write(state.write_bootstrap(&mut ui.bus.board, sdk, scratch, &mut reserved,
-            BootstrapWrite::StageJoin(&credentials)))?;
-        Ok(credentials)
-    }
-}
-
-#[inline(never)]
 fn resume(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, delivery: Option<&Setup<'_>>, attempt: &Hash,
@@ -372,7 +354,7 @@ fn finish(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, ready: &Ready,
     delivery: Option<&Setup<'_>>, screen: NetworkScreen<'_>,
-) -> SetupResult<&'static [u8]> {
+) -> SetupResult<Notice> {
     let credentials = &ready.credentials;
     let join = ready.join();
 
@@ -393,7 +375,7 @@ fn finish(
     if let Some(file) = matching_file(delivery, credentials)
         .filter(|file| grant_from_file(&credentials.device, file.invite()) == credentials.grant)
         && !state.remove_setup_card(&mut ui.bus.board, &sha256(file.invite())) {
-        return Ok(b"Added. You can remove the used Sync file from the card.");
+        return Ok(JOIN_FILE_LEFT);
     }
     Ok(CONNECTED)
 }

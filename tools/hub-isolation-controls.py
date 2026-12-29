@@ -29,7 +29,7 @@ import update_fixtures  # noqa: E402
 OBSERVERS = [
     ('hub_bootstrap.rs', '    paint(ui, frame, message, true);',
      '    { use core::fmt::Write; let _ = writeln!(ui.bus.log, "Hub Setup: {}", '
-     'core::str::from_utf8(message).unwrap_or("invalid")); }\n'
+     'core::str::from_utf8(message.text()).unwrap_or("invalid")); }\n'
      '    paint(ui, frame, message, true);'),
     ('update_install.rs', '    ) -> Result<InstallIssue, Error> {\n',
      '    ) -> Result<InstallIssue, Error> {\n'

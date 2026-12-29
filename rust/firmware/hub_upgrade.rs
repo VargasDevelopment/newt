@@ -29,32 +29,21 @@ use newt_native_storage::{
 };
 use newt_sdk_heap::{Bytes, lent_size, with_lent};
 
-const RETRY: &[u8] = b"Upgrade couldn't be confirmed. Choose Upgrade Sync security again to finish.";
-const STOPPED: &[u8] = b"Upgrade stopped early. Choose Upgrade Sync security again if needed.";
-const CANCELLED: &[u8] = b"Sync was not upgraded.";
-const IN_PROGRESS: &[u8] = b"Sync upgrade is still in progress. Choose Upgrade Sync security again to finish.";
-const ROSTER_CHANGED: &[u8] = b"The list of Newts changed. Sync, then try again.";
-const REFUSED: &[u8] = b"Upgrade couldn't start. Nothing changed.";
-const REMOVE_PENDING: &[u8] = b"A Newt removal is still pending. Choose Remove a Newt to finish.";
-const REMOVE_OTHERS: &[u8] = b"Remove other Newts first, then upgrade Sync and add them again.";
-const WRONG_CODE: &[u8] = b"Wrong Recovery Backup code. Nothing changed.";
-const ALREADY: &[u8] = b"Sync is already upgraded.";
-const DONE: &[u8] = b"Sync security upgraded. Your reading places are now protected.";
 const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const GROUPS: usize = 16;
 
 const UPGRADE_COPY: CutoverCopy = CutoverCopy {
-    prepare: b"Preparing Sync upgrade...",
-    staging: b"Upgrading places on Newt Hub...",
-    finishing: b"Finishing Sync upgrade...",
-    retry: RETRY,
-    stopped: STOPPED,
-    roster_changed: ROSTER_CHANGED,
-    refused: REFUSED,
-    add_pending: b"Finish adding your Newt before upgrading Sync.",
+    prepare: UPGRADE_PREPARING,
+    staging: UPGRADE_STAGING,
+    finishing: UPGRADE_FINISHING,
+    retry: UPGRADE_UNCONFIRMED,
+    stopped: UPGRADE_STOPPED,
+    roster_changed: UPGRADE_ROSTER_CHANGED,
+    refused: UPGRADE_REFUSED,
+    add_pending: UPGRADE_ADD_PENDING,
     other_pending: REMOVE_PENDING,
-    main_required: b"Only your main Newt can upgrade Sync. Sync first.",
-    done: DONE,
+    main_required: MAIN_UPGRADES_SYNC_FIRST,
+    done: UPGRADED,
 };
 
 pub(crate) fn run(
@@ -62,7 +51,7 @@ pub(crate) fn run(
     frame: &mut Frame, sdk: &mut Sdk, events: &mut Events<'_, '_>, retry: u8,
 ) -> ! {
     run_passes(
-        ui, state, view, frame, sdk, events, retry, RETRY,
+        ui, state, view, frame, sdk, events, retry, UPGRADE_UNCONFIRMED,
         crate::update_boot::UpdateModeRequest::HubUpgradeRetry(retry + 1), None, "Upgrade Sync security",
         auto_retry_allowed,
         upgrade,
@@ -93,12 +82,12 @@ fn auto_retry_allowed(state: &mut State, board: &mut Board<'_>, frame: &mut Fram
 fn upgrade(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>,
     frame: &mut Frame, sdk: &mut Sdk, events: &mut Events<'_, '_>,
-) -> SetupResult<Option<&'static [u8]>> {
+) -> SetupResult<Option<Notice>> {
     if state.hub_status(&mut ui.bus.board) != (Status::Active { enabled: true }) {
-        return Err(b"Turn on Sync before upgrading.");
+        return Err(UPGRADE_NEEDS_SYNC);
     }
-    let (credentials, min_suite) = credentials_with_suite(state, &mut ui.bus.board).ok_or(RETRY)?;
-    let (phase, payload_len, phase_target) = cutover_state(state, &mut ui.bus.board, frame).ok_or(RETRY)?;
+    let (credentials, min_suite) = credentials_with_suite(state, &mut ui.bus.board).ok_or(UPGRADE_UNCONFIRMED)?;
+    let (phase, payload_len, phase_target) = cutover_state(state, &mut ui.bus.board, frame).ok_or(UPGRADE_UNCONFIRMED)?;
 
     if let Phase::Signed(len) = phase {
         return resume_signed(
@@ -107,8 +96,9 @@ fn upgrade(
         );
     }
 
-    let at = state.main_checkpoint(&mut ui.bus.board, &credentials, frame)
-        .ok_or(UPGRADE_COPY.main_required)?;
+    let Some(at) = state.main_checkpoint(&mut ui.bus.board, &credentials, frame) else {
+        return Err(UPGRADE_COPY.main_required);
+    };
 
     if let Phase::Prepared(len) = phase {
         if phase_target != Some(credentials.device) {
@@ -118,14 +108,14 @@ fn upgrade(
     }
 
     let capacity = STATE_BYTES.max(payload_len);
-    let mut memory = Bytes::try_new(capacity + CUTOVER_RECORD).ok_or(RETRY)?;
+    let mut memory = Bytes::try_new(capacity + CUTOVER_RECORD).ok_or(UPGRADE_UNCONFIRMED)?;
     let (package, rest) = memory.as_mut().split_at_mut(capacity);
-    let key = rest.first_chunk_mut::<CUTOVER_RECORD>().ok_or(RETRY)?;
+    let key = rest.first_chunk_mut::<CUTOVER_RECORD>().ok_or(UPGRADE_UNCONFIRMED)?;
     let mut work = Buffers { key, package };
     // Bind the journal once and borrow it: unwrapping by value keeps a second
     // copy in this frame under the whole staging chain.
     let mut stored = restore(state, &mut ui.bus.board, &mut work, frame);
-    let stored = stored.as_mut().ok_or(RETRY)?;
+    let stored = stored.as_mut().ok_or(UPGRADE_UNCONFIRMED)?;
     if !matches!(stored.phase(), Phase::Empty | Phase::Staging) {
         return Ok(None);
     }
@@ -138,7 +128,7 @@ fn upgrade(
     let planned = plan_rotation(ui, state, view, frame, events, &credentials, min_suite, &at, resumed, &mut rec_v2_pk);
     let removal = match &planned {
         Ok(Some(removal)) => removal,
-        Ok(None) => return Ok(Some(ALREADY)),
+        Ok(None) => return Ok(Some(ALREADY_UPGRADED)),
         Err(err) => return Err(*err),
     };
 
@@ -172,11 +162,11 @@ fn sign_prepared(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, credentials: &DeviceCredentials, at: &Checkpoint,
     len: usize,
-) -> SetupResult<Option<&'static [u8]>> {
+) -> SetupResult<Option<Notice>> {
     let removal = read_saved_plan(state, &mut ui.bus.board, SavedParent::Exact(*at), Phase::Prepared(len), CutoverKind::Upgrade, frame);
-    let removal = removal.as_ref().ok_or(RETRY)?;
-    sign_draft(ui, state, view, frame, sdk, events, credentials, removal, len, &UPGRADE_COPY)?;
-    Ok(None)
+    let removal = removal.as_ref().ok_or(UPGRADE_UNCONFIRMED)?;
+    sign_draft(ui, state, view, frame, sdk, events, credentials, removal, len, &UPGRADE_COPY)
+        .map(|()| None).ok_or(UPGRADE_UNCONFIRMED)
 }
 
 /// Check the roster can upgrade, collect the Recovery Backup key into
@@ -190,12 +180,12 @@ fn plan_rotation(
     events: &mut Events<'_, '_>, credentials: &DeviceCredentials, min_suite: Suite, at: &Checkpoint,
     resumed: bool, rec_v2_pk: &mut Option<Bytes>,
 ) -> SetupResult<Option<Removal>> {
-    let summary = inspect_roster_offline(state, &mut ui.bus.board, at, frame).ok_or(RETRY)?;
+    let summary = inspect_roster_offline(state, &mut ui.bus.board, at, frame).ok_or(UPGRADE_UNCONFIRMED)?;
     if summary.suite >= Suite::V2 && summary.min_suite >= Suite::V2 && min_suite >= Suite::V2 {
         return Ok(None);
     }
     if summary.authority_id != credentials.device {
-        return Err(b"Only your main Newt can upgrade Sync.");
+        return Err(MAIN_UPGRADES);
     }
     if summary.device_count > 1 {
         return Err(REMOVE_OTHERS);
@@ -203,8 +193,8 @@ fn plan_rotation(
 
     // `Bytes::try_new` zeroes directly on heap with ZERO 1,216 B stack temporary!
     if summary.recovery_id.is_some() {
-        let mut pk = Bytes::try_new(xwing::PK_LEN).ok_or(RETRY)?;
-        let out = pk.as_mut().first_chunk_mut::<{ xwing::PK_LEN }>().ok_or(RETRY)?;
+        let mut pk = Bytes::try_new(xwing::PK_LEN).ok_or(UPGRADE_UNCONFIRMED)?;
+        let out = pk.as_mut().first_chunk_mut::<{ xwing::PK_LEN }>().ok_or(UPGRADE_UNCONFIRMED)?;
         if summary.suite == Suite::V1 {
             enter_and_verify_paper_code(ui, state, view, frame, events, credentials, at, resumed, out)?;
         } else {
@@ -213,10 +203,10 @@ fn plan_rotation(
         *rec_v2_pk = Some(pk);
     }
 
-    let mut own_v2_pk = Bytes::try_new(xwing::PK_LEN).ok_or(RETRY)?;
-    let out = own_v2_pk.as_mut().first_chunk_mut::<{ xwing::PK_LEN }>().ok_or(RETRY)?;
+    let mut own_v2_pk = Bytes::try_new(xwing::PK_LEN).ok_or(UPGRADE_UNCONFIRMED)?;
+    let out = own_v2_pk.as_mut().first_chunk_mut::<{ xwing::PK_LEN }>().ok_or(UPGRADE_UNCONFIRMED)?;
     if !derive_own_v2_pk(&credentials.secrets.wrap, frame, out) {
-        return Err(RETRY);
+        return Err(UPGRADE_UNCONFIRMED);
     }
     plan_upgrade_offline(
         state, &mut ui.bus.board, at, credentials.device, own_v2_pk.as_ref(),
@@ -224,12 +214,12 @@ fn plan_rotation(
     ).map(Some)
 }
 
-fn upgrade_err(err: UpgradeError) -> &'static [u8] {
+fn upgrade_err(err: UpgradeError) -> Notice {
     match err {
-        UpgradeError::AlreadyUpgraded => ALREADY,
+        UpgradeError::AlreadyUpgraded => ALREADY_UPGRADED,
         UpgradeError::PeerUpgradeRequired => REMOVE_OTHERS,
         UpgradeError::WrongPaperCode | UpgradeError::InvalidPaperCode => WRONG_CODE,
-        _ => RETRY,
+        _ => UPGRADE_UNCONFIRMED,
     }
 }
 
@@ -281,9 +271,9 @@ fn extract_existing_recovery_offline(
     if !with_verified_roster(state, board, at, frame, &mut |roster, current, _| {
         extracted = Some(upgrade::extract_existing_recovery_v2(roster, current, out));
     }) {
-        return Err(RETRY);
+        return Err(UPGRADE_UNCONFIRMED);
     }
-    extracted.ok_or(RETRY)?.map_err(upgrade_err)
+    extracted.ok_or(UPGRADE_UNCONFIRMED)?.map_err(upgrade_err)
 }
 
 #[inline(never)]
@@ -298,9 +288,9 @@ fn plan_upgrade_offline(
             roster, current, authority_id, &devices, rec_v2_pk, rest,
         ));
     }) {
-        return Err(RETRY);
+        return Err(UPGRADE_UNCONFIRMED);
     }
-    planned.ok_or(RETRY)?.map_err(upgrade_err)
+    planned.ok_or(UPGRADE_UNCONFIRMED)?.map_err(upgrade_err)
 }
 
 #[inline(never)]
@@ -310,7 +300,7 @@ fn enter_and_verify_paper_code(
     events: &mut Events<'_, '_>, credentials: &DeviceCredentials, at: &Checkpoint,
     resumed: bool, out: &mut [u8; xwing::PK_LEN],
 ) -> SetupResult<()> {
-    let cancel_msg = if resumed { IN_PROGRESS } else { CANCELLED };
+    let cancel_msg = if resumed { UPGRADE_IN_PROGRESS } else { UPGRADE_CANCELLED };
     let code = enter_paper_code(ui, view, frame, events, cancel_msg)?;
     let mut verified = None;
     let ok = with_verified_roster(state, &mut ui.bus.board, at, frame, &mut |roster, current, scratch| {
@@ -319,14 +309,14 @@ fn enter_and_verify_paper_code(
         ));
     });
     drop(code);
-    if !ok { return Err(RETRY); }
-    verified.ok_or(RETRY)?.map_err(upgrade_err)
+    if !ok { return Err(UPGRADE_UNCONFIRMED); }
+    verified.ok_or(UPGRADE_UNCONFIRMED)?.map_err(upgrade_err)
 }
 
 #[inline(never)]
 fn enter_paper_code(
     ui: &mut ModeUi<'_>, view: &UpdateView<'_>, frame: &mut Frame, events: &mut Events<'_, '_>,
-    cancel_msg: &'static [u8],
+    cancel_msg: Notice,
 ) -> SetupResult<Zeroizing<[u8; ENTRY_LEN]>> {
     let mut indices = Zeroizing::new([0u8; 95]);
     let mut group = 0usize;
@@ -348,16 +338,16 @@ fn enter_paper_code(
             crate::update_ui::EditorPaint::Edit
         };
         ui.paint_hub_paper_code(frame, events.control, phase, group, &chars[..glen], pos, bad_group)
-            .map_err(|_| RETRY)?;
+            .map_err(|_| UPGRADE_UNCONFIRMED)?;
         first = false;
         let mut changed = false;
         while !changed && ui.bus.board.millis().wrapping_sub(started) < update_mode::INACTIVITY_MS {
             let mut synthetic = false;
-            ui.poll_page(true, Some(frame), events).map_err(|_| RETRY)?;
+            ui.poll_page(true, Some(frame), events).map_err(|_| UPGRADE_UNCONFIRMED)?;
             let before = ui.generation();
             let buttons = HubButtons::PaperCode { last: group + 1 == GROUPS && pos + 1 == glen };
             if let Some(action) = ui.next_hub_action(view, frame, events, &mut synthetic, |_| false)
-                .map_err(|_| RETRY)?.and_then(|input| buttons.action(input))
+                .map_err(|_| UPGRADE_UNCONFIRMED)?.and_then(|input| buttons.action(input))
             {
                 started = ui.bus.board.millis();
                 bad_group = false;

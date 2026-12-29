@@ -22,8 +22,9 @@ pub(super) fn run(
     sdk: &mut Sdk, events: &mut Events<'_, '_>,
 ) -> SetupResult<MembershipNotice> {
     let (identity, min_suite) = saved_credentials_with_suite(state, &mut ui.bus.board, NOT_READY)?;
-    let checkpoint = state.main_checkpoint(&mut ui.bus.board, &identity, frame)
-        .ok_or(b"Only your main Newt can add Newts.".as_slice())?;
+    let Some(checkpoint) = state.main_checkpoint(&mut ui.bus.board, &identity, frame) else {
+        return Err(MAIN_ADDS);
+    };
     let active_suite = main_suite(state, &mut ui.bus.board, &checkpoint, min_suite, frame)
         .ok_or(UNCONFIRMED)?;
     if let Some(blocked) = cutover::allows_add(state, &mut ui.bus.board, &checkpoint, &identity.device, frame) {
@@ -117,7 +118,7 @@ fn commit(
         let publication = exchange::Publication { compared, proofs, core };
         committed = match exchange::publish(board, frame, joined, duty, facts, identity, publication) {
             Ok(done) if done == head => Ok(head),
-            Ok(_) => Err(exchange::ADD_UNCONFIRMED),
+            Ok(_) => Err(ADD_UNCONFIRMED),
             // `NO_ENTROPY` fires only on `publish`'s first line if the link dropped
             // during staging, before the transcript is released or any request is sent.
             Err(err) if err == NO_ENTROPY => { committed = Err(err); return false; }
@@ -131,7 +132,7 @@ fn commit(
     adopt_staged(ui, state, frame, checkpoint, head)?;
     Ok(MembershipNotice {
         success: CONNECTED,
-        pending: b"Your Newts are connected. Stats couldn't be confirmed. Choose Sync in the reading menu.",
+        pending: CONNECTED_NO_STATS,
     })
 }
 
@@ -139,31 +140,29 @@ fn commit(
 fn adopt_staged(
     ui: &mut ModeUi<'_>, state: &mut State, frame: &mut Frame, checkpoint: &Checkpoint, head: Hash,
 ) -> SetupResult<()> {
-    let (signed, rest) = frame.split_first_chunk_mut::<MAX_SUCCESSOR_V2>().ok_or(exchange::ADD_UNCONFIRMED)?;
-    let (wrap, scratch) = rest.split_first_chunk_mut::<MAX_WRAP>().ok_or(exchange::ADD_UNCONFIRMED)?;
+    let (signed, rest) = frame.split_first_chunk_mut::<MAX_SUCCESSOR_V2>().ok_or(ADD_UNCONFIRMED)?;
+    let (wrap, scratch) = rest.split_first_chunk_mut::<MAX_WRAP>().ok_or(ADD_UNCONFIRMED)?;
     let Some(crate::update_state::PendingAdd::Staged(signed_len)) =
         state.staged_add(&mut ui.bus.board, &checkpoint.collection, signed, wrap, scratch)
     else {
-        return Err(exchange::ADD_UNCONFIRMED);
+        return Err(ADD_UNCONFIRMED);
     };
     // `adopt_enrollment` checks that this body hashes to the committed head.
-    let body = HubWire.successor(&signed[..signed_len]).ok_or(exchange::ADD_UNCONFIRMED)?;
-    let first = u8::try_from(checkpoint.version).map_err(|_| exchange::ADD_UNCONFIRMED)?;
+    let body = HubWire.successor(&signed[..signed_len]).ok_or(ADD_UNCONFIRMED)?;
+    let first = u8::try_from(checkpoint.version).map_err(|_| ADD_UNCONFIRMED)?;
     if !state.adopt_enrollment(&mut ui.bus.board, &checkpoint.collection, None,
         first, &[head], body, 0, scratch)
     {
-        return Err(exchange::ADD_UNCONFIRMED);
+        return Err(ADD_UNCONFIRMED);
     }
     Ok(())
 }
 
-const WRONG_HUB_STAGED: &[u8] = b"Couldn't verify Newt Hub. The other Newt may have been added.";
-
-fn staged_notice(error: &'static [u8]) -> &'static [u8] {
+fn staged_notice(error: Notice) -> Notice {
     if error == WRONG_HUB {
         WRONG_HUB_STAGED
-    } else if error == UNCONFIRMED || error == exchange::ABANDONED {
-        exchange::ADD_UNCONFIRMED
+    } else if error == UNCONFIRMED || error == ABANDONED {
+        ADD_UNCONFIRMED
     } else {
         error
     }
@@ -195,8 +194,8 @@ fn recover(
     let head = recovered.map_err(staged_notice)?;
     adopt_staged(ui, state, frame, checkpoint, head)?;
     Ok(MembershipNotice {
-        success: b"Check Sync on the Newt you were adding.",
-        pending: b"Check Sync on the Newt you were adding. Stats couldn't be confirmed. Choose Sync in the reading menu.",
+        success: CHECK_ADDED,
+        pending: CHECK_ADDED_NO_STATS,
     })
 }
 
@@ -299,11 +298,11 @@ fn build_and_stage(
     let keys = credentials.keys.as_ref().ok_or(NOT_READY)?;
     let at = compared.checkpoint;
     if at != *checkpoint {
-        return Err(exchange::ABANDONED);
+        return Err(ABANDONED);
     }
     let start = exchange::compared_start(&codec, compared)?;
-    let main = start.named(Name::PeerA).map_err(|_| exchange::ABANDONED)?.encoded();
-    let joiner = start.named(Name::PeerB).map_err(|_| exchange::ABANDONED)?.encoded();
+    let main = start.named(Name::PeerA).map_err(|_| ABANDONED)?.encoded();
+    let joiner = start.named(Name::PeerB).map_err(|_| ABANDONED)?.encoded();
 
     let frame_wipe = WipeSlice(frame);
     board.with_reader_io(|panel, io| panel.with_parse(|loan| {
@@ -329,23 +328,23 @@ fn build_and_stage(
                 || roster.min_suite() < min_suite
                 || roster.suite() != compared.selected_suite
             {
-                return Err(exchange::ABANDONED);
+                return Err(ABANDONED);
             }
-            if !roster.lists(main).map_err(|_| exchange::ABANDONED)? {
-                return Err(exchange::ABANDONED);
+            if !roster.lists(main).map_err(|_| ABANDONED)? {
+                return Err(ABANDONED);
             }
             let added = {
                 let xwing_scratch = WipeSlice(&mut loan_wipe.0[..newt_native_storage::hub_loan::REPLY]);
                 roster.add_device_with_parent(
                     parent_cbor, joiner, &mut entropy, (&keys.id, &keys.content),
                     xwing_scratch.0, (body_out, wrap_out),
-                ).map_err(|_| exchange::ABANDONED)?
+                ).map_err(|_| ABANDONED)?
             };
             let hash = sha256(added.body);
             let signature = ecdsa::sign::<SdkP256>(&credentials.secrets.signing, &hash, &mut entropy)
-                .map_err(|_| exchange::ABANDONED)?;
+                .map_err(|_| ABANDONED)?;
             let signed = signed_successor(added.body, &signature, signed_out).map_err(|_| NOT_READY)?;
-            roster.advance_in_place(signed).map_err(|_| exchange::ABANDONED)?;
+            roster.advance_in_place(signed).map_err(|_| ABANDONED)?;
             Ok((signed.len(), added.wrap.len(), roster.checkpoint().head, roster.core_hash().ok_or(UNCONFIRMED)?))
         }).ok_or(NOT_READY)??;
 

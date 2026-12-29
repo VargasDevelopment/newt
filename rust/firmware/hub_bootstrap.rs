@@ -20,6 +20,8 @@ use newt_native_storage::{hub_setup::{self, Purpose, Setup}, hub_store::{Journal
 use newt_phased_reader::phase_storage::BuildLoan;
 use zeroize::{Zeroize, Zeroizing};
 
+#[path = "hub_notice.rs"]
+mod notice;
 #[path = "hub_join_setup.rs"]
 mod join;
 #[path = "hub_pair_exchange.rs"]
@@ -37,28 +39,9 @@ pub(crate) mod remove;
 #[path = "hub_upgrade.rs"]
 pub(crate) mod upgrade;
 
-const NEED_FILE: &[u8] = b"Copy a new Sync file from Newt Hub to the card.";
-const NO_WIFI: &[u8] = b"Sync needs Wi-Fi. Add a network in Settings.";
-const WIFI_FAILED: &[u8] = b"Couldn't join Wi-Fi.";
-const PREPARING: &[u8] = b"Preparing secure setup...";
-const MAIN_EXPIRED: &[u8] = b"Pairing timed out. Choose Add another Newt to try again.";
-const CONNECTING_WIFI: &[u8] = b"Connecting to Wi-Fi...";
-const CONTACTING_HUB: &[u8] = b"Contacting Newt Hub...";
-const CONNECTING_MAIN: &[u8] = b"Connecting to your main Newt...";
-const WAITING_FOR_MAIN: &[u8] = b"Now choose Add another Newt on your main Newt.";
-const WAITING_MAIN_FINISH: &[u8] = b"Waiting for your main Newt...";
-const WAITING_OTHER_FINISH: &[u8] = b"Waiting for the other Newt...";
-const FINISHING: &[u8] = b"Finishing setup...";
-const DIFFERENT: &[u8] = b"The numbers didn't match. Try pairing again.";
-const CANCELLING: &[u8] = b"Cancelling pairing...";
-const NETWORK: &[u8] = b"Couldn't reach Newt Hub.";
-const WRONG_HUB: &[u8] = b"Couldn't verify Newt Hub. Nothing was sent.";
-const UNCONFIRMED: &[u8] = b"Setup couldn't be confirmed. Try Set up again.";
-const NOT_READY: &[u8] = b"Sync couldn't be set up.";
-const NO_ENTROPY: &[u8] = b"Couldn't start secure setup. Try again.";
-const NO_IDENTITY: &[u8] = b"Couldn't finish setup on this Newt. Try again.";
+use notice::Notice::{self, *};
 
-type SetupResult<T> = Result<T, &'static [u8]>;
+type SetupResult<T> = Result<T, Notice>;
 const CLAIM_MS: u32 = 10_000;
 
 struct WipeSlice<'a>(&'a mut [u8]);
@@ -67,7 +50,6 @@ impl Drop for WipeSlice<'_> {
         self.0.zeroize();
     }
 }
-const POWER_CANCEL: &[u8] = b"This Newt went to sleep. Try pairing again.";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Interruption {
     Back,
@@ -75,12 +57,10 @@ enum Interruption {
 }
 
 impl Interruption {
-    fn notice(self) -> &'static [u8] {
-        match self { Self::Back => exchange::CANCELLED, Self::Power => POWER_CANCEL }
+    fn notice(self) -> Notice {
+        match self { Self::Back => CANCELLED, Self::Power => POWER_CANCEL }
     }
 }
-
-const CONNECTED: &[u8] = b"Your Newts are connected. To sync, choose Sync in the reading menu.";
 
 pub(crate) fn run(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, file_free_join: bool,
@@ -88,7 +68,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<
     let status = state.hub_status(&mut ui.bus.board);
     let main = status == (Status::Active { enabled: true });
     if !main && !file_free_join {
-        paint(ui, frame, b"Setting up Sync...", false);
+        paint(ui, frame, SETTING_UP, false);
     }
     let result = if main && !file_free_join {
         add::run(ui, state, view, frame, sdk, events).and_then(|done| {
@@ -105,7 +85,7 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<
         update_mode::leave(ui, view, Some(frame), sdk, events, "Newt");
     }
     let message = match result {
-        Err(reason) if main && reason == exchange::EXPIRED => MAIN_EXPIRED,
+        Err(reason) if main && reason == EXPIRED => MAIN_EXPIRED,
         Ok(message) | Err(message) => message,
     };
     result_card(ui, view, frame, sdk, events, message, None)
@@ -116,9 +96,9 @@ pub(crate) fn details(
     sdk: &mut Sdk, events: &mut Events<'_, '_>,
 ) -> ! {
     let message = if state.restore_public_identity(&mut ui.bus.board, sdk, frame) {
-        b"Newt details restored.".as_slice()
+        DETAILS_RESTORED
     } else {
-        b"Newt details couldn't be restored.".as_slice()
+        DETAILS_NOT_RESTORED
     };
     result_card(ui, view, frame, sdk, events, message, None)
 }
@@ -128,9 +108,9 @@ pub(crate) fn forget(
     sdk: &mut Sdk, events: &mut Events<'_, '_>,
 ) -> ! {
     let message = if state.forget_sync(&mut ui.bus.board, sdk, frame) {
-        b"Sync forgotten. Your places stay on this Newt.".as_slice()
+        FORGOTTEN
     } else {
-        b"Forget couldn't be confirmed. Try again before setting up Sync.".as_slice()
+        FORGET_UNCONFIRMED
     };
     result_card(ui, view, frame, sdk, events, message, None)
 }
@@ -139,7 +119,7 @@ pub(crate) fn forget(
 /// this. Back, Home, Sleep and the timeout leave for Home.
 fn result_card(
     ui: &mut ModeUi<'_>, view: &mut UpdateView<'_>, frame: &mut Frame, sdk: &mut Sdk,
-    events: &mut Events<'_, '_>, message: &'static [u8], again: Option<UpdateModeRequest>,
+    events: &mut Events<'_, '_>, message: Notice, again: Option<UpdateModeRequest>,
 ) -> ! {
     if sdk.flash_fenced_for_wifi() { update_mode::leave(ui, view, Some(frame), sdk, events, "Newt"); }
     discard(ui, view, frame, events);
@@ -165,21 +145,21 @@ fn result_card(
     update_mode::leave(ui, view, Some(frame), sdk, events, "Newt")
 }
 
-fn paint(ui: &mut ModeUi<'_>, frame: &mut Frame, message: &[u8], done: bool) {
-    if ui.with_parts(|board, parts| parts.paint_hub_setup(board, frame, message, done)).is_err() {
+fn paint(ui: &mut ModeUi<'_>, frame: &mut Frame, message: Notice, done: bool) {
+    if ui.with_parts(|board, parts| parts.paint_hub_setup(board, frame, message.text(), done)).is_err() {
         app_power::stop();
     }
 }
 
 fn discard(ui: &mut ModeUi<'_>, view: &UpdateView<'_>, frame: &Frame,
     events: &mut Events<'_, '_>,
-) -> Option<&'static [u8]> {
+) -> Option<Notice> {
     let mut synthetic = false;
     let mut reason = None;
     while let Ok(Some((action, _))) = ui.next_hub_action(view, frame, events, &mut synthetic, |_| false) {
         match action {
             Action::Sleep => reason = Some(POWER_CANCEL),
-            Action::Back if reason.is_none() => reason = Some(exchange::CANCELLED),
+            Action::Back if reason.is_none() => reason = Some(CANCELLED),
             _ => {}
         }
         ui.render_returned(synthetic, ui.generation());
@@ -190,8 +170,8 @@ fn discard(ui: &mut ModeUi<'_>, view: &UpdateView<'_>, frame: &Frame,
 // Keep the retry instruction with the outcome that determines it. A
 // recovered Add still needs the reader to check the joining Newt.
 struct MembershipNotice {
-    success: &'static [u8],
-    pending: &'static [u8],
+    success: Notice,
+    pending: Notice,
 }
 
 // The membership change is durable before this optional pass. Reopen the
@@ -200,7 +180,7 @@ struct MembershipNotice {
 fn finish_stats(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, MembershipNotice { success, pending }: MembershipNotice,
-) -> SetupResult<&'static [u8]> {
+) -> SetupResult<Notice> {
     use newt_native_storage::{hub_one_book::{Card, maintain_directory}, reading_state::FIRMWARE_STATE};
     let (credentials, suite) = saved_credentials_with_suite(state, &mut ui.bus.board, pending)?;
     if suite < Suite::V2 { return Ok(success); }
@@ -231,7 +211,7 @@ fn finish_stats(
 #[inline(never)]
 fn setup(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, status: Status,
-) -> SetupResult<&'static [u8]> {
+) -> SetupResult<Notice> {
     #[cfg(feature = "dev-usb")]
     trace_card(ui, state, status);
     let mut file = Zeroizing::new([0; hub_setup::MAX_BYTES + 1]);
@@ -382,11 +362,11 @@ fn setup_first(
     confirm_write(state.write_bootstrap(&mut ui.bus.board, sdk, scratch, &mut reserved, write))?;
     if let Some(used) = used
         && !state.remove_setup_card(&mut ui.bus.board, &used) {
-        return Err(b"Sync is on. You can remove the used Sync file from the card.");
+        return Err(FIRST_FILE_LEFT);
     }
     Ok(MembershipNotice {
-        success: b"Sync is on. This is your main Newt. Only it can add or remove Newts. To sync, choose Sync in the reading menu.",
-        pending: b"Sync is on. Only this main Newt can add or remove Newts. Stats couldn't be confirmed. Choose Sync in the reading menu.",
+        success: MAIN_READY,
+        pending: MAIN_READY_NO_STATS,
     })
 }
 
@@ -415,7 +395,7 @@ fn confirm_write(outcome: Outcome) -> SetupResult<()> {
     match outcome {
         Outcome::Saved => Ok(()),
         Outcome::Refused(Refusal::WarnSoleAuthority) =>
-            Err(b"Forget Sync on this Newt before setting up again."),
+            Err(FORGET_FIRST),
         _ => Err(UNCONFIRMED),
     }
 }
@@ -424,14 +404,14 @@ fn confirm_write(outcome: Outcome) -> SetupResult<()> {
 // needs temporary copies, but this frame returns before any network call.
 #[inline(never)]
 fn saved_credentials(
-    state: &mut State, board: &mut Board<'_>, unopened: &'static [u8],
+    state: &mut State, board: &mut Board<'_>, unopened: Notice,
 ) -> SetupResult<newt_sdk_heap::Fixed<DeviceCredentials>> {
     newt_sdk_heap::Fixed::try_new(state.hub_credentials(board).map_err(|_| unopened)?).ok_or(NOT_READY)
 }
 
 #[inline(never)]
 fn saved_credentials_with_suite(
-    state: &mut State, board: &mut Board<'_>, unopened: &'static [u8],
+    state: &mut State, board: &mut Board<'_>, unopened: Notice,
 ) -> SetupResult<(newt_sdk_heap::Fixed<DeviceCredentials>, Suite)> {
     let mut nhj_suite = None;
     let creds = newt_sdk_heap::Fixed::try_new(
@@ -461,12 +441,12 @@ fn compare_pair(
     let mut compared = comparison?;
     if let Err(reason) = choose_same(ui, view, frame, events, compared.confirmation.digits(), compared.began) {
         compared.release_transcript();
-        if (reason == exchange::CANCELLED || reason == DIFFERENT)
+        if (reason == CANCELLED || reason == DIFFERENT)
             && exchange::remaining(compared.began, ui.bus.board.millis()) != 0
         {
             // The picker must not stay up while Wi-Fi rejoins to cancel. A
             // failed paint must not stop the cancel the other Newt waits on.
-            let _ = ui.with_parts(|board, parts| parts.paint_hub_progress(board, frame, CANCELLING, false));
+            let _ = ui.with_parts(|board, parts| parts.paint_hub_progress(board, frame, CANCELLING.text(), false));
             network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, duty, _| {
                 let _ = exchange::cancel(board, frame, joined, duty, identity, collection, &compared.attempt);
             })?;
@@ -519,7 +499,7 @@ fn choose_same(
                         parts.paint_hub_comparison(board, frame, digits, None, false)).map_err(|_| NOT_READY),
                     Action::Sleep => Err(POWER_CANCEL),
                     Action::Activate => Err(DIFFERENT),
-                    _ => Err(exchange::CANCELLED),
+                    _ => Err(CANCELLED),
                 };
                 ui.render_returned(synthetic, before);
                 return chosen;
@@ -534,18 +514,18 @@ fn choose_same(
         }
         ui.render_returned(synthetic, before);
     }
-    Err(exchange::EXPIRED)
+    Err(EXPIRED)
 }
 
 #[derive(Clone, Copy)]
 enum NetworkScreen<'a> {
     Keep,
-    Status(&'a [u8]),
+    Status(Notice),
     Contact(&'a Origin),
     FinishJoin(&'a Origin),
-    Cancellable(&'a [u8]),
+    Cancellable(Notice),
     /// Preserve a code or comparison already on-screen if Back is still live.
-    KeepCancellable(&'a [u8]),
+    KeepCancellable(Notice),
 }
 
 const RECONNECT_ATTEMPTS: usize = 3;
@@ -617,7 +597,7 @@ fn network_ui(
         paint(ui, frame, CONNECTING_WIFI, false);
     }
     if let Some(message) = wait {
-        ui.with_hub_parts(events.control, |board, parts| parts.paint_hub_wait(board, frame, message, origin))
+        ui.with_hub_parts(events.control, |board, parts| parts.paint_hub_wait(board, frame, message.text(), origin))
             .map_err(|_| NOT_READY)?;
     }
     let floor = state.hub_floor();
@@ -636,7 +616,7 @@ fn network_ui(
             JoinDuty::Online => {
                 // This paint finishes before online work can lend the frame to TLS.
                 if let Some(message) = progress
-                    && parts.paint_hub_online(board, frame, message, origin, cancellable).is_err()
+                    && parts.paint_hub_online(board, frame, message.text(), origin, cancellable).is_err()
                 {
                     app_power::stop();
                 }
@@ -812,17 +792,17 @@ fn post_sync_file(http: &mut Https<'_>, clock: &mut HubClock, credentials: &Devi
         })
 }
 
-fn notice(error: HubFailure) -> &'static [u8] {
+fn notice(error: HubFailure) -> Notice {
     match error {
         HubFailure::Trust(_) => WRONG_HUB,
-        HubFailure::OfficialTrust => b"Couldn't verify Newt Hub. Check for a Newt update or try again later.",
+        HubFailure::OfficialTrust => OFFICIAL_UNVERIFIED,
         HubFailure::Status(403, _) | HubFailure::ChallengeRefused => UNCONFIRMED,
-        HubFailure::Status(503, _) => b"Newt Hub isn't available right now. Try again later.",
-        HubFailure::Status(429, _) => b"Too many tries. Wait a moment and try again.",
-        HubFailure::Deadline => b"Connection to Newt Hub timed out. Try again.",
+        HubFailure::Status(503, _) => HUB_UNAVAILABLE,
+        HubFailure::Status(429, _) => TOO_MANY_TRIES,
+        HubFailure::Deadline => HUB_TIMED_OUT,
         HubFailure::Connect | HubFailure::Closed | HubFailure::Transport =>
-            b"Couldn't connect to Newt Hub. Check your Wi-Fi and try again.",
-        HubFailure::Unverified => b"Couldn't verify a secure connection to Newt Hub.",
+            NO_CONNECTION,
+        HubFailure::Unverified => INSECURE,
         _ => NETWORK,
     }
 }

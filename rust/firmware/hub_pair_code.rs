@@ -54,7 +54,7 @@ pub(super) fn enter(
             Action::Back if focus > 0 => focus -= 1,
             Action::Back | Action::Sleep => {
                 ui.render_returned(synthetic, before);
-                return Err(if action == Action::Sleep { POWER_CANCEL } else { exchange::CANCELLED });
+                return Err(if action == Action::Sleep { POWER_CANCEL } else { CANCELLED });
             }
             _ => {
                 ui.render_returned(synthetic, before);
@@ -64,7 +64,7 @@ pub(super) fn enter(
         draw(ui, frame, events.control, &digits, Some(focus), EditorPaint::Edit)?;
         ui.render_returned(synthetic, before);
     }
-    Err(exchange::EXPIRED)
+    Err(EXPIRED)
 }
 
 fn next_keypad_event(
@@ -122,7 +122,7 @@ fn enter_keypad(
         match (action, key) {
             (Action::Back, _) => {
                 ui.render_returned(synthetic, before);
-                return Err(exchange::CANCELLED);
+                return Err(CANCELLED);
             }
             (Action::Sleep, _) => {
                 ui.render_returned(synthetic, before);
@@ -146,7 +146,7 @@ fn enter_keypad(
                 match (next_action, next_key) {
                     (Action::Back, _) => {
                         ui.render_returned(synthetic, before);
-                        return Err(exchange::CANCELLED);
+                        return Err(CANCELLED);
                     }
                     (Action::Sleep, _) => {
                         ui.render_returned(synthetic, before);
@@ -164,5 +164,5 @@ fn enter_keypad(
         }
         ui.render_returned(synthetic, before);
     }
-    Err(exchange::EXPIRED)
+    Err(EXPIRED)
 }
