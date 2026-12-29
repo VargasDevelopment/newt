@@ -50,7 +50,7 @@ hub = ["wifi-update", "newt-device-ui/hub", "newt-reader-ui/hub-demo", "dep:newt
 # SPEC-NET-1 reviewed exception for private test images only.
 hub-reviewed-ca-date-exception = ["hub"]
 touch-ui = ["newt-input-policy/touch-ui"]
-a4 = ["touch-ui", "newt-input-policy/a4", "newt-c3-board/a4", "newt-device-ui/a4", "newt-tiny-app/a4"]
+a4 = ["touch-ui", "newt-input-policy/a4", "newt-c3-board/a4", "newt-device-ui/a4", "newt-tiny-app/a4", "newt-native-io/a4"]
 dev-usb = ["newt-device-ui/dev-usb", "newt-core/dev-usb", "newt-native-storage/dev-usb", "newt-phased-reader/dev-usb", "newt-c3-board/dev-usb", "newt-native-input-owner/dev-usb"]
 # Opt-in bench-only USB SD maintenance (SDLS, SDGET, SDRM); never enabled in shipping images.
 dev-usb-sd-maint = ["dev-usb", "newt-core/dev-usb-sd-maint"]

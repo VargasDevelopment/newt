@@ -39,6 +39,7 @@ UNIT_TESTS = (("sd_shared_bus_test.cpp", "sd-shared-bus-tests"),)
 INSTALLER_PARTS = ("1/2", "2/2")
 A4_WIFI_KEYBOARD_PARTS = ("1/2", "2/2")
 A4_STATS_PARTS = ("1/2", "2/2")
+A4_ADD_BOOKS_PARTS = ("1/2", "2/2")
 A4_CLOCK_UPDATE_PARTS = ("1/2", "2/2")
 
 # The quick development pre-gate (tools/check.py --suite quick): tooling and
@@ -52,7 +53,9 @@ QUICK = ("device_registry_test.py", "bench_flash_test.py --negative-controls", "
          *(f"{script} --negative-controls" for script in gate_tier.A4_REPAINT_TESTS),
          "a4_books_paging_test.py --negative-controls", "a4_stats_touch_test.py --cases-only",
          *(f"a4_stats_touch_test.py --controls-only --part={part}" for part in A4_STATS_PARTS),
-         "a4_add_books_touch_test.py --negative-controls", "a4_developer_unlock_test.py --negative-controls",
+         "a4_add_books_touch_test.py --cases-only",
+         *(f"a4_add_books_touch_test.py --controls-only --part={part}" for part in A4_ADD_BOOKS_PARTS),
+         "a4_developer_unlock_test.py --negative-controls",
          f"{gate_tier.A4_ACCEPTANCE} --negative-controls", f"{gate_tier.A4_READER_APP} --negative-controls",
          "preview_a4_png_test.py", "a4_vcom_test.py", "a4_reading_wake_test.py", "a4_frontlight_restore_test.py", "a4_frontlight_drawer_test.py", "a4_first_breath_test.py", "a4_clock_update_test.py --cases-only",
          *(f"a4_clock_update_test.py --controls-only --part={part}" for part in A4_CLOCK_UPDATE_PARTS),
@@ -238,7 +241,11 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     for part in A4_STATS_PARTS:
         test("a4_stats_touch_test.py", "--controls-only", f"--part={part}",
              full_only=True, uses=(ROOT / ".build/rust-preview/a4",))
-    test("a4_add_books_touch_test.py", "--negative-controls", uses=(ROOT / ".build/rust-preview/a4",))
+    # The 15 isolated A4 Add books touch and in-process teardown controls together exceed one phase's 360s CPU budget.
+    test("a4_add_books_touch_test.py", "--cases-only", uses=(ROOT / ".build/rust-preview/a4",))
+    for part in A4_ADD_BOOKS_PARTS:
+        test("a4_add_books_touch_test.py", "--controls-only", f"--part={part}",
+             full_only=True, uses=(ROOT / ".build/rust-preview/a4",))
     test("a4_developer_unlock_test.py", "--negative-controls", uses=(ROOT / ".build/rust-preview/a4",))
     # Keep all journeys together for the inventory. The eight isolated mutations exceed one phase's CPU budget.
     test(gate_tier.A4_ACCEPTANCE, "--negative-controls", uses=(ROOT / ".build/rust-preview/a4",))

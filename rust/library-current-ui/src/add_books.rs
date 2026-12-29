@@ -19,7 +19,7 @@ pub fn render_add_books_to(page: AddBooksPage, frame: &mut Frame, bar: &SystemBa
     match page {
         AddBooksPage::Ready | AddBooksPage::SaveUnconfirmed => {
             c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 2, Some(b"Send books from a phone or computer. Newt opens its own Wi-Fi network for them to join."), 24, PAGE_WIDTH, PAGE_BODY_TOP + 138);
-            c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 160, Some(b"Newt saves your place and restarts first."), 24, PAGE_WIDTH, PAGE_BODY_TOP + 271);
+            c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 160, Some(newt_core::settings_contract::NETWORK_HELP.add_books_start), 24, PAGE_WIDTH, PAGE_BODY_TOP + 271);
             if page == AddBooksPage::SaveUnconfirmed {
                 c.text(PAGE_LEFT, PAGE_BODY_TOP + 328, Some(b"Save unconfirmed. Add books not started."), 18, true, PAGE_WIDTH, true);
                 c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 372, Some(b"Open your book and go back to save again."), 21, PAGE_WIDTH, PAGE_BODY_TOP + 484);

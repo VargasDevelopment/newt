@@ -26,6 +26,7 @@ void preview_finish(int code, const char *reason);
 static uint8_t pixels[PREVIEW_FRAME_BYTES]; /* The panel's native frame buffer. */
 static uint8_t shown[PREVIEW_FRAME_BYTES];  /* What the last refresh put on glass. */
 static int lent, refreshed, gray_failed;
+static unsigned binary_updates;
 static uint32_t millis_value = 1000;
 
 /* Every refresh is a capture point: the preview shows the last one. */
@@ -79,6 +80,8 @@ int32_t nb_mount_sd(void) {
         if (file) { fputs("mount\n", file); fclose(file); }
     }
     if ((long)preview_script_step() < preview_conf_long("card.insert-at", 0)) return NB_IO;
+    if (preview_conf_long("card.remove-at", -1) >= 0
+        && (long)preview_script_step() >= preview_conf_long("card.remove-at", -1)) return NB_IO;
     return preview_conf_is("card.absent", "1") ? NB_IO : NB_OK;
 }
 int32_t nb_input_begin(void *i) {
@@ -120,6 +123,9 @@ int32_t nb_update(void *d, uint32_t mode, uint32_t off) {
     }
 #endif
     if (mode > 2 || off > 1) return NB_MODE;
+    ++binary_updates;
+    const long fail_at = preview_conf_long("panel.update.fail-at", 0);
+    if (fail_at > 0 && binary_updates == (unsigned)fail_at) return NB_IO;
 #ifdef NEWT_PREVIEW_A4
     preview_a4_paint();
     preview_trace_panel(mode == 2 ? "binary-fast" : mode == 1 ? "binary-half" : "binary-full");

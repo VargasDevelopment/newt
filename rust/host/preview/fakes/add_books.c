@@ -15,8 +15,9 @@ extern void preview_advance(uint32_t ms);
 extern void nb_delay_ms(uint32_t ms);
 extern uint32_t nb_millis(void);
 extern uint8_t np_tail(void *queue, uint8_t button);
+extern void newt_wifi_fence(uint8_t raised);
 int32_t nb_mount_add_books_sd(void) { return nb_mount_sd(); }
-void nb_unmount_add_books_sd(void) {}
+void nb_unmount_add_books_sd(void) { preview_update_trace("add-books", "unmount"); }
 void newt_sd_disk_retries(uint32_t *reads, uint32_t *writes) {
     if (reads) *reads = 0;
     if (writes) *writes = 0;
@@ -169,19 +170,30 @@ static bool live;
 static uint8_t epub[32768];
 static size_t epub_bytes;
 static unsigned request_number;
+static unsigned visit_number;
 
 /* "add-books.radio=stuck": the radio never stops, so every close fails. The
  * firmware must restart at once; a later paint freezes so a test sees it. */
 static bool radio_stuck(void) { return preview_conf_is("add-books.radio", "stuck"); }
+static bool fail_kind(const char *kind) {
+    return preview_conf_is("add-books.fail", kind) || preview_conf_is("wifi.fail", kind);
+}
 
-void *newt_add_net_open(struct Join *join, bool *stuck) {
+static bool open_session_state(struct Join *join) {
+    request_number = 0;
+    confirm_prompted = false;
+    confirm_queued = false;
+    freeze_refresh = false;
+    epub_bytes = 0;
+    visit_number++;
     if (preview_conf("add-books.battery")) {
         FILE *trace = fopen(preview_path("add-books-radio.txt"), "a");
         if (!trace) abort();
         fputs("open\n", trace);
         fclose(trace);
     }
-    if (scenario("failed")) { freeze_refresh = true; *stuck = radio_stuck(); return NULL; }
+    newt_wifi_fence(1);
+    if (fail_kind("init") || scenario("failed")) return false;
     strcpy(join->ssid, "Newt-7K2Q");
     strcpy(join->password, "fkrwptajzq");
     uint8_t scratch[sizeof join->qr];
@@ -201,13 +213,75 @@ void *newt_add_net_open(struct Join *join, bool *stuck) {
     }
     live = scenario("http");
     if (live) preview_http_open();
+    preview_update_trace("add-books", "open");
+    return true;
+}
+
+void *newt_add_net_open(struct Join *join, bool *stuck) {
+    if (open_session_state(join)) return &req;
+    freeze_refresh = scenario("failed");
+    *stuck = radio_stuck();
+    if (!*stuck) newt_wifi_fence(0);
+    return NULL;
+}
+
+void *newt_add_net_open_a4(struct Join *join, bool *ready, bool *init_failed) {
+    *ready = open_session_state(join);
+    *init_failed = fail_kind("init");
     return &req;
+}
+
+void newt_add_net_close_sockets(void *network) {
+    (void)network;
+    if (live) { preview_http_close(); live = false; }
+}
+
+bool newt_add_net_stop_wifi(void *network) {
+    (void)network;
+    preview_update_trace("add-books", "stop");
+    return !(radio_stuck() || fail_kind("stop"));
+}
+
+bool newt_add_net_clear_config(void *network) {
+    (void)network;
+    preview_update_trace("add-books", "wipe");
+    return !fail_kind("wipe");
+}
+
+bool newt_add_net_deinit_wifi(void *network) {
+    (void)network;
+    preview_update_trace("add-books", "deinit");
+    return !fail_kind("deinit");
+}
+
+bool newt_add_net_destroy_netif(void *network) {
+    (void)network;
+    preview_update_trace("add-books", "destroy");
+    return !fail_kind("netif");
+}
+
+bool newt_add_net_delete_loop(void *network) {
+    (void)network;
+    preview_update_trace("add-books", "delete");
+    return !fail_kind("loop");
+}
+
+void newt_add_net_release(void *network, bool free_object) {
+    (void)network;
+    (void)free_object;
+    if (confirm_key_setting() >= 0) {
+        FILE *file = fopen(preview_path("add-books-confirm-ms.txt"), "w");
+        if (file) { fprintf(file, "%u\n", (unsigned)nb_millis()); fclose(file); }
+        if (!sync_keys()) np_tail(NULL, 1);
+    }
+    freeze_refresh = radio_stuck() || scenario("results") || scenario("idle") || scenario("problems");
 }
 
 bool newt_add_net_close(void *network) {
     (void)network;
     if (radio_stuck()) { freeze_refresh = true; return false; }
-    if (live) preview_http_close();
+    if (live) { preview_http_close(); live = false; }
+    newt_wifi_fence(0);
     if (confirm_key_setting() >= 0) {
         FILE *file = fopen(preview_path("add-books-confirm-ms.txt"), "w");
         if (file) { fprintf(file, "%u\n", (unsigned)nb_millis()); fclose(file); }
@@ -227,10 +301,26 @@ void *newt_add_net_next(void *network) {
         return NULL;
     }
     if (epub_bytes && request_number == 0) {
-        static const uint8_t name[] = "The Small Lantern.epub";
-        req = (struct Request){"/books/names", name, sizeof name - 1, 0, true};
+        static char named[128];
+        const char *override = visit_number == 2 ? preview_conf("add-books.book-name-2") : NULL;
+        if (!override) override = preview_conf("add-books.book-name");
+        const char *chosen = override ? override : "The Small Lantern.epub";
+        size_t len = strlen(chosen);
+        if (len >= sizeof named) abort();
+        memcpy(named, chosen, len + 1);
+        req = (struct Request){"/books/names", (const uint8_t *)named, len, 0, true};
     } else if (epub_bytes && request_number == 1) {
         req = (struct Request){"/books/1", epub, epub_bytes, 0, true};
+    } else if (epub_bytes && request_number == 2 && preview_conf_is("add-books.retry", "1")) {
+        static char named2[128];
+        const char *chosen = preview_conf("add-books.book-name");
+        if (!chosen) chosen = "The Small Lantern.epub";
+        size_t len = strlen(chosen);
+        if (len >= sizeof named2) abort();
+        memcpy(named2, chosen, len + 1);
+        req = (struct Request){"/books/names", (const uint8_t *)named2, len, 0, true};
+    } else if (epub_bytes && request_number == 3 && preview_conf_is("add-books.retry", "1")) {
+        req = (struct Request){"/books/2", epub, epub_bytes, 0, true};
     } else {
         if (confirm_key_setting() >= 0) {
             if (sync_keys()) nb_delay_ms(50);
@@ -276,6 +366,9 @@ int32_t newt_add_net_read(struct Request *req, uint8_t *out, size_t length) {
         return count;
     }
     if (req->body == epub) {
+        if (preview_conf_is("add-books.retry", "1") && request_number == 2 && req->read >= 1024) {
+            return 0;
+        }
         if (scenario("touch") && !played("add-books.body-at")) {
             nb_delay_ms(250);
             return -2;

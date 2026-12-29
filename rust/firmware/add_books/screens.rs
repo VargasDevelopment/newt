@@ -19,9 +19,9 @@ pub enum Screen<'a> {
     Receiving { attempt: &'a Attempt, position: usize, total: usize, added: usize, state: Receiving },
     Finishing(&'a Attempt),
     Results { attempts: &'a [Attempt], idle: bool },
-    /// The Wi-Fi network did not open; the boot restarts on its own.
+    /// The Wi-Fi network did not open; separate-boot targets restart and in-process targets return to Books.
     NoNetwork,
-    /// Charge or Paused before the visit opens; the boot restarts on its own.
+    /// Charge or Paused before the visit opens; separate-boot targets restart and in-process targets return to Books.
     Unstarted(AddBooksPage),
 }
 
@@ -151,7 +151,7 @@ fn no_network(c: &mut UiCanvas<'_>) {
     c.text(LEFT, PAGE_BOTTOM - 43, Some(RESTARTS), 21, false, WIDTH, true);
 }
 
-const RESTARTS: &[u8] = b"Newt restarts to Books.";
+const RESTARTS: &[u8] = newt_core::settings_contract::NETWORK_HELP.add_books_return;
 
 fn results(c: &mut UiCanvas<'_>, attempts: &[Attempt], idle: bool) {
     let mut y = PAGE_BODY_TOP + 2;

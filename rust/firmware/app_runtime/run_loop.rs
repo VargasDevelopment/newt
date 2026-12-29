@@ -157,9 +157,7 @@ fn after_input<'sdk>(
     ui.begin_press(reader);
     if return_to_books {
         wake_mark!(Destination, 2);
-        ui.app.screen = Screen::Library;
-        events.action.begin();
-        reader.work(home, ui, Work::EnterLibrary, logical, events);
+        enter_books(home, ui, reader, logical, events);
     } else if restored {
         wake_mark!(Destination, 1);
         events.action.begin();
@@ -203,21 +201,35 @@ fn after_input<'sdk>(
             reader.close_source(home)?;
             let destination = crate::update_ui::NetworkUi::visit(reading, ui, logical, events)?;
             let home = reading.as_mut().ok_or(Error::Mode)?;
-            if matches!(destination, crate::update_mode::Destination::Home) && can_return_home(ui) {
-                let mut back = HomeReturn::default();
-                back.start();
-                while back.take() {
-                    let result = ui.dispatch(home, reader, logical, Action::Back, false, true, events)?;
-                    back.settle(result.changed, ui.app.screen != Screen::Home);
+            match destination {
+                crate::update_mode::Destination::Home if can_return_home(ui) => {
+                    let mut back = HomeReturn::default();
+                    back.start();
+                    while back.take() {
+                        let result = ui.dispatch(home, reader, logical, Action::Back, false, true, events)?;
+                        back.settle(result.changed, ui.app.screen != Screen::Home);
+                    }
                 }
+                crate::update_mode::Destination::Books => enter_books(home, ui, reader, logical, events),
+                crate::update_mode::Destination::Caller | crate::update_mode::Destination::Home => {}
             }
             reader.note_input(home.bus.board.millis());
             ui.read_info(home, events.action)?;
             paint(home, ui, reader, logical, events, true, false)?;
+            finish_action(events, home);
             #[cfg(feature = "dev-usb")]
             ui.bridge.render_returned(ui.displayed.generation, true);
         }
     }
+}
+
+#[inline(always)]
+fn enter_books<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &mut impl Reader,
+    logical: &mut Frame, events: &mut Events<'_, '_>,
+) {
+    ui.app.screen = Screen::Library;
+    events.action.begin();
+    reader.work(home, ui, Work::EnterLibrary, logical, events);
 }
 
 #[inline(always)]

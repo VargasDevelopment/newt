@@ -49,7 +49,7 @@ BOOT_SECONDS = 60
 WAKE = 'wake'
 # The daily image's embedded sample reaches these two crates.
 DEPENDENCY_FEATURES = ('newt-c3-board/embedded-sample', 'newt-reader-ui/embedded-sample')
-A4_DEPENDENCY_FEATURES = ('newt-input-policy/a4', 'newt-c3-board/a4', 'newt-device-ui/a4', 'newt-tiny-app/a4')
+A4_DEPENDENCY_FEATURES = ('newt-input-policy/a4', 'newt-c3-board/a4', 'newt-device-ui/a4', 'newt-tiny-app/a4', 'newt-native-io/a4')
 
 
 def relocate(text: str) -> str:

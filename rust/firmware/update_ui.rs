@@ -311,6 +311,18 @@ impl<'io, 'sdk> NetworkUi<'io, 'sdk> {
         Some(action)
     }
 
+    /// Release an ignored DEV synthetic press so the USB bridge does not stay
+    /// blocked on an unconsumed ticket after an in-process Add books visit.
+    #[cfg(all(feature = "a4", feature = "dev-usb"))]
+    pub(crate) fn discard_synthetic(&mut self, events: &mut Events<'_, '_>, ticket: u32) {
+        let clock = self.bus.board.monotonic_clock();
+        let connected = self.bus.log.dev_channel(clock, &mut self.link).connected();
+        if events.task.gate().with_pending(|pending|
+            self.bridge.consume_pending(pending, ticket, connected, clock.millis())) {
+            self.bridge.render_returned(self.displayed.generation, false);
+        }
+    }
+
     #[cfg(feature = "dev-usb")]
     fn acknowledge(&mut self, view: &UpdateView<'_>, logical: Option<&Frame>, events: &mut Events<'_, '_>, ticket: u32) -> Result<bool, HardwareError> {
         let clock = self.bus.board.monotonic_clock();

@@ -36,6 +36,11 @@ struct Network {
     bool loop = false;
     bool initialized = false;
     bool running = false;
+#if FREEINK_DEVICE_EEGO_A4
+    bool configured = false;
+    bool sta = false;
+    bool init_failed = false;
+#endif
 };
 
 char letter() {
@@ -58,7 +63,13 @@ bool open(Network &net, Join &join) {
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     init.nvs_enable = 0;
     net.initialized = esp_wifi_init(&init) == ESP_OK;
-    if (!net.initialized || esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK) return false;
+    if (!net.initialized) {
+#if FREEINK_DEVICE_EEGO_A4
+        net.init_failed = true;
+#endif
+        return false;
+    }
+    if (esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK) return false;
     phy_bbpll_en_usb(true);
     // Unassociated station mode supplies RF entropy before either secret leaves RAM.
     if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || salamander::start_wifi() != ESP_OK) return false;
@@ -76,8 +87,11 @@ bool open(Network &net, Join &join) {
     config.ap.channel = 1;
     config.ap.authmode = WIFI_AUTH_WPA2_PSK;
     config.ap.max_connection = 1;
-    const bool configured = esp_wifi_set_mode(WIFI_MODE_AP) == ESP_OK
-        && esp_wifi_set_config(WIFI_IF_AP, &config) == ESP_OK;
+    const bool mode_ok = esp_wifi_set_mode(WIFI_MODE_AP) == ESP_OK;
+#if FREEINK_DEVICE_EEGO_A4
+    if (mode_ok) net.configured = true;
+#endif
+    const bool configured = mode_ok && esp_wifi_set_config(WIFI_IF_AP, &config) == ESP_OK;
     mbedtls_platform_zeroize(&config, sizeof(config));
     if (!configured || salamander::start_wifi() != ESP_OK) return false;
     net.running = true;
@@ -88,9 +102,18 @@ bool open(Network &net, Join &join) {
     local.sin_family = AF_INET;
     local.sin_port = htons(80);
     local.sin_addr.s_addr = address.ip.addr;
+#if FREEINK_DEVICE_EEGO_A4
+    const int reuse = 1;
+    return net.listener >= 0
+        && setsockopt(net.listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == 0
+        && lwip_fcntl(net.listener, F_SETFL, O_NONBLOCK) == 0
+        && bind(net.listener, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) == 0
+        && listen(net.listener, 3) == 0;
+#else
     return net.listener >= 0 && lwip_fcntl(net.listener, F_SETFL, O_NONBLOCK) == 0
         && bind(net.listener, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) == 0
         && listen(net.listener, 3) == 0;
+#endif
 }
 
 bool configure_stream(int fd) {
@@ -136,6 +159,91 @@ bool send_all(int fd, const void *data, size_t length) {
 }
 }
 
+#if FREEINK_DEVICE_EEGO_A4
+extern "C" void newt_add_net_close_sockets(Network *network) {
+    close_stream(network->request);
+    if (network->listener >= 0) {
+        close(network->listener);
+        network->listener = -1;
+    }
+}
+
+extern "C" bool newt_add_net_stop_wifi(Network *network) {
+    if (!network->running) return true;
+#ifdef NEWT_DEV_ADD_BOOKS_STA
+    if (network->sta) (void)esp_wifi_disconnect();
+#endif
+    const bool stopped = esp_wifi_stop() == ESP_OK;
+    if (stopped) network->running = false;
+    return stopped;
+}
+
+extern "C" bool newt_add_net_clear_config(Network *network) {
+    if (!network->initialized || !network->configured) return true;
+    wifi_config_t empty{};
+#ifdef NEWT_DEV_ADD_BOOKS_STA
+    const wifi_interface_t iface = network->sta ? WIFI_IF_STA : WIFI_IF_AP;
+#else
+    const wifi_interface_t iface = WIFI_IF_AP;
+#endif
+    if (iface == WIFI_IF_AP) {
+        empty.ap.channel = 1;
+        empty.ap.authmode = WIFI_AUTH_OPEN;
+        empty.ap.max_connection = 1;
+    }
+    const bool cleared = esp_wifi_set_config(iface, &empty) == ESP_OK;
+    mbedtls_platform_zeroize(&empty, sizeof(empty));
+    if (cleared) network->configured = false;
+    return cleared;
+}
+
+extern "C" bool newt_add_net_deinit_wifi(Network *network) {
+    if (!network->initialized) return true;
+    const bool deinitialized = esp_wifi_deinit() == ESP_OK;
+    if (deinitialized) network->initialized = false;
+    return deinitialized;
+}
+
+extern "C" bool newt_add_net_destroy_netif(Network *network) {
+    if (network->ap) {
+        esp_netif_destroy_default_wifi(network->ap);
+        network->ap = nullptr;
+    }
+#ifdef NEWT_DEV_ADD_BOOKS_STA
+    const char *ifkey = network->sta ? "WIFI_STA_DEF" : "WIFI_AP_DEF";
+#else
+    const char *ifkey = "WIFI_AP_DEF";
+#endif
+    return esp_netif_get_handle_from_ifkey(ifkey) == nullptr;
+}
+
+extern "C" bool newt_add_net_delete_loop(Network *network) {
+    if (!network->loop) return true;
+    const bool deleted = esp_event_loop_delete_default() == ESP_OK;
+    if (deleted) network->loop = false;
+    return deleted;
+}
+
+extern "C" void newt_add_net_release(Network *network, bool free_object) {
+    if (free_object) {
+        mbedtls_platform_zeroize(network, sizeof(*network));
+        delete network;
+    } else {
+        mbedtls_platform_zeroize(&network->request, sizeof(network->request));
+    }
+}
+
+extern "C" Network *newt_add_net_open_a4(Join *join, bool *ready, bool *init_failed) {
+    *ready = false;
+    *init_failed = false;
+    auto *network = new(std::nothrow) Network{};
+    if (!network) return nullptr;
+    newt_wifi_fence(1);
+    *ready = open(*network, *join);
+    *init_failed = network->init_failed;
+    return network;
+}
+#else
 // False means the radio did not stop. Only a chip restart recovers it, and the
 // caller owns that restart so the panel powers off first. Teardown stops here.
 extern "C" bool newt_add_net_close(Network *network) {
@@ -160,6 +268,7 @@ extern "C" Network *newt_add_net_open(Join *join, bool *stuck) {
     *stuck = !newt_add_net_close(network);
     return nullptr;
 }
+#endif
 
 #ifdef NEWT_DEV_ADD_BOOKS_STA
 #include <atomic>
@@ -178,6 +287,9 @@ void sta_event_cb(void *arg, esp_event_base_t base, int32_t id, void *data) {
 }
 bool open_sta(Network &net, const uint8_t *ssid, size_t ssid_len, const uint8_t *pass, size_t pass_len,
               Join &join, char *ip_out, size_t ip_cap) {
+#if FREEINK_DEVICE_EEGO_A4
+    net.sta = true;
+#endif
     net.loop = esp_event_loop_create_default() == ESP_OK;
     if (!net.loop || esp_netif_init() != ESP_OK) return false;
     net.ap = esp_netif_create_default_wifi_sta();
@@ -185,7 +297,13 @@ bool open_sta(Network &net, const uint8_t *ssid, size_t ssid_len, const uint8_t 
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     init.nvs_enable = 0;
     net.initialized = esp_wifi_init(&init) == ESP_OK;
-    if (!net.initialized || esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK) return false;
+    if (!net.initialized) {
+#if FREEINK_DEVICE_EEGO_A4
+        net.init_failed = true;
+#endif
+        return false;
+    }
+    if (esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK) return false;
     phy_bbpll_en_usb(true);
     StaSync sync{};
     if (esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, sta_event_cb, &sync) != ESP_OK) return false;
@@ -201,8 +319,11 @@ bool open_sta(Network &net, const uint8_t *ssid, size_t ssid_len, const uint8_t 
     }
     std::memcpy(config.sta.ssid, ssid, ssid_len);
     std::memcpy(config.sta.password, pass, pass_len);
-    bool ok = esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK
-        && esp_wifi_set_config(WIFI_IF_STA, &config) == ESP_OK;
+    const bool mode_ok = esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK;
+#if FREEINK_DEVICE_EEGO_A4
+    if (mode_ok) net.configured = true;
+#endif
+    bool ok = mode_ok && esp_wifi_set_config(WIFI_IF_STA, &config) == ESP_OK;
     mbedtls_platform_zeroize(&config, sizeof(config));
     if (ok) {
         ok = salamander::start_wifi() == ESP_OK;
@@ -230,11 +351,35 @@ bool open_sta(Network &net, const uint8_t *ssid, size_t ssid_len, const uint8_t 
     local.sin_family = AF_INET;
     local.sin_port = htons(80);
     local.sin_addr.s_addr = info.ip.addr;
+#if FREEINK_DEVICE_EEGO_A4
+    const int reuse = 1;
+    return net.listener >= 0
+        && setsockopt(net.listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == 0
+        && lwip_fcntl(net.listener, F_SETFL, O_NONBLOCK) == 0
+        && bind(net.listener, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) == 0
+        && listen(net.listener, 3) == 0;
+#else
     return net.listener >= 0 && lwip_fcntl(net.listener, F_SETFL, O_NONBLOCK) == 0
         && bind(net.listener, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) == 0
         && listen(net.listener, 3) == 0;
+#endif
 }
 }
+#if FREEINK_DEVICE_EEGO_A4
+extern "C" Network *newt_add_net_open_sta_a4(const uint8_t *ssid, size_t ssid_len,
+                                             const uint8_t *pass, size_t pass_len,
+                                             Join *join, char *ip_out, size_t ip_cap,
+                                             bool *ready, bool *init_failed) {
+    *ready = false;
+    *init_failed = false;
+    auto *network = new(std::nothrow) Network{};
+    if (!network) return nullptr;
+    newt_wifi_fence(1);
+    *ready = open_sta(*network, ssid, ssid_len, pass, pass_len, *join, ip_out, ip_cap);
+    *init_failed = network->init_failed;
+    return network;
+}
+#else
 extern "C" Network *newt_add_net_open_sta(const uint8_t *ssid, size_t ssid_len,
                                           const uint8_t *pass, size_t pass_len,
                                           Join *join, char *ip_out, size_t ip_cap,
@@ -246,6 +391,7 @@ extern "C" Network *newt_add_net_open_sta(const uint8_t *ssid, size_t ssid_len,
     *stuck = !newt_add_net_close(network);
     return nullptr;
 }
+#endif
 #endif
 
 extern "C" Request *newt_add_net_next(Network *network) {

@@ -220,7 +220,8 @@ def add_books_start(firmware):
         taps = ((112, 658), (120, 250), (200, 680))
         (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in (panel_tap(*tap) for tap in taps)))
         reason, remaining = rust_preview.boot(firmware, world, [10, 11, 12], "power-on")
-        assert reason == "restart" and not remaining, "Add books Start row did not restart"
+        opened = (world / "add-books-radio.txt").read_text() if (world / "add-books-radio.txt").exists() else ""
+        assert reason == "freeze" and not remaining and opened == "open\n", "Add books Start row did not start"
 
 
 def no_card_open(firmware):
@@ -234,7 +235,7 @@ def no_card_open(firmware):
 
 
 CONFIRM_ROWS = (
-    ("Add books Start", add_books_start, "Start row did not restart"),
+    ("Add books Start", add_books_start, "Start row did not start"),
     ("no-card Open", no_card_open, "Open row did not open"),
     ("summary Next", setup_summary, "summary did not move on"),
     ("Update Install", update_confirm_install, "Install row did not install"),

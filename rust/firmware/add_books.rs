@@ -2,23 +2,24 @@
 //! Card, display and page requests stay on the update UI task.
 use core::{cell::RefCell, ffi::CStr, fmt::Write};
 #[cfg(not(feature = "a4"))]
-use newt_c3_board::{Board, hardware::HardwareReader};
-#[cfg(feature = "a4")]
-use newt_c3_board::Board;
+use newt_c3_board::hardware::HardwareReader;
 use newt_core::{
     add_books::{self, Admission, CardError, CommitStep, Outcome, Sha256, Visit},
-    frame::{Frame, INPUT_CAPS}, library_name::FILENAME_BYTES, update_mode_request::UpdateModeRequest,
+    frame::{Frame, INPUT_CAPS}, library_name::FILENAME_BYTES,
     wifi_network_store::workflow::NativeWipe, zip_container::Status,
 };
 use newt_native_io::{add_books::FatCard, add_books_network as http};
-#[cfg(feature = "dev-usb")]
-use newt_native_io::add_books::disk_retries;
 use newt_phased_reader::{imported_revision::RevisionHasher, phase_storage::{BANK_BYTES, Storage}};
 use newt_device_ui::device_copy;
-use crate::{app_image::Events, reader_hash::MbedHasher, update_ui::{ModeUi, TouchContinuity}, wifi_secrets::Wipe};
+use crate::{app_image::Events, reader_hash::MbedHasher, update_ui::{NetworkUi, TouchContinuity}, wifi_secrets::Wipe};
 mod screens;
-use http::{Network, Received, Request};
+mod visit;
+use http::{Received, Request};
 use screens::Screen;
+#[cfg(not(feature = "a4"))]
+pub(crate) use visit::run;
+#[cfg(feature = "a4")]
+pub(crate) use visit::run_visit;
 
 const HOST: &[u8] = b"192.168.4.1";
 const ORIGIN: &[u8] = b"http://192.168.4.1";
@@ -230,7 +231,7 @@ impl Session {
         request.reply(c"200 OK", c"text/html; charset=utf-8", &bytes);
     }
 
-    fn request(&mut self, request: &Request, panel: &mut Panel<'_, '_, '_, '_>) -> bool {
+    fn request(&mut self, request: &Request, panel: &mut Panel<'_, '_, '_, '_, '_>) -> bool {
         #[cfg(feature = "dev-add-books-sta")]
         if request.post() && request.path() == b"/dev/done" {
             request.json(br#"{"ok":true}"#);
@@ -338,7 +339,7 @@ impl Session {
         stopped
     }
 
-    fn preflight(&mut self, request: &Request, panel: &mut Panel<'_, '_, '_, '_>) {
+    fn preflight(&mut self, request: &Request, panel: &mut Panel<'_, '_, '_, '_, '_>) {
         if let Some(issue) = panel.upload_blocked() {
             Receipt::Battery(issue).reply(request);
             #[cfg(feature = "a4")]
@@ -378,8 +379,11 @@ impl Session {
         request.json(&row.bytes[..row.length]);
     }
 }
+impl Session {
+    fn wipe_token(&mut self) { Wipe.wipe(&mut self.token); }
+}
 impl Drop for Session {
-    fn drop(&mut self) { Wipe.wipe(&mut self.token); }
+    fn drop(&mut self) { self.wipe_token(); }
 }
 
 fn request_index(path: &[u8], prefix: &[u8], count: usize) -> Option<usize> {
@@ -417,11 +421,11 @@ fn reply_outcome(request: &Request, outcome: Outcome) {
     request.json(&row.bytes[..row.length]);
 }
 
-struct Panel<'a, 'sdk, 'events, 'task> {
-    ui: &'a mut ModeUi<'sdk>,
+struct Panel<'a, 'io, 'sdk, 'events, 'task> {
+    ui: &'a mut NetworkUi<'io, 'sdk>,
     frame: &'a mut Frame,
     events: &'a mut Events<'events, 'task>,
-    join: http::Join,
+    join: &'a mut http::Join,
     last_activity: u32,
     exit: bool,
     home_requested: [bool; INPUT_CAPS.touch.is_some() as usize],
@@ -430,9 +434,11 @@ struct Panel<'a, 'sdk, 'events, 'task> {
     low_battery: bool,
     #[cfg(feature = "a4")]
     shown_join_battery: (bool, u16),
+    #[cfg(feature = "a4")]
+    paint_failed: bool,
 }
 
-impl Panel<'_, '_, '_, '_> {
+impl Panel<'_, '_, '_, '_, '_> {
     fn home_requested(&self) -> bool { self.home_requested.first() == Some(&true) }
 
     fn now(&mut self) -> u32 { self.ui.bus.board.millis() }
@@ -463,8 +469,8 @@ impl Panel<'_, '_, '_, '_> {
         self.low_battery
     }
 
-    /// The next press or tap. On touch devices every action this boot takes
-    /// repaints or restarts, so touch waits for that page instead of resuming.
+    /// The next press or tap. On touch devices every action this visit takes
+    /// repaints, leaves, or restarts, so touch waits for that page instead of resuming.
     fn next_action(&mut self) -> Option<newt_core::app::Action> {
         if self.home_requested() { return None; }
         let action = self.press().or_else(|| {
@@ -485,7 +491,16 @@ impl Panel<'_, '_, '_, '_> {
     fn press(&mut self) -> Option<newt_core::app::Action> {
         use newt_core::app::Action;
         while let Some(item) = self.events.queue.try_receive() {
-            let newt_input_policy::native::QueueItem::Physical(event) = item else { continue; };
+            let event = match item {
+                newt_input_policy::native::QueueItem::Physical(event) => event,
+                newt_input_policy::native::QueueItem::Synthetic { ticket, .. } => {
+                    #[cfg(all(feature = "a4", feature = "dev-usb"))]
+                    self.ui.discard_synthetic(self.events, ticket);
+                    #[cfg(not(all(feature = "a4", feature = "dev-usb")))]
+                    let _ = ticket;
+                    continue;
+                }
+            };
             let action = self.events.control.consume_physical(event, newt_input_policy::Screen::Other);
             self.mark_active();
             use newt_input_policy::{Action as Key, Consumption::Action as Press};
@@ -499,8 +514,16 @@ impl Panel<'_, '_, '_, '_> {
         None
     }
 
+    fn record_paint(&mut self, result: Result<(), newt_c3_board::Error>) {
+        #[cfg(feature = "a4")]
+        if result.is_err() { self.paint_failed = true; }
+        #[cfg(not(feature = "a4"))]
+        let _ = result;
+    }
+
     fn show(&mut self, screen: &Screen<'_>, radio_on: bool, continuity: TouchContinuity) {
-        let _ = self.ui.paint_page(self.frame, radio_on, self.events.control, continuity, false, screen);
+        let result = self.ui.paint_page(self.frame, radio_on, self.events.control, continuity, false, screen);
+        self.record_paint(result);
     }
 
     fn show_join(&mut self, added: usize) {
@@ -508,8 +531,9 @@ impl Panel<'_, '_, '_, '_> {
         self.confirming = false;
         // Not `show`: `Screen::Join` borrows `self.join`, and a copy would leave
         // the password on the stack.
-        let _ = self.ui.paint_page(self.frame, true, self.events.control, TouchContinuity::Retire, false,
-            &Screen::Join { join: &self.join, added });
+        let result = self.ui.paint_page(self.frame, true, self.events.control, TouchContinuity::Retire, false,
+            &Screen::Join { join: self.join, added });
+        self.record_paint(result);
         #[cfg(feature = "a4")]
         {
             self.shown_join_battery = self.ui.battery_display();
@@ -521,8 +545,9 @@ impl Panel<'_, '_, '_, '_> {
         let current = self.ui.battery_display();
         if current != self.shown_join_battery {
             // Same Join page with updated status bar; preserve touch continuity.
-            let _ = self.ui.paint_page(self.frame, true, self.events.control, TouchContinuity::Preserve, false,
-                &Screen::Join { join: &self.join, added });
+            let result = self.ui.paint_page(self.frame, true, self.events.control, TouchContinuity::Preserve, false,
+                &Screen::Join { join: self.join, added });
+            self.record_paint(result);
             self.shown_join_battery = current;
         }
     }
@@ -630,131 +655,54 @@ impl Panel<'_, '_, '_, '_> {
     }
 }
 
-#[inline(never)]
-pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_, '_>,
-    state: &mut crate::update_state::State,
-    #[cfg(feature = "dev-add-books-sta")] sdk: &mut crate::update_native::Sdk,
-) -> ! {
-    ui.begin_modality();
-    let mut idle = false;
-    let mounted = ui.bus.board.mount_add_books_card().is_ok();
-    #[cfg(feature = "dev-add-books-sta")]
-    let mut choice = newt_core::wifi_network_store::workflow::WifiChoice::default();
-    #[cfg(feature = "dev-add-books-sta")]
-    let mut password = crate::wifi_secrets::SecretBytes::<64>::empty();
-    if mounted {
-        // This borrows the existing mount so restoring the clock never
-        // prepares folders before a transfer.
-        state.restore_clock(&mut ui.bus.board, &mut ui.clock);
-        #[cfg(feature = "dev-add-books-sta")]
-        state.restore(&mut ui.bus.board, &mut choice, Some(&mut password), sdk);
-    }
-    ui.begin_clock();
-    let healthy = mounted && check_card();
-    #[cfg(feature = "a4")]
-    let powered = healthy && ui.read_battery_percent().is_some_and(|percentage| percentage >= START_CHARGE);
-    #[cfg(not(feature = "a4"))]
-    let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader());
-    #[cfg(feature = "dev-add-books-sta")]
-    let mut ip_buf = [0u8; 24];
-    let mut join = http::Join::EMPTY;
-    // SAFETY: this is the dedicated Wi-Fi boot after the SDK constructors ran.
-    #[cfg(not(feature = "dev-add-books-sta"))]
-    let session = if powered { unsafe { Network::open(&mut join) } } else { Ok(None) };
-    #[cfg(feature = "dev-add-books-sta")]
-    let session = if powered {
-        let opened = if choice.saved {
-            let ssid = CStr::from_bytes_until_nul(&choice.name).map_or(b"".as_slice(), CStr::to_bytes);
-            let pass_len = newt_core::wifi_network_store::workflow::Secret::size(&password);
-            let pass = &newt_core::wifi_network_store::workflow::Secret::bytes(&password)[..pass_len];
-            // SAFETY: dedicated Wi-Fi boot after SDK constructors; ssid, pass, and ip_buf
-            // are valid local slices for the duration of the synchronous STA connect call.
-            unsafe { Network::open_sta(ssid, pass, &mut join, &mut ip_buf) }
-        } else {
-            // SAFETY: this is the dedicated Wi-Fi boot after the SDK constructors ran.
-            unsafe { Network::open(&mut join) }
-        };
-        newt_core::wifi_network_store::workflow::Secret::clear(&mut password, &Wipe);
-        opened
-    } else {
-        newt_core::wifi_network_store::workflow::Secret::clear(&mut password, &Wipe);
-        Ok(None)
-    };
-    let Ok(session) = session else { restart(false, &mut ui.bus.board) };
-    let home_requested = if let Some(mut network) = session {
-        sweep_incoming();
-        #[cfg(not(feature = "dev-add-books-sta"))]
-        let mut session = Session::new();
-        #[cfg(feature = "dev-add-books-sta")]
-        let mut session = {
-            let ip = CStr::from_bytes_until_nul(&ip_buf).map_or(b"".as_slice(), CStr::to_bytes);
-            let _ = writeln!(ui.bus.log, "ADD_BOOKS_STA ip={}", core::str::from_utf8(ip).unwrap_or(""));
-            Session::new(ip)
-        };
-        let last_activity = ui.bus.board.millis();
-        let mut panel = Panel { ui, frame, events, join, last_activity, exit: false, confirming: false,
-            home_requested: Default::default(),
-            last_battery_poll: last_activity, low_battery: false,
-            #[cfg(feature = "a4")]
-            shown_join_battery: (false, 0) };
-        panel.show_join(0);
-        loop {
-            if panel.reader_leaves(false) { break; }
-            if panel.idle() { idle = true; break; }
-            if let Some(request) = network.next() {
-                if panel.idle() { idle = true; break; }
-                if session.request(&request, &mut panel) { idle = panel.idle(); break; }
-            }
-        }
-        if network.close().is_err() { restart(panel.home_requested(), &mut panel.ui.bus.board) }
-        panel.ui.bus.board.unmount_add_books_card();
-        #[cfg(feature = "dev-usb")]
-        {
-            let (read_retries, write_retries) = disk_retries();
-            let _ = writeln!(panel.ui.bus.log, "Newt add books: added {}, sd-retries {}/{}",
-                session.added(), read_retries, write_retries);
-        }
-        Wipe.wipe(&mut panel.join.password);
-        Wipe.wipe(&mut panel.join.qr);
-        panel.frame.fill(0);
-        if !panel.home_requested() {
-            panel.show(&Screen::Results { attempts: &session.attempts[..session.count], idle }, false, TouchContinuity::Retire);
-            wait_for_books(&mut panel, idle);
-        }
-        panel.home_requested()
-    } else {
-        if mounted {
-            ui.bus.board.unmount_add_books_card();
-        }
-        use newt_library_current_ui::AddBooksPage;
-        let screen = match (powered, healthy) {
-            (true, _) => Screen::NoNetwork,
-            (false, true) => Screen::Unstarted(AddBooksPage::Charge),
-            (false, false) => Screen::Unstarted(AddBooksPage::Paused),
-        };
-        let _ = ui.paint_page(frame, false, events.control, TouchContinuity::Retire, false, &screen);
-        crate::app_power::delay_ms(if powered { 5000 } else { 3500 });
-        false
-    };
-    restart(home_requested, &mut ui.bus.board)
+#[cfg(feature = "a4")]
+#[inline(always)]
+fn lower_flash_fence() {
+    // SAFETY: called from `visit::teardown` only after radio stop and Wi-Fi deinit.
+    unsafe { newt_c3_board::wifi_station::fence(false) };
 }
 
-fn wait_for_books(panel: &mut Panel<'_, '_, '_, '_>, idle: bool) {
-    let started = panel.now();
-    let wait = if idle { 5000 } else { IDLE_MS };
-    while panel.now().wrapping_sub(started) < wait {
-        if panel.next_action().is_some() || panel.home_requested() { break; }
-        crate::app_power::delay_ms(25);
-    }
+#[cfg(feature = "a4")]
+#[inline(always)]
+fn flash_fenced() -> bool {
+    // SAFETY: read-only serialized flash-fence status leaf.
+    unsafe { newt_c3_board::wifi_station::fenced() }
 }
 
-/// B/W pages leave the panel booster on. Power it off and deep-sleep it before
-/// the chip resets, even by abort; a failing panel never blocks the restart.
-fn restart(home_requested: bool, board: &mut Board<'_>) -> ! {
-    let _ = board.panel_sleep();
-    if !home_requested && crate::update_boot::request(board, UpdateModeRequest::BooksAfterAddBooks).is_err() {
-        crate::app_power::stop();
-    }
-    board.restart();
-    crate::app_power::stop()
+#[cfg(not(feature = "a4"))]
+#[inline(always)]
+fn open_network(join: &mut http::Join) -> Result<Option<http::Network>, http::Stuck> {
+    // SAFETY: dedicated Wi-Fi boot after the SDK constructors ran.
+    unsafe { http::Network::open(join) }
+}
+
+#[cfg(all(not(feature = "a4"), feature = "dev-add-books-sta"))]
+#[inline(always)]
+fn open_network_sta(
+    ssid: &[u8],
+    pass: &[u8],
+    join: &mut http::Join,
+    ip_buf: &mut [u8; 24],
+) -> Result<Option<http::Network>, http::Stuck> {
+    // SAFETY: dedicated Wi-Fi boot; slices and output buffer live for synchronous connect.
+    unsafe { http::Network::open_sta(ssid, pass, join, ip_buf) }
+}
+
+#[cfg(feature = "a4")]
+#[inline(always)]
+fn open_network_a4(join: &mut http::Join) -> http::OpenResult {
+    // SAFETY: exclusive in-process S3 visit; partial handles return to `visit::teardown`.
+    unsafe { http::Network::open_a4(join) }
+}
+
+#[cfg(all(feature = "a4", feature = "dev-add-books-sta"))]
+#[inline(always)]
+fn open_network_sta_a4(
+    ssid: &[u8],
+    pass: &[u8],
+    join: &mut http::Join,
+    ip_buf: &mut [u8; 24],
+) -> http::OpenResult {
+    // SAFETY: exclusive in-process S3 visit; local slices live for synchronous connect.
+    unsafe { http::Network::open_sta_a4(ssid, pass, join, ip_buf) }
 }

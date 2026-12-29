@@ -50,7 +50,8 @@ impl<'sdk> Application<'sdk> {
                     #[cfg(feature = "dev-usb")] facts,
                 };
                 match crate::update_entry::enter_update_mode(&mut exit, UpdateModeRequest::AddBooks, "Add books") {
-                    Ok(_) => self.library.add_books_page = Some(AddBooksPage::SaveUnconfirmed),
+                    Ok(true) => self.library.add_books_page = None,
+                    Ok(false) => self.library.add_books_page = Some(AddBooksPage::SaveUnconfirmed),
                     Err(_) => crate::app_power::stop(),
                 }
             }

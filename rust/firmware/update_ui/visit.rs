@@ -32,14 +32,25 @@ impl<'io, 'sdk> NetworkUi<'io, 'sdk> {
         ui.displayed.valid = false;
         ui.trace_heap("start")?;
         let mut sdk = Sdk::for_visit(&ui.bus.board);
-        // Only empty secret fields move. The filled view stays in one allocation.
-        let mut view = Fixed::try_new_with(|| update_runtime::empty_view(newt_c3_board::image::running_image_version()))
-            .ok_or(newt_c3_board::Error::Mode)?;
-        let destination = update_mode::run_started(&mut ui, &mut state, &mut view, logical, &mut sdk,
-            events, request, card_ready, &mut crate::update_online_runtime::Online);
+        let destination = if request == newt_core::update_mode_request::UpdateModeRequest::AddBooks {
+            crate::add_books::run_visit(
+                &mut ui, logical, events,
+                #[cfg(feature = "dev-add-books-sta")] &mut state,
+                #[cfg(feature = "dev-add-books-sta")] &mut sdk,
+            )
+        } else {
+            // Only empty secret fields move. The filled view stays in one allocation.
+            let mut view = Fixed::try_new_with(|| update_runtime::empty_view(newt_c3_board::image::running_image_version()))
+                .ok_or(newt_c3_board::Error::Mode)?;
+            update_mode::run_started(&mut ui, &mut state, &mut view, logical, &mut sdk,
+                events, request, card_ready, &mut crate::update_online_runtime::Online)
+        };
         ui.displayed.invalidate_touch(events.control);
         // A private network frame must never become the reader's last good frame.
         ui.displayed.valid = false;
+        // Restore a card unmounted by the visit (e.g. Add books -> Home) so Home's
+        // cover load sees the mounted volume; a missing card stays unmounted safely.
+        let _ = ui.bus.board.ensure_sd_mounted();
         home.nvs = state.nvs;
         home.card = state.card;
         home.facts = state.facts;
