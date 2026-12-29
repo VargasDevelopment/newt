@@ -19,19 +19,34 @@ extern void preview_advance(uint32_t ms);
 extern int newt_hub_certificate(const void *, int (*)(void *, void *, int, uint32_t *),
                                 void *, void *, int, uint32_t *, const uint8_t *, size_t);
 
+/* "hub.local=HOST:PORT" adds a self-hosted Hub, served at "hub.port" with the
+ * key in hub-leaf.der. Newt Hub itself is then unreachable. */
+static bool local_hub(const uint8_t *host, size_t length, uint16_t port) {
+    const char *local = preview_conf("hub.local");
+    char name[300];
+    snprintf(name, sizeof name, "%.*s:%u", (int)length, (const char *)host, port);
+    return local && !strcmp(local, name);
+}
+
 struct link {
     const void *hook;
     int fd;
     const char *reply;
     bool stalled;
+    bool local;
 };
 
 void *nhub_open(const uint8_t *host, size_t length, uint16_t port, const void *hook) {
     const char *name = "hub.example.com";
-    if (port != 443 || length != strlen(name) || memcmp(host, name, length)) return NULL;
+    FILE *opened = fopen(preview_path("hub-opened.txt"), "a");
+    if (!opened) return NULL;
+    fprintf(opened, "%.*s:%u\n", (int)length, (const char *)host, port);
+    fclose(opened);
+    const bool local = local_hub(host, length, port);
+    if (!local && (port != 443 || length != strlen(name) || memcmp(host, name, length))) return NULL;
     if (!preview_conf("hub.port")) return NULL;
     struct link *link = calloc(1, sizeof *link);
-    if (link) { link->hook = hook; link->fd = -1; }
+    if (link) { link->hook = hook; link->fd = -1; link->local = local; }
     return link;
 }
 
@@ -49,8 +64,17 @@ int nhub_connect(struct link *link, int left) {
     (void)left;
     if (preview_conf_is("hub.reply", "dns-fail")) return -3;
     uint32_t flags = 0;
-    const uint8_t spki[] = "preview leaf";
-    if (newt_hub_certificate(link->hook, bundle, NULL, NULL, 0, &flags, spki, sizeof spki) || flags)
+    uint8_t spki[256] = "preview leaf";
+    size_t spki_length = sizeof "preview leaf";
+    if (link->local) {
+        FILE *leaf = fopen(preview_path("hub-leaf.der"), "rb");
+        if (!leaf) return -3;
+        spki_length = fread(spki, 1, sizeof spki, leaf);
+        fclose(leaf);
+    } else if (preview_conf("hub.local")) {
+        return -3;
+    }
+    if (newt_hub_certificate(link->hook, bundle, NULL, NULL, 0, &flags, spki, spki_length) || flags)
         return -4;
     if (!preview_conf_is("hub.reply", "accepted")) return 0;
     long port = preview_conf_long("hub.port", 0);

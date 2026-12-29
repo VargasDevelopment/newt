@@ -46,16 +46,26 @@ def pending(world):
     return word if word ^ check == 0xFFFFFFFF else None
 
 
+def leaf_key(directory, host):
+    """The server certificate's public key, as TLS shows it and as a pin hashes it."""
+    pem = subprocess.run(['openssl', 'x509', '-in', str(directory / f'{host}.pem'), '-noout', '-pubkey'],
+                         check=True, capture_output=True).stdout
+    return subprocess.run(['openssl', 'pkey', '-pubin', '-outform', 'DER'], input=pem, check=True,
+                          capture_output=True).stdout
+
+
 @contextmanager
-def local_hub(server, directory):
+def local_hub(server, directory, host=HOST, origin=ORIGIN):
+    """A disposable Hub. The default stands in for Newt Hub, whose files say
+    `ca`; any other origin keeps the pin its server wrote."""
     with socket.socket() as reservation:
         reservation.bind(('127.0.0.1', 0))
         port = reservation.getsockname()[1]
     script = hub_inputs.pin_checkout(rust_preview.ROOT) / 'tools/dev-tls.sh'
-    subprocess.run(['sh', script, directory, HOST], check=True, timeout=10)
+    subprocess.run(['sh', script, directory, host], check=True, timeout=10)
     db = directory / 'hub.sqlite'
-    argv = [str(server), '--origin', ORIGIN, '--bind', f'127.0.0.1:{port}', '--cert', f'{HOST}.pem',
-            '--key', f'{HOST}.key', '--db', str(db)]
+    argv = [str(server), '--origin', origin, '--bind', f'127.0.0.1:{port}', '--cert', f'{host}.pem',
+            '--key', f'{host}.key', '--db', str(db)]
     with subprocess.Popen(argv, cwd=directory, stderr=subprocess.PIPE, text=True) as process:
         try:
             assert select.select([process.stderr], [], [], 5)[0], 'local Hub did not start'
@@ -67,7 +77,8 @@ def local_hub(server, directory):
                                capture_output=True, timeout=10)
                 source = directory / 'newt-sync.txt'
                 lines = source.read_text().splitlines()
-                lines[3] = 'ca'
+                if origin == ORIGIN:
+                    lines[3] = 'ca'
                 card.write_text('\n'.join(lines) + '\n')
                 source.unlink()
 

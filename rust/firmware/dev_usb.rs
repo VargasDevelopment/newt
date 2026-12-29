@@ -15,6 +15,8 @@ mod types;
 #[path = "dev_usb/transport.rs"]
 mod transport;
 pub use panel::{PanelOutcome, PanelRing, PanelToken};
+#[cfg(all(feature = "dev-usb", feature = "hub"))]
+pub use types::HubPart;
 pub use types::{ButtonEvent, Channel, Device, Diagnostics, Status};
 use newt_core::wire::crc32;
 use core::fmt::Write as _;

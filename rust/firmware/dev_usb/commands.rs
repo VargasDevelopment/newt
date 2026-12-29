@@ -18,6 +18,21 @@ fn button(name: &str) -> Option<u8> {
     }
 }
 
+#[cfg(all(feature = "dev-usb", feature = "touch-ui"))]
+macro_rules! touch_cap { () => { ",touch" }; }
+#[cfg(not(all(feature = "dev-usb", feature = "touch-ui")))]
+macro_rules! touch_cap { () => { "" }; }
+
+#[cfg(feature = "dev-usb-sd-maint")]
+macro_rules! sdmaint_cap { () => { ",sdmaint" }; }
+#[cfg(not(feature = "dev-usb-sd-maint"))]
+macro_rules! sdmaint_cap { () => { "" }; }
+
+#[cfg(all(feature = "dev-usb", feature = "hub"))]
+macro_rules! hub_cap { () => { ",hubstate" }; }
+#[cfg(not(all(feature = "dev-usb", feature = "hub")))]
+macro_rules! hub_cap { () => { "" }; }
+
 impl Bridge {
     pub(super) fn command(&mut self, device: &mut dyn Device, build: &str, now: u32) {
         // RX admits printable ASCII only; token references end before any reply
@@ -76,6 +91,16 @@ impl Bridge {
         #[cfg(feature = "hub-adoption-bench")]
         if count == 6 && tokens[4] == "ROSTER" {
             self.roster_chunk(id, number(tokens[5]), device);
+            return;
+        }
+        #[cfg(all(feature = "dev-usb", feature = "hub"))]
+        if count == 6 && tokens[4] == "HUBSTATE" {
+            let part = match tokens[5] {
+                "hub" => Some(HubPart::Hub),
+                "card" => Some(HubPart::Card),
+                _ => None,
+            };
+            self.hub_state(id, part, device);
             return;
         }
         if count == 5 && tokens[4] == "PUT" {
@@ -142,6 +167,20 @@ impl Bridge {
         self.reply(id, text.written());
     }
 
+    #[cfg(all(feature = "dev-usb", feature = "hub"))]
+    fn hub_state(&mut self, id: u32, part: Option<HubPart>, device: &mut dyn Device) {
+        let Some(part) = part else { self.reply(id, b"ERROR hubstate-part"); return; };
+        // Holds the longest origin: a cut-off one would name another Hub.
+        let mut bytes = [0; 464];
+        let mut body = Text::new(&mut bytes);
+        body.bytes(b"HUBSTATE ");
+        if !device.hub_state(part, &mut body) {
+            self.reply(id, b"ERROR hubstate-unavailable");
+            return;
+        }
+        self.reply(id, body.written());
+    }
+
     fn hello(&mut self, build: &str, now: u32) {
         if self.session_counter == u32::MAX {
             self.reply(0, b"ERROR session-exhausted");
@@ -157,14 +196,11 @@ impl Bridge {
         let mut bytes = [0; 160];
         let mut body = Text::new(&mut bytes);
         let build = build.split('\0').next().unwrap_or("");
-        #[cfg(all(feature = "dev-usb", feature = "touch-ui", feature = "dev-usb-sd-maint"))]
-        let _ = write!(body, "HELLO build={build} caps=press,status,frame,diag2,put,touch,sdmaint wake=physical-only");
-        #[cfg(all(feature = "dev-usb", feature = "touch-ui", not(feature = "dev-usb-sd-maint")))]
-        let _ = write!(body, "HELLO build={build} caps=press,status,frame,diag2,put,touch wake=physical-only");
-        #[cfg(all(not(all(feature = "dev-usb", feature = "touch-ui")), feature = "dev-usb-sd-maint"))]
-        let _ = write!(body, "HELLO build={build} caps=press,status,frame,diag2,put,sdmaint wake=physical-only");
-        #[cfg(all(not(all(feature = "dev-usb", feature = "touch-ui")), not(feature = "dev-usb-sd-maint")))]
-        let _ = write!(body, "HELLO build={build} caps=press,status,frame,diag2,put wake=physical-only");
+        let _ = write!(
+            body,
+            concat!("HELLO build={} caps=press,status,frame,diag2,put", touch_cap!(), sdmaint_cap!(), hub_cap!(), " wake=physical-only"),
+            build,
+        );
         self.reply(0, body.written());
     }
 

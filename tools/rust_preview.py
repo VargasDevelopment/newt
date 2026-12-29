@@ -174,7 +174,9 @@ def download(text: str) -> str:
         signature += ', uint32_t mode) {' if operation == 'mkdir' else ') {'
         text = replace_once(text, signature, f'{signature}\n    preview_io_call("card-{operation}", -1, path);')
     start = text.index('uint32_t newt_download_millis(void) {')
-    text = text[:start] + 'uint32_t newt_download_millis(void) { return nb_millis(); }\n'
+    end = text.index('/* FATFS')
+    text = text[:start] + 'uint32_t newt_download_millis(void) { return nb_millis(); }\n' + text[end:]
+    text = replace_once(text, 'statvfs(base, ', 'statvfs(fixture_path(base), ')
     return relocate(text)
 
 

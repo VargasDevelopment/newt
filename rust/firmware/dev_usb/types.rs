@@ -64,6 +64,12 @@ impl Default for Diagnostics {
     }
 }
 
+/// Which half of `HUBSTATE` a bench asked for. Two replies, so that a longest
+/// origin fits each one whole.
+#[cfg(all(feature = "dev-usb", feature = "hub"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HubPart { Hub, Card }
+
 pub trait Channel {
     fn connected(&mut self) -> bool;
     fn read_byte(&mut self) -> i32;
@@ -85,6 +91,10 @@ pub trait Device {
     fn diagnostics(&mut self) -> Diagnostics;
     #[cfg(feature = "hub-adoption-bench")]
     fn roster(&mut self, offset: u32, output: &mut [u8]) -> bool;
+    /// Writes one part's non-secret fields. False when unavailable (e.g. a book
+    /// is open/opening, on Hub pages, `Card` on an Update boot, or no scratch).
+    #[cfg(all(feature = "dev-usb", feature = "hub"))]
+    fn hub_state(&mut self, part: HubPart, output: &mut dyn core::fmt::Write) -> bool;
     /// Grants one card-write lease to this PUT, or says why not. The lease
     /// itself runs after the poll, outside every observation.
     fn put(&mut self, session: newt_core::dev_put::Session) -> Result<(), newt_core::dev_put::Busy>;

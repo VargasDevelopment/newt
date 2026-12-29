@@ -18,7 +18,11 @@
  * producer yield. After the last press settles, the fake connects as a DEV USB host
  * and asks the firmware for its DIAG, STATUS and FRAME replies, as tools/dev-usb.py
  * does on a device, then ends the run. Nothing here decides what a screen is.
+ *
+ * "usb.live=PORT" instead joins the DEV USB wire to a loopback host for the
+ * whole boot, paced by real time; the run ends when that host hangs up.
  */
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <malloc.h>
 #include <errno.h>
@@ -27,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -303,7 +308,29 @@ static void load_usb(struct usb_input *input, const char *name) {
     input->length = fread(input->bytes, 1, sizeof input->bytes, file);
     fclose(file);
 }
+/* Fake time runs this many times faster than a live host's clock. */
+#define LIVE_SPEED 10u
+static int live = -1, live_ended;
+static void open_live(void) {
+    const long port = preview_conf_long("usb.live", 0);
+    if (!port) return;
+    struct sockaddr_in address = {
+        .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+    };
+    live = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (live < 0 || connect(live, (struct sockaddr *)&address, sizeof address)) { perror("usb.live"); exit(70); }
+}
+static struct usb_input *live_wire(void) {
+    static struct usb_input wire;
+    if (wire.next < wire.length) return &wire;
+    const ssize_t count = recv(live, wire.bytes, sizeof wire.bytes, MSG_DONTWAIT);
+    wire.next = 0;
+    wire.length = count > 0 ? (size_t)count : 0;
+    if (count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR)) live_ended = 1;
+    return wire.length ? &wire : NULL;
+}
 static struct usb_input *wire_input(void) {
+    if (live >= 0) return live_wire();
     if (first_input.next < first_input.length) return &first_input;
     if (later_input.next < later_input.length
         && physical_received >= (unsigned)preview_conf_long("usb.later-after", 0)
@@ -365,6 +392,7 @@ void nsc_begin(void) {
     load_usb(&first_input, "usb-input.txt");
     load_usb(&later_input, "usb-later.txt");
     usb_fixture = first_input.length || later_input.length;
+    open_live();
     serial_log = fopen(preview_path("serial.log"), "ab");
     if (serial_log) setvbuf(serial_log, NULL, _IOLBF, 0);
 }
@@ -416,7 +444,7 @@ int32_t nsc_available_for_write(void) {
 uint8_t nsc_link_present(void) {
     if (usb_result_sent && preview_conf_is("usb.disconnect-on-result", "1")) return 0;
     if (usb_fixture && nb_millis() >= (uint32_t)preview_conf_long("usb.disconnect-ms", UINT32_MAX)) return 0;
-    return (uint8_t)(connected || usb_fixture);
+    return (uint8_t)(connected || usb_fixture || (live >= 0 && !live_ended));
 }
 uint8_t nsc_connected(void) {
     if (preview_conf_is("usb.ring", "1")) return 1;
@@ -503,6 +531,7 @@ size_t nsc_write(const uint8_t *data, size_t length) {
         trace_refusal();
     }
     if (serial_log) fwrite(data, 1, length, serial_log);
+    if (live >= 0 && send(live, data, length, MSG_NOSIGNAL) != (ssize_t)length) live_ended = 1;
     for (size_t i = 0; i < length; ++i) {
         if (data[i] == '\n') {
             line[line_length] = 0;
@@ -591,6 +620,7 @@ static uint32_t step_at;
 void nb_delay_ms(uint32_t ms) {
     if (ms > 1 && cover_input_pending()) cover_trace("cover-input-delay.txt");
     preview_advance(ms ? ms : 1);
+    if (live >= 0) usleep((ms ? ms : 1) * 1000u / LIVE_SPEED);
     settled += ms ? ms : 1;
     load_script();
     if (nb_millis() - step_at > RUN_LIMIT_MS) { fputs("preview never settled\n", stderr); preview_finish(71, "unsettled"); }
@@ -673,6 +703,11 @@ void nb_delay_ms(uint32_t ms) {
             press(script[script_next + 1]);
             script_next += 2;
         }
+        return;
+    }
+    if (live >= 0) {
+        step_at = nb_millis();
+        if (live_ended) preview_finish(0, "idle");
         return;
     }
     if (!connected) { observe(); return; }
