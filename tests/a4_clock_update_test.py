@@ -26,6 +26,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "rust/host/preview")]
 from a4_confirm_row_test import screen, taps_only
+from a4_developer_unlock_test import UNLOCK, UNLOCK_TAPS, keys_and_taps
 from a4_touch_journey_test import SETTINGS_Y, panel_tap
 from device_profiles import A4, REGISTRY, X3, partition_table  # noqa: E402
 from gate_tier import negative_controls  # noqa: E402
@@ -59,6 +60,8 @@ CONTROLS = (
      "    if !snapshot.complete { return report; }"),
     ("update-entry-gate", "update_entry.rs",
      "            ports.schedule(page);", "            let _ = page;"),
+    ("inserted-card-channel", "update_ui/visit.rs",
+     "&& state.restore_clock(&mut home.bus.board, &mut home.clock)", ""),
 )
 
 # Each breaks one install limit, so only check_install_limits reruns:
@@ -272,13 +275,15 @@ def check_update_mode_and_network_clock(binary):
             if (world / "partitions/app1.bin").exists() or (world / "partitions/otadata.bin").read_bytes() != before_ota:
                 return f"refused X3 card offer (format {fmt}) modified flash"
 
-    # Insert the card after "No card found". The first reopen must allow Check.
+    # Insert the card after "No card found". Only its chosen channel has a release.
     with host_common.native_fixture_root() as world:
         write_a4_world(world, binary=binary, with_network=True)
+        keys_and_taps(binary, world, [*UNLOCK, CONFIRM], UNLOCK_TAPS)
+        write_http_release(world, A4, update_fixtures.TEST_BUILD, channel="test")
         preview_driver.write_conf(world, {"card.insert-at": len(OPEN_UPDATE) + 1})
         frames, log = rust_preview.run(binary, world, [*OPEN_UPDATE, BACK, CONFIRM, CONFIRM])
-        if len(frames) != 1 or online_result(log) != UNREACHABLE or "join 1," not in log:
-            return "A4 did not recognize the inserted card on reopening Update"
+        if len(frames) != 1 or online_result(log) != READY or "join 1," not in log:
+            return "A4 did not use the inserted card's Test builds channel on reopening Update"
 
     # An unpublished channel still has an authenticated Date. These are
     # whole SDK events, including a field larger than one HTTP receive buffer.

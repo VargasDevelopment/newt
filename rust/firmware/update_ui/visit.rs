@@ -13,9 +13,11 @@ impl<'io, 'sdk> NetworkUi<'io, 'sdk> {
     ) -> Result<Destination, ImageError> {
         let mut home = reading.take().ok_or(newt_c3_board::Error::Mode)?;
         let request = core::mem::take(&mut home.network);
-        // A card may have been inserted since the previous visit. Retry before scanning offers.
-        let card_ready = home.bus.board.ensure_sd_mounted().is_ok();
         let mut state = State { nvs: home.nvs, card: home.card, facts: home.facts };
+        // The card may have arrived since boot. Restore its channel before scanning
+        // offers, but keep the reader's live clock choices when no card is present.
+        let card_ready = home.bus.board.ensure_sd_mounted().is_ok()
+            && state.restore_clock(&mut home.bus.board, &mut home.clock);
         let mut ui = Self {
             lifetime: core::marker::PhantomData, hardware: home.bus.board.hardware_reader(),
             bus: home.bus, clock: home.clock, light: home.light,
