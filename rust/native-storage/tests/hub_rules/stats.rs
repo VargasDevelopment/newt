@@ -575,6 +575,34 @@ fn missing_oldest_handoff_falls_back_to_local_all_time() {
 }
 
 #[test]
+fn a_larger_legacy_of_another_newt_does_not_hide_a_lost_handoff() {
+    let (mut hub, _) = suite2::stats_roster();
+    let mut peer = Newt::new(&hub, 2);
+    local(&mut peer, 600, 10);
+    mount(&mut peer, 9).unwrap();
+    let mut report = hub_one_book::PassReport::default();
+    assert_eq!(peer.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+    assert!(report.history, "the larger legacy did not reach the Hub");
+    let mut reader = Newt::new(&hub, 1);
+    for i in 1..=3 {
+        reader.credentials.device = [i; 16];
+        local(&mut reader, u64::from(i)*60, u64::from(i));
+        mount(&mut reader, i).unwrap();
+    }
+    let middle = format!("{FIRMWARE_STATS}/sy0202020202020.bin");
+    let intact = reader.card.model.files[&middle].clone();
+    reader.card.model.files.get_mut(&middle).unwrap().durable[20] ^= 1;
+    reader.boot();
+    for (whole, why) in [(false, "a larger legacy hid the lost hand-off"), (true, "every hand-off reached the Hub")] {
+        let mut report = hub_one_book::PassReport::default();
+        assert_eq!(reader.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+        assert_eq!(report.history, whole, "{why}");
+        reader.card.model.files.insert(middle.clone(), intact.clone());
+        reader.boot();
+    }
+}
+
+#[test]
 fn damaged_middle_fence_does_not_freeze_published_history() {
     let mut hub = Hub::new(&["first-add"]);
     let head = hub.heads()[1];

@@ -110,8 +110,13 @@ struct Place {
 
 // Membership and Sync project the same confirmed directory. A card's fence
 // can include more history than its surviving rows in a fresh collection.
-fn project(bytes: &Bucket, origin: Origin, fence: Counts, mut overlap: impl FnMut(Origin) -> Option<Counts>) -> (View, Place) {
+// `legacy`: this card's own part of the directory's legacy counts, which are
+// the largest of any card's and so cannot say what this card has sent.
+fn project(bytes: &Bucket, origin: Origin, fence: Counts, legacy: Counts,
+    mut overlap: impl FnMut(Origin) -> Option<Counts>,
+) -> (View, Place) {
     let mut own: Counts = core::array::from_fn(|i| get32(bytes, 40 + 4*i));
+    let mut sent = legacy;
     let mut peers = [0u32; 2];
     let mut through = fence;
     let mut place = Place::default();
@@ -129,11 +134,12 @@ fn project(bytes: &Bucket, origin: Origin, fence: Counts, mut overlap: impl FnMu
             let value = get32(row, 16 + 4*i);
             let here = shared.map_or(value, |limit| limit[i].min(value));
             own[i] = own[i].saturating_add(here);
+            sent[i] = sent[i].saturating_add(here);
             peers[i] = peers[i].saturating_add(value - here);
             if id == origin { through[i] = fence[i].saturating_add(value); }
         }
     }
-    place.short = (0..2).any(|i| own[i] < through[i]);
+    place.short = (0..2).any(|i| sent[i] < through[i]);
     // Without peer reading, leave an incomplete directory for load_view
     // to reject so All time keeps its local label.
     let native = if peers == [0; 2] { own } else {
@@ -299,7 +305,9 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     }
     if let Some(lineage) = &lineage {
         let fence = pack::read_fence(card.native, lineage.fence()).ok_or(Outcome::Unsaved)?;
-        let (view, place) = project(room.turn.bucket, lineage.origin(), fence.counts, |id| {
+        // Unreadable: none of it is known to be sent.
+        let legacy = pack::read(card.native, lineage.legacy()).unwrap_or_default();
+        let (view, place) = project(room.turn.bucket, lineage.origin(), fence.counts, legacy, |id| {
             hub_stats::overlap(card.native, lineage, id, fence, &mut whole)
         });
         whole &= !place.short;
@@ -326,11 +334,11 @@ mod tests {
         publish(&mut bytes, retained, [0; 2], [360, 6], false).unwrap();
         publish(&mut bytes, peer, [0; 2], [418, 5], false).unwrap();
         let fence = [126_480, 5355];
-        let (view, _) = project(&bytes, current, fence, |id| (id == peer).then_some([0; 2]));
+        let (view, _) = project(&bytes, current, fence, [125_802, 5343], |id| (id == peer).then_some([0; 2]));
         assert_eq!(view.apply(fence, [0; 2]), [126_898, 5360]);
         // A stale clone must respect the current row's high water.
         publish(&mut bytes, current, fence, [126_540, 5356], false).unwrap();
-        let (view, _) = project(&bytes, current, fence, |id| (id == peer).then_some([0; 2]));
+        let (view, _) = project(&bytes, current, fence, [125_802, 5343], |id| (id == peer).then_some([0; 2]));
         assert_eq!(view.apply(fence, [0; 2]), [126_958, 5361]);
         assert_eq!(view.apply([126_600, 5357], [0; 2]), [127_018, 5362]);
     }

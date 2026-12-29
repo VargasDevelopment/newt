@@ -899,7 +899,8 @@ def sync_that_left_an_offer_asks_or_tells_its_result(firmware, read, book, scrat
         offer, by whether the reading history synced;
       - that place is not the Hub's newest, or the end of the offer is not
         confirmed: never a synced place, and never Go/Stay for the shown page;
-      - another place: Go/Stay, the same as before, whatever the history did."""
+      - another place: Go/Stay, the same as before, whatever the history did.
+    The same in a boot without memory for the reader's session (NO_SESSION)."""
     def ended(tag, code, offered=None, conf=None):
         world, reason, left, log = boot_hub_return(
             firmware, read, book, scratch / tag, code, conf={"idle.settle_ms": "1000", **(conf or {})},
@@ -1094,6 +1095,12 @@ ASK_ABOUT_THE_SHOWN_PAGE = (
      "if matches!(held, Sat::Done(Some(Prompted::Retired(_))) | Sat::Lost) {"),
     "code 16 unread: asked about a place the page already shows",
 )
+NO_SESSION = ("reader_image_open.rs", "if context.is_none() { *context = session::Session::try_new(&mut native, key, &cancel, millis); }",
+              "if context.is_none() { *context = None; }")
+SESSION_NEEDED = (
+    ("reader_image_hub_demo.rs", "self.session.as_ref().is_none_or(", "self.session.as_ref().is_some_and("),
+    "code 16: the shown place was not retired",
+)
 LOSE_INTERRUPTED_RESULT = (
     ("reader_image_open.rs", "if !matches!(self.memory, ReaderBacking::Interrupted) { self.hub.finish_return_open(); }",
      "self.hub.finish_return_open();"),
@@ -1271,6 +1278,7 @@ CASES = [
     (sync_that_left_an_offer_asks_or_tells_its_result,
      [SILENT_HELD_OFFER, UNCONFIRMED_PLACE_SYNCED, UNCONFIRMED_HISTORY_SYNCED, OLD_OFFER_SYNCED,
       ASK_ABOUT_THE_SHOWN_PAGE]),
+    (sync_that_left_an_offer_asks_or_tells_its_result, [SESSION_NEEDED], NO_SESSION),
     (interrupted_return_still_tells_its_result, [LOSE_INTERRUPTED_RESULT]),
     (offer_on_shown_page_retires_silently_across_layouts,
      [NO_HOLDING_RETIRE, NO_RIVAL_HOLDING_RETIRE, NO_GAP_HOLDING_RETIRE]),
@@ -1408,18 +1416,22 @@ def main():
 
         selected = [case for case in CASES if not args.cases or case[0].__name__ in args.cases]
 
+        def relinked(edits):
+            """The firmware with these edits; a path with a folder is a dependency's."""
+            return rust_preview.control([edit for edit in edits if "/" not in edit[0]],
+                                        dependencies=[edit for edit in edits if "/" in edit[0]])
+
         def check(case, binary):
             with tempfile.TemporaryDirectory(dir=scratch) as one:
                 return case(binary, read, book, Path(one))
 
-        for case, controls in selected:
-            problem = check(case, firmware)
-            assert problem is None, f"{case.__name__}: {problem}"
-            print(f"PASS {case.__name__}", flush=True)
+        # `given`: edits that the case itself runs under.
+        for case, controls, *given in selected:
+            problem = check(case, relinked(given) if given else firmware)
+            assert problem is None, f"{case.__name__} {given}: {problem}"
+            print(f"PASS {case.__name__}{' given ' + given[0][2].strip() if given else ''}", flush=True)
             for (path, old, new), expected in controls:
-                edit = (path, old, new)
-                own, dependencies = ([], [edit]) if "/" in path else ([edit], [])
-                problem = check(case, rust_preview.control(own, dependencies=dependencies))
+                problem = check(case, relinked([*given, (path, old, new)]))
                 label = f"{old.strip()[:40]!r} -> {new.strip()[:40]!r}"
                 assert problem and expected in problem, f"{case.__name__}: {label} gave {problem}"
                 count += 1

@@ -986,7 +986,7 @@ fn a_date_past_the_last_chunk_hides_no_other_month() {
     let today = [(DECEMBER, 25, 300)];
     for so_far in [union(&[SEASON]), union(&[SEASON, &today])] {
         read(&mut main, &[&so_far[..], &months(&[wrong], NIGHT)].concat(), 12, 3);
-        sync(&mut main, &mut hub);
+        assert!(!sync_reported(&mut main, &mut hub), "a month the Hub has no place for was reported as synced");
         sync(&mut clean, &mut hub);
         assert_eq!(shown(&clean).months, so_far, "months before a wrong date");
     }

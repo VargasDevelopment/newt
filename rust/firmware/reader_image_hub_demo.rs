@@ -671,7 +671,8 @@ impl Runtime {
         settled
     }
 
+    /// A book opened without a session was read whole and checked first.
     fn verified(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| session.verification.state() == Verification::Verified)
+        self.session.as_ref().is_none_or(|session| session.verification.state() == Verification::Verified)
     }
 }

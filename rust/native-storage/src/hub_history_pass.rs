@@ -342,6 +342,9 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
         // A wrong date past the last chunk must not hide the months before it.
         let end = match ledger.newest_month() { MONTH_NONE => 0, month => chunk_of(month).map_or(CHUNKS, |chunk| chunk + 1) };
         let oldest = chunk_of(ledger.oldest_month()).unwrap_or(CHUNKS);
+        // The Hub has no place for a month outside the chunks.
+        self.work.whole &= ledger.newest_month() == MONTH_NONE
+            || chunk_of(ledger.oldest_month()).is_some() && chunk_of(ledger.newest_month()).is_some();
 
         let published = self.work.row(me);
         let mut row = published.unwrap_or_default();
