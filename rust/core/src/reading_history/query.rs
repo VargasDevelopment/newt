@@ -152,7 +152,7 @@ pub(super) fn has_future_day_in_month(month: &StatsMonth, today: CivilDate) -> b
 
 /// Shared ledger-bound rollback guard used identically across All time, Days,
 /// and Time of day so absent future archives never disagree between views.
-pub(super) fn detect_ledger_rollback(
+pub(crate) fn detect_ledger_rollback(
     ledger: &StatsLedger,
     today: Option<CivilDate>,
     cross_ink: Option<&CrossInkHistory>,

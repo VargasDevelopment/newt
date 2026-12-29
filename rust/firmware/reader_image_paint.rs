@@ -365,9 +365,8 @@ impl Runtime {
             });
             #[cfg(feature = "hub")]
             if let Some(identity) = crate::hub_keys::public_identity(&mut home.nvs) {
-                let _ = self.with_store_io(home, |_, store, io, _, _| {
-                    use newt_native_storage::{hub_stats::months, reading_state::StateFacts};
-                    months::load(&mut io.port(), &mut StateFacts::new(), frame);
+                home.load_peer_months(frame);
+                let _ = self.with_store(home, |_, store| {
                     newt_core::reading_stats::peer::Overlay::new(frame, &identity.collection, today)
                         .sleep_extras(store, choices, unsaved, &mut extras);
                 });
