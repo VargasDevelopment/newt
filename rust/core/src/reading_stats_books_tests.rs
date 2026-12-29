@@ -116,12 +116,12 @@ fn a_book_counts_once_wherever_it_was_finished() {
     table.say(A, id(1), finished(DAY + 2));
     table.say(B, id(1), finished(DAY + 1));
     table.say(B, id(2), finished(DAY + 3));
-    let count = |a, b| move |i| match i { 0 => Some(a), 3 => Some(b), _ => None };
-    assert_eq!(table.books().finished_elsewhere(Some(0), &count(1, 2)), Some(1));
-    assert_eq!(table.books().finished_elsewhere(Some(3), &count(1, 2)), Some(0));
-    assert_eq!(table.books().finished_elsewhere(Some(7), &count(1, 2)), Some(2));
-    // An origin with finishes the table does not have: it cannot say.
-    assert_eq!(table.books().finished_elsewhere(Some(7), &count(2, 2)), None);
+    // An origin that has not said all its books counts by its row.
+    assert_eq!([None, Some(3)].map(|me| table.books().finished_elsewhere(me)), [(0, 0); 2]);
+    assert_eq!([3, 3].map(|me| table.books().spoke(me)), [1, 0]);
+    assert_eq!([None, Some(3), Some(0)].map(|me| table.books().finished_elsewhere(me)), [(8, 2), (8, 0), (0, 0)]);
+    table.books().spoke(0);
+    assert_eq!([None, Some(3), Some(0)].map(|me| table.books().finished_elsewhere(me)), [(9, 2), (9, 0), (9, 1)]);
     // Beside the card's own finish the peer's adds none, only the first day.
     let mut mine = finished(DAY + 2);
     assert!(!table.books().join(1, &id(1), &mut mine));
@@ -141,6 +141,20 @@ fn a_book_finished_before_newt_is_never_in_progress() {
     let mut facts = BookFacts::default();
     assert!(!table.books().join(1 << B.me, &id(1), &mut facts));
     assert_eq!(facts.flags, CROSS_INK_FINISHED);
+}
+
+#[test]
+fn a_part_with_marks_no_origin_can_make_is_not_used() {
+    let mut table = Table::new();
+    assert_eq!((table.books().spoke(0), table.books().digest()), (0, 0));
+    table.say(A, id(1), finished(DAY));
+    let good = table.0[0];
+    assert!(Books::valid(&good) && Books::count(table.books().digest()) == 1);
+    for bit in (20..24).chain(29..32) {
+        let mut part = good;
+        part[MAGIC.len() + KEY + 4 + bit / 8] ^= 1 << (bit % 8);
+        assert!(!Books::valid(&part), "bit {bit}");
+    }
 }
 
 #[test]

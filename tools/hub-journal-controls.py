@@ -70,7 +70,7 @@ def main():
              "newt-hub.nhh survived Forget"),
             (forget, "for file in [months::FILE.name, books::FILE.name] {", "for file in [months::FILE.name] {",
              storage("forget_removes_hub_places_and_preserves_ordinary_reading_records"),
-             "newt-hub.nhe survived Forget"),
+             "newt-hub.nht survived Forget"),
             (card, " || info.size > wanted {", " {", larger, "left: Err(Corrupt)"),
             (forget, "(report.journal == Saved::Saved)", "(report.key == Saved::Saved)", off, "an unconfirmed save"),
             (forget, "ForgetRole::AcknowledgedPrivateForget", "ForgetRole::Member", off,

@@ -123,10 +123,10 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
     #[cfg(feature = "hub")]
     #[inline(never)]
     fn load_peer_books(&mut self, out: &mut [u8]) -> Option<(usize, u32)> {
-        if self.facts.barrier_owed() { return None; }
-        self.with_sync_stats(|port, facts, collection, _, _| {
+        let settled = !self.facts.barrier_owed();
+        settled.then(|| self.with_sync_stats(|port, facts, collection, _, _| {
             newt_native_storage::hub_stats::books::load(port, facts, collection, out)
-        })
+        })).flatten()
     }
 
     #[inline(never)]

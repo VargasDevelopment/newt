@@ -6,20 +6,25 @@ use super::{Directory, FIRMWARE_STATS, Mounted, Native, ReadingStateRouter, Stat
     months::{self, Pages, local_origin, read_page}};
 use newt_core::reading_stats::{
     BookFacts, StatsDigest, StatsLedger,
-    books::{MAGIC, PARTS, Part},
+    books::{Books, MAGIC, PARTS, Part},
     peer,
 };
 
-pub const FILE: Pages = Pages { name: "newt-hub.nhe", pages: PARTS };
+pub const FILE: Pages = Pages { name: "newt-hub.nht", pages: PARTS + 1 };
+/// Names the copy that the card had when it last began to change the Hub's
+/// table. While that is still the copy, the change may have gone through.
+pub(crate) const BEGUN: u8 = PARTS as u8;
 
-/// Every part, or false: some page is damaged or from another copy.
+/// Every part of the table of `tag`, or None: some page is damaged or from
+/// another copy. Returns how many.
 #[inline(never)]
-pub(crate) fn read<N: Native>(native: &mut N, facts: &mut StateFacts, tag: u32, parts: &mut [Part]) -> bool {
-    parts.iter_mut().zip(0..).all(|(part, page)| {
-        let whole = read_page(native, facts, &FILE, page, part) == Some(tag);
+pub(crate) fn read<N: Native>(native: &mut N, facts: &mut StateFacts, tag: u32, parts: &mut [Part]) -> Option<usize> {
+    let used = Books::count(tag);
+    for (part, page) in parts.get_mut(..used)?.iter_mut().zip(0..) {
+        read_page(native, facts, &FILE, page, part)?;
         part[..4].copy_from_slice(&MAGIC[..4]);
-        whole
-    })
+    }
+    (Books { parts, used }.digest() == tag).then_some(used)
 }
 
 /// Read the copy into `out`. Returns how many parts it has, and the bit of
@@ -32,9 +37,8 @@ pub fn load<N: Native>(
     let parts = out.as_chunks_mut().0;
     let first = parts.first_mut()?;
     read_page(native, facts, &months::FILE, 0, first)?;
-    let [tag, _, mine, used] = peer::books(first, collection, origin)?;
-    let used = used as usize;
-    read(native, facts, tag, parts.get_mut(..used)?).then_some((used, mine))
+    let [tag, _, mine] = peer::books(first, collection, origin)?;
+    Some((read(native, facts, tag, parts)?, mine))
 }
 
 /// Visit the facts of every book on the card, the leased one first and from

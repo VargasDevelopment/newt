@@ -309,9 +309,9 @@ pub fn cached_buckets(page: &[u8; PAGE], import: &[u8], tag: u32) -> Option<Impo
 }
 
 /// Which copy of the shared book table goes with these pages: the table's
-/// digest, the ledger that its rows of this card were read beside, the mark
-/// of this card's origin, and how many parts it has.
-pub type BookCopy = [u32; 4];
+/// digest, the ledger that its rows of this card were read beside, and the
+/// mark of this card's origin.
+pub type BookCopy = [u32; 3];
 
 /// The book copy beside `origin` in an undamaged first page.
 #[inline(never)]

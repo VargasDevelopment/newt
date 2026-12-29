@@ -222,8 +222,88 @@ fn a_copied_card_counts_its_books_once_and_takes_back_its_own() {
     keep(&mut moved, 7, &[(1, finished(NOV, DEC + 1)), (2, started(NOV))]);
     keep(&mut copy, 7, &[(1, finished(NOV, DEC + 1)), (2, started(NOV))]);
     for reader in [&mut moved, &mut copy, &mut b] { sync(reader, &mut hub); }
-    let months = seen(&b).months;
-    assert_eq!(months[1], (1, DEC + 1), "a former origin's finish stayed: {months:?}");
+    assert_eq!(seen(&b), seeing(1, (0, 0), (1, DEC + 1), 0), "a former origin's finish stayed");
+}
+
+/// The first Sync of a moved card can publish its months and not its books.
+#[test]
+fn a_moved_card_takes_back_its_own_when_the_first_table_was_refused() {
+    let mut hub = hub_of_two();
+    let mut a = newt(&hub, 1, &[(1, finished(NOV, DEC + 1))]);
+    sync(&mut a, &mut hub);
+    let (mut moved, mut b) = (Newt::new(&hub, 2), newt(&hub, 3, &[]));
+    copy_card(&a, &mut moved);
+    mount(&mut moved, 2).unwrap();
+    keep(&mut moved, 7, &[(1, started(NOV))]);
+    let id = part_id(0);
+    assert!(!sync_meddled(&mut moved, &mut hub, |_, _, body| names(body, &id).then_some(Lost::Status(403))));
+    for reader in [&mut moved, &mut b] { sync(reader, &mut hub); }
+    assert_eq!(seen(&b), seeing(1, (0, 0), (0, 0), 0), "the retry left the former origin's finish");
+}
+
+/// The Hub took the table and not the record with its digest. The finish in
+/// it is taken back before the next Sync.
+#[test]
+fn a_finish_from_a_cut_sync_is_taken_back() {
+    let mut hub = hub_of_two();
+    let mut a = newt(&hub, 1, &[(1, started(NOV))]);
+    sync(&mut a, &mut hub);
+    let (summary, table) = (summary_id(&a), hub.history[&part_id(0)].0);
+    keep(&mut a, 6, &[(1, finished(NOV, DEC))]);
+    sync_meddled(&mut a, &mut hub, |_, path, body| (path == RECORD_CAS && names(body, &summary)).then_some(Lost::Cut));
+    assert_ne!(hub.history[&part_id(0)].0, table, "the cut came before the table");
+    keep(&mut a, 7, &[(1, started(NOV))]);
+    sync(&mut a, &mut hub);
+    let mut c = newt(&hub, 3, &[]);
+    sync(&mut c, &mut hub);
+    assert_eq!(seen(&c), seeing(1, (0, 0), (0, 0), 0), "the finish of a cut Sync came back");
+    sync(&mut a, &mut hub);
+    let reads = hub.sent(HISTORY_READ);
+    sync(&mut a, &mut hub);
+    assert_eq!(hub.sent(HISTORY_READ) - reads, 1, "the cut is still not settled");
+}
+
+#[test]
+fn a_table_that_lost_a_later_part_is_left_alone() {
+    let mut hub = hub_of_two();
+    let library: Vec<_> = (1..=32).map(|n| (n, started(NOV))).collect();
+    let (mut a, mut b) = (newt(&hub, 1, &library), newt(&hub, 2, &[(90, started(DEC))]));
+    for _ in 0..2 { sync(&mut a, &mut hub); sync(&mut b, &mut hub); }
+    let lost = hub.history.remove(&part_id(1)).unwrap();
+    keep(&mut b, 6, &[(91, started(DEC))]);
+    assert!(!sync_reported(&mut b, &mut hub), "a table without its end was reported synced");
+    assert!(!hub.history.contains_key(&part_id(1)), "the end was made anew");
+    assert_eq!(seen(&b), seeing(34, (0, 0), (0, 0), 0), "the card's own copy went");
+    hub.history.insert(part_id(1), lost);
+    for reader in [&mut b, &mut a] { sync(reader, &mut hub); }
+    assert_eq!(seen(&a), seeing(34, (0, 0), (0, 0), 0));
+}
+
+/// Neither another file of the Hub nor one the cache cannot take is touched,
+/// and both leave the months alone.
+#[test]
+fn files_beside_the_copy_stay_as_they_are() {
+    let mut hub = hub_of_two();
+    let (mut a, mut b) = (newt(&hub, 1, &[(1, finished(NOV, DEC))]), newt(&hub, 2, &[(9, started(DEC))]));
+    let enrollment = format!("{FIRMWARE_STATE}/newt-hub.nhe");
+    let put = |reader: &mut Newt, path: &str, size: usize| {
+        let bytes = vec![0x4e; size];
+        reader.card.model.files.insert(path.into(), crate::model::File { durable: bytes.clone(), readable: bytes });
+    };
+    put(&mut b, &enrollment, newt_native_storage::hub_enrollment::FILE_BYTES);
+    sync(&mut a, &mut hub);
+    sync(&mut b, &mut hub);
+    assert_eq!(seen(&b), seeing(1, (0, 0), (1, DEC), 0));
+    assert_eq!(b.card.model.files[&enrollment].durable, vec![0x4e; newt_native_storage::hub_enrollment::FILE_BYTES],
+        "the enrollment was written over");
+    let larger = format!("{FIRMWARE_STATE}/{}", books::FILE.name);
+    put(&mut b, &larger, (books::FILE.pages + 2) * PAGE);
+    keep(&mut a, 9, &[(1, finished(NOV, DEC)), (2, finished(NOV, DEC))]);
+    sync(&mut a, &mut hub);
+    assert!(!sync_reported(&mut b, &mut hub), "books without a place were reported synced");
+    let all = shown(&b).ledger;
+    assert_eq!((all.total_sessions(), all.books_finished()), (14, 2), "the months stopped with the books");
+    assert!(b.card.model.files[&larger].durable.iter().all(|&byte| byte == 0x4e), "a file of another firmware changed");
 }
 
 #[test]
@@ -286,12 +366,12 @@ fn an_older_collection_gets_its_books_with_the_next_sync() {
 #[test]
 fn finishes_from_older_firmware_still_count() {
     let mut hub = hub_of_two();
-    let (mut a, mut b) = (newt(&hub, 1, &[(1, finished(NOV, DEC))]), newt(&hub, 2, &[(2, finished(NOV, DEC))]));
-    let mut c = newt(&hub, 3, &[]);
-    sync(&mut b, &mut hub);
+    let mut old = newt(&hub, 1, &[(1, finished(NOV, DEC))]);
+    let [mut a, mut b] = [2, 3].map(|n| newt(&hub, n, &[(2, finished(NOV, DEC))]));
+    let mut c = newt(&hub, 4, &[]);
     let id = part_id(0);
-    sync_meddled(&mut a, &mut hub, |_, _, body| names(body, &id).then_some(Lost::Status(403)));
-    sync(&mut c, &mut hub);
+    sync_meddled(&mut old, &mut hub, |_, _, body| names(body, &id).then_some(Lost::Status(403)));
+    for reader in [&mut a, &mut b, &mut c] { sync(reader, &mut hub); }
     assert_eq!((seen(&c).finished, seen(&c).months[1]), (2, (1, DEC)), "a count without its book");
 }
 
@@ -307,7 +387,7 @@ fn a_table_that_cannot_be_used_hides_nothing_else() {
         status: CrossInkStatus::Imported, candidate: CrossInkCandidate::Primary, size: GLOBAL_BYTES as u8, bytes: raw,
     }).unwrap();
     let whole = seeing(2, (0, 0), (2, DEC + 1), 0);
-    for damage in ["magic", "newer format", "sealed bytes", "short", "dropped", "missing", "refused"] {
+    for damage in ["magic", "newer format", "bad row", "sealed bytes", "short", "dropped", "missing", "refused"] {
         let mut hub = hub_of_two();
         let mut a = newt(&hub, 1, &[(1, finished(NOV, DEC)), (2, started(NOV))]);
         let mut b = newt(&hub, 2, &[(8, finished(NOV, DEC + 1)), (9, started(DEC))]);
@@ -319,6 +399,11 @@ fn a_table_that_cannot_be_used_hides_nothing_else() {
             "magic" | "newer format" => {
                 let mut table = open_history(&hub, id);
                 table[if damage == "magic" { 0 } else { 4 }] ^= 3;
+                seal_history(&mut hub, id, &table, 91);
+            }
+            "bad row" => {
+                let mut table = open_history(&hub, id);
+                table[8 + 15] = 0x20;
                 seal_history(&mut hub, id, &table, 91);
             }
             "sealed bytes" => *hub.history.get_mut(&id).unwrap().1.last_mut().unwrap() ^= 1,
@@ -362,13 +447,24 @@ fn a_damaged_copy_on_the_card_is_not_shown_and_comes_back() {
     sync(&mut b, &mut hub);
     let whole = seeing(1, (0, 0), (1, DEC), 0);
     assert_eq!(seen(&b), whole);
-    let path = b.card.model.files.keys().find(|name| name.ends_with("newt-hub.nhe")).unwrap().clone();
+    let path = b.card.model.files.keys().find(|name| name.ends_with(books::FILE.name)).unwrap().clone();
     let good = b.card.model.files[&path].clone();
     let first = good.durable.windows(4).position(|bytes| bytes == [1; 4]).expect("the first row");
     b.card.model.files.get_mut(&path).unwrap().durable[first + 9] ^= 1;
     assert_eq!(seen(&b).months[1], (0, 0), "a damaged copy was shown");
     sync(&mut b, &mut hub);
     assert_eq!(seen(&b), whole, "the next Sync did not rebuild it");
+    // Undamaged pages, and one of them twice.
+    let library: Vec<_> = (1..=32).map(|n| (n, started(NOV))).collect();
+    keep(&mut a, 6, &library);
+    sync(&mut a, &mut hub);
+    sync(&mut b, &mut hub);
+    assert_eq!(seen(&b).unfinished, 32);
+    let durable = &mut b.card.model.files.get_mut(&path).unwrap().durable;
+    durable.copy_within(..PAGE, PAGE);
+    assert_eq!(seen(&b).unfinished, 1, "a page counted twice");
+    sync(&mut b, &mut hub);
+    assert_eq!(seen(&b).unfinished, 32);
     // One from beside other months is as bad.
     keep(&mut a, 6, &[(1, started(NOV))]);
     sync(&mut a, &mut hub);

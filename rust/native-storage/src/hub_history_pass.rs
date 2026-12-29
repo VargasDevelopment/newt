@@ -106,6 +106,8 @@ struct Work {
     versions: [Option<Version>; PARTS],
     used: usize,
     fetched: bool,
+    /// The origins whose finishes count from there and not from their rows.
+    spoken: u32,
     /// What the first page on the card says, or will say, of its copy.
     books: peer::BookCopy,
     /// Everything asked of the card so far could be read.
@@ -124,7 +126,7 @@ impl Work {
             directory: *directory, summary: [0; RECORD_BUCKET], ledger: None,
             imports: CrossInkHistory::default(), buckets: None,
             months: [[StatsMonth::default(); peer::CHUNK_MONTHS]; 4],
-            versions: Default::default(), used: 0, fetched: false, books: [0; 4],
+            versions: Default::default(), used: 0, fetched: false, spoken: 0, books: [0; 3],
             whole: true,
         })
     }
@@ -560,14 +562,14 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
             peer::put_chunk(self.room.turn.bucket, sum);
             self.store(&months::FILE, chunk + 1, made_from)?;
         }
+        // The counts alone cannot tell that two Newts finished one book.
+        let elsewhere = self.finished_elsewhere();
         self.others(None)?;
         let counts = &self.work.months[SUM][0];
         let (sessions, finished) = (counts.pages, counts.bucket_seconds[0].wrapping_sub(counts.bucket_seconds[1]) as i32);
-        // The counts alone cannot tell that two Newts finished one book.
-        let finished = self.finished_elsewhere().unwrap_or(finished);
-        self.store_books()?;
+        self.store_books();
         let made_from = peer::put_counts(self.room.turn.bucket, &self.head.collection, self.origin, chunks, whole,
-            sessions, finished, &self.work.summary[8..][..IMPORT], buckets.as_ref(), self.work.books);
+            sessions, finished + elsewhere, &self.work.summary[8..][..IMPORT], buckets.as_ref(), self.work.books);
         if self.holds(0, made_from) { return Ok(()); }
         self.store(&months::FILE, 0, made_from)
     }
@@ -667,11 +669,12 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         if let Some(chunk) = chunk && row.covers(kind, chunk) {
             return self.months(index, kind, chunk, out).map(|_| true);
         }
-        let out = &mut self.work.months[out];
-        peer::clear(out, chunk.unwrap_or(0));
+        peer::clear(&mut self.work.months[out], chunk.unwrap_or(0));
         if chunk.is_some() { return Ok(false); }
         let (sessions, finished) = if kind == OWN { (row.sessions, i32::from(row.finished)) }
             else { (row.before_sessions, row.before_finished.into()) };
+        let finished = if self.work.spoken & 1 << index != 0 { 0 } else { finished };
+        let out = &mut self.work.months[out];
         out[0].pages = sessions;
         out[0].bucket_seconds[0] = finished.max(0) as u32;
         out[0].bucket_seconds[1] = finished.min(0).unsigned_abs();
