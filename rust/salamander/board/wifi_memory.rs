@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
-//! ESP32-C3 Wi-Fi static memory lending, deferred SDK constructors, and DEV
-//! heap-walker FFI leaves.
+//! Wi-Fi static memory lending, deferred SDK constructors, and DEV heap walks.
+//! On devices without lending, the SDK owns the range and runs its constructors
+//! at boot. Neither path below may reference the lending linker symbols there.
 //!
-//! Linker scripts (`tools/wifi-sections.py`) carve out `.dram0.newt_wifi`
+//! On X3, linker scripts (`tools/wifi-sections.py`) carve out `.dram0.newt_wifi`
 //! (`[_newt_wifi_start, _newt_wifi_end)`) and the deferred Wi-Fi constructor
 //! table (`[_newt_wifi_init_start, _newt_wifi_init_end)`). Each boot chooses
 //! exactly one exclusive owner: reading boots call [`lend`] once before SD or
 //! input allocation, while update boots call [`run_constructors`] once before
 //! any station/crypto/TLS SDK call.
 use core::ffi::c_void;
+use salamander_device::WIFI_MEMORY;
 
 /// Result of lending `[_newt_wifi_start, _newt_wifi_end)` to the reading heap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +65,7 @@ unsafe extern "C" {
 /// `newt_wifi_lend_memory`.
 ///
 /// # Safety
-/// Call at most once on a reading boot, before SD mount or input-task
+/// On lending devices, call at most once on a reading boot, before SD mount or input-task
 /// allocation. At the time of the call, `[_newt_wifi_start, _newt_wifi_end)`
 /// must be unused and exclusively available to hand over (no prior Wi-Fi SDK
 /// initialization, deferred constructor, or live reference may point into it),
@@ -75,9 +77,10 @@ unsafe extern "C" {
 /// another owner.
 #[inline(always)]
 pub unsafe fn lend() -> WifiLend {
+    let mut result = WifiLend { bytes: 0, error: 0 };
+    if !WIFI_MEMORY.lends_static_ram { return result; }
     let start = core::ptr::addr_of!(_newt_wifi_start) as usize;
     let end = core::ptr::addr_of!(_newt_wifi_end) as usize;
-    let mut result = WifiLend { bytes: 0, error: 0 };
     // Have the synchronous SDK leaf report the actual extent too, so linker
     // addresses cannot escape this ownership boundary through a folded return.
     // SAFETY: caller grants this aligned unused range to IDF with the frozen
@@ -90,7 +93,7 @@ pub unsafe fn lend() -> WifiLend {
 /// `[_newt_wifi_init_start, _newt_wifi_init_end)` in ascending address order.
 ///
 /// # Safety
-/// Call at most once on the selected update boot, before any station/crypto/
+/// On lending devices, call at most once on the selected update boot, before any station/crypto/
 /// TLS SDK call. The Wi-Fi memory range must remain SDK-owned and must never
 /// have been (or later be) lent to the reading heap. The pinned linker script
 /// (or matching host fake) must place the entire non-empty table
@@ -102,6 +105,7 @@ pub unsafe fn lend() -> WifiLend {
 /// run once on the calling startup thread without unwinding across the C ABI.
 #[inline(always)]
 pub unsafe fn run_constructors() {
+    if !WIFI_MEMORY.lends_static_ram { return; }
     let mut next = core::ptr::addr_of!(_newt_wifi_init_start).cast::<DeferredInit>();
     let end = core::ptr::addr_of!(_newt_wifi_init_end).cast::<DeferredInit>();
     while next < end {

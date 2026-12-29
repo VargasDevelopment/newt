@@ -14,6 +14,7 @@ pub mod grayscale;
 pub mod image;
 pub mod sha256;
 pub mod wifi_memory;
+pub mod wifi_session;
 pub mod wifi_station;
 pub mod update_https;
 #[cfg(feature = "rust-app")]

@@ -5,7 +5,7 @@
 pub use newt_c3_board::wifi_memory::WifiLend;
 
 /// # Safety
-/// X3 only: upheld via [`newt_c3_board::wifi_memory::lend`]: call exactly once on a
+/// On lending devices, call [`newt_c3_board::wifi_memory::lend`] exactly once on a
 /// reading boot, before SD mount or input-task allocation, while
 /// `[_newt_wifi_start, _newt_wifi_end)` is unused and exclusively available to
 /// hand over (with the pinned linker symbols and `newt_wifi_lend_memory` live).
@@ -14,16 +14,12 @@ pub use newt_c3_board::wifi_memory::WifiLend;
 // SAFETY: the sole image entry chooses the exclusive boot-wide memory owner.
 #[inline(never)]
 pub unsafe fn lend() -> WifiLend {
-    // The offline A4 image links no Wi-Fi memory range.
-    #[cfg(feature = "a4")]
-    return WifiLend { bytes: 0, error: 0 };
-    #[cfg(not(feature = "a4"))]
-    // SAFETY: the caller upholds the X3 lending contract.
+    // SAFETY: the caller upholds the board's lending contract.
     unsafe { newt_c3_board::wifi_memory::lend() }
 }
 
 /// # Safety
-/// Upheld via [`newt_c3_board::wifi_memory::run_constructors`]: call exactly
+/// On lending devices, call [`newt_c3_board::wifi_memory::run_constructors`] exactly
 /// once on the selected update boot, before any station/crypto/TLS SDK call.
 /// The Wi-Fi range must never have been lent to the heap and must remain
 /// SDK-owned afterward, with the pinned linker script placing the aligned
@@ -32,9 +28,6 @@ pub unsafe fn lend() -> WifiLend {
 #[cfg(feature = "wifi-update")]
 #[inline(never)]
 pub unsafe fn run_constructors() {
-    // Standard S3 SDK ownership runs all constructors at boot and carves no
-    // deferred Wi-Fi constructor table or lent DRAM section.
-    #[cfg(not(feature = "a4"))]
     // SAFETY: caller upholds the sole update-boot constructor contract; the
     // Wi-Fi range remains SDK-owned for this update boot.
     unsafe { newt_c3_board::wifi_memory::run_constructors() }

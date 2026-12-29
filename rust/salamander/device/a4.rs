@@ -2,7 +2,12 @@
 //! EEGO A4 device facts.
 use crate::{
     AddressRange, AppImage, ButtonSet, Display, FooterPolicy, HintPlacement, InputCaps, Insets,
-    Screen, TouchCaps,
+    NetworkIsolation, Screen, TouchCaps, WifiMemoryPolicy,
+};
+
+pub const WIFI_MEMORY: WifiMemoryPolicy = WifiMemoryPolicy {
+    lends_static_ram: false,
+    isolation: NetworkIsolation::InProcessEligible,
 };
 
 pub const DEVICE_NAME: &str = crate::Target::A4.identity().name;

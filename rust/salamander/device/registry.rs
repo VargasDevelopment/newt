@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Shared device identities and profiles. The device_registry example generates the checked copies.
-use crate::{AppImage, Display, InputCaps, Screen, a4, x3};
+use crate::{AppImage, Display, InputCaps, Screen, WifiMemoryPolicy, a4, x3};
 
 pub const CATALOG_ORIGIN: &str = "https://readnewt.com";
 /// GitHub Releases remains the authoritative source of immutable release artifacts.
@@ -67,6 +67,7 @@ impl Target {
                 soc: "esp32-c3",
                 flash_bytes: 16 * 1024 * 1024,
                 app_image: x3::APP_IMAGE,
+                wifi_memory: x3::WIFI_MEMORY,
                 display: x3::DISPLAY,
                 screen: x3::SCREEN,
                 input: x3::INPUT_CAPS,
@@ -89,6 +90,7 @@ impl Target {
                 soc: "esp32-s3",
                 flash_bytes: 16 * 1024 * 1024,
                 app_image: a4::APP_IMAGE,
+                wifi_memory: a4::WIFI_MEMORY,
                 display: a4::DISPLAY,
                 screen: a4::SCREEN,
                 input: a4::INPUT_CAPS,
@@ -124,6 +126,7 @@ pub struct TargetProfile {
     pub soc: &'static str,
     pub flash_bytes: u32,
     pub app_image: AppImage,
+    pub wifi_memory: WifiMemoryPolicy,
     pub display: Display,
     pub screen: Screen,
     pub input: InputCaps,

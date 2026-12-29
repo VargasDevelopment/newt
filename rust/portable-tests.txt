@@ -1037,11 +1037,16 @@ reader-ui::test::restored_loan::every_way_out_of_the_loan_restores_the_page
 salamander/board::lib::newt_c3_board::reader_memory::tests::exact_requirements_admit_all_four_allocations
 salamander/board::lib::newt_c3_board::reader_memory::tests::free_heap_one_byte_short_refuses_before_allocating
 salamander/board::lib::newt_c3_board::reader_memory::tests::largest_block_one_byte_short_refuses_first
+salamander/board::lib::newt_c3_board::wifi_session::tests::each_dirty_condition_forces_restart
+salamander/board::lib::newt_c3_board::wifi_session::tests::only_eligible_devices_can_return_after_clean_teardown
+salamander/board::lib::newt_c3_board::wifi_session::tests::ota_activation_always_reboots
 salamander/device::lib::salamander_device::a4::tests::a4_uses_the_rounded_panel_safe_area_and_touch_first_controls
 salamander/device::lib::salamander_device::input_caps::tests::a4_has_touch_and_side_buttons_without_a_rail
 salamander/device::lib::salamander_device::input_caps::tests::invalid_contacts_centres_and_footer_pairs_are_rejected
 salamander/device::lib::salamander_device::input_caps::tests::runtime_modality_follows_device_capability_and_touch_health
 salamander/device::lib::salamander_device::input_caps::tests::x3_has_six_button_actions_and_no_touch
+salamander/device::lib::salamander_device::tests::lending_rejects_in_process_wifi - should panic
+salamander/device::lib::salamander_device::tests::wifi_memory_matches_each_target
 salamander/input::lib::newt_input_policy::clockwise_back_tests::a_restart_renews_working_passes_but_not_back_or_a_stuck_pass
 salamander/input::lib::newt_input_policy::clockwise_back_tests::book_open_defers_power_within_the_current_budget
 salamander/input::lib::newt_input_policy::clockwise_back_tests::clockwise_back_cancels_on_right_and_never_on_front_one
