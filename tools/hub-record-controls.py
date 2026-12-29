@@ -1069,7 +1069,17 @@ def history_controls(rust):
     damaged = of("a_damaged_missing_or_foreign_copy_leaves_local_history")
     cuts = of("every_card_cut_shows_whole_history_or_local_and_recovers")
     repeat = of("repeat_syncs_fetch_no_month_and_write_nothing")
+    told = of("history_is_reported_synced_only_when_every_part_finished")
+    directory = storage / "hub_stats_pass.rs"
     return [
+        # Sync says that the reading is synced only from these.
+        (storage / "hub_one_book.rs", "room, stats::Purpose::Sync).is_ok();", "room, stats::Purpose::Sync).is_ok() || true;",
+         told, "cut after"),
+        (directory, "if sync && lineage.is_none() { return Err(Outcome::Unsaved); }",
+         "if sync && lineage.is_none() { return Ok(()); }", told, "no shared history on this card"),
+        (exchange, "if own == Own::Current { Ok(()) } else { Err(Outcome::Unsaved) }", "Ok(())", told, "the ledger went back"),
+        (directory, "if sync && !history { return Err(Outcome::Unsaved); }", "",
+         ("hub_rules", "one_book::stats::x3_and_a4_merge_offline_once_without_writeback"), "Suite 1 totals without the months"),
         ([(exchange, "if me && !kept { continue; }", ""), (exchange, "if any && !me {", "if any {")],
          None, None, clean, "read-return delta"),
         (exchange, "self.work.apply(SHARED, REST, u32::max);", "self.work.apply(SHARED, REST, u32::saturating_add);",

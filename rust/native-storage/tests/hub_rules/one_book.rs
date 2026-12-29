@@ -913,12 +913,24 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
     use newt_core::hub_rules::Verdict;
     use newt_core::hub_slots::Saved;
     use newt_core::update_mode_request::HubSyncResult as R;
-    use newt_native_storage::hub_one_book::{Outcome, PassReport, classify_outcome};
+    use newt_native_storage::hub_one_book::{self, Outcome, PassReport};
+    fn classify_outcome<F>(outcome: Option<&Outcome<F>>, sent: bool, contacted: bool) -> R {
+        hub_one_book::classify_outcome(outcome, &PassReport { sent, contacted, ..PassReport::default() })
+    }
 
-    assert_eq!(classify_outcome::<Lost>(Some(&CURRENT), true, true), R::Sent);
-    assert_eq!(classify_outcome::<Lost>(Some(&CURRENT), false, true), R::UpToDate);
-    assert_eq!(classify_outcome::<Lost>(Some(&WAITING), false, true), R::None);
-    assert_eq!(classify_outcome::<Lost>(Some(&WAITING), true, true), R::None);
+    // A no-op Sync is as complete as one that sent something, and an
+    // unfinished history is named in both.
+    for sent in [false, true] {
+        for (outcome, history, result) in [
+            (&CURRENT, true, R::Synced),
+            (&CURRENT, false, R::HistoryUnconfirmed),
+            (&WAITING, true, R::OfferWaiting),
+            (&WAITING, false, R::OfferHistoryUnconfirmed),
+        ] {
+            let report = PassReport { sent, contacted: true, history, ..PassReport::default() };
+            assert_eq!(hub_one_book::classify_outcome(Some(outcome), &report), result, "sent: {sent}, history: {history}");
+        }
+    }
     assert_eq!(
         classify_outcome::<Lost>(Some(&Outcome::Desk(Turn::Done(Ended::Stopped(Verdict::Absent)))), false, true),
         R::Absent,
@@ -979,7 +991,7 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
     let pre_out = a.pass_with_link(&mut pre, newest(at(10)), &mut || 0, &mut pre_report);
     assert_eq!(pre_out, Outcome::Link(Lost::Cut));
     assert!(!pre_report.contacted && !pre_report.sent);
-    assert_eq!(classify_outcome(Some(&pre_out), pre_report.sent, pre_report.contacted), R::Unreachable);
+    assert_eq!(hub_one_book::classify_outcome(Some(&pre_out), &pre_report), R::Unreachable);
 
     // End-to-end: first calls finish, then a later call stalls/cuts while a
     // place waits -> contacted=true -> SyncUnconfirmed (the device case).
@@ -989,7 +1001,7 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
     let mid_out = a.pass_with_link(&mut mid, newest(at(10)), &mut || 0, &mut mid_report);
     assert_eq!(mid_out, Outcome::Link(Lost::Cut));
     assert!(mid_report.contacted);
-    assert_eq!(classify_outcome(Some(&mid_out), mid_report.sent, mid_report.contacted), R::SyncUnconfirmed);
+    assert_eq!(hub_one_book::classify_outcome(Some(&mid_out), &mid_report), R::SyncUnconfirmed);
 
     // End-to-end: CAS sent and link cuts before reply -> sent=true, contacted=true -> SyncUnconfirmed.
     hub.cut_after_write = true;
@@ -998,9 +1010,9 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
     hub.cut_after_write = false;
     assert_eq!(cas_out, Outcome::Link(Lost::Cut));
     assert!(cas_report.sent && cas_report.contacted);
-    assert_eq!(classify_outcome(Some(&cas_out), cas_report.sent, cas_report.contacted), R::SyncUnconfirmed);
+    assert_eq!(hub_one_book::classify_outcome(Some(&cas_out), &cas_report), R::SyncUnconfirmed);
 
-    // End-to-end PassReport distinguishes Sent from UpToDate and records timestamps.
+    // End-to-end the report records timestamps. This Hub keeps no history.
     let mut hub2 = Hub::new(&["first-add"]);
     let mut c = Newt::new(&hub2, 1);
     c.press(at(10));
@@ -1013,9 +1025,9 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
     assert_eq!(outcome, CURRENT);
     assert!(report.sent && report.contacted);
     assert!(report.call_done_ms.is_some() && report.card_save_done_ms.is_some());
-    assert_eq!(classify_outcome(Some(&outcome), report.sent, report.contacted), R::Sent);
+    assert_eq!(hub_one_book::classify_outcome(Some(&outcome), &report), R::HistoryUnconfirmed);
 
-    // Second pass at the same place sends nothing -> UpToDate.
+    // A second pass at the same place sends nothing and says the same.
     let mut report2 = PassReport::default();
     let outcome2 = c.pass_reported(&mut hub2, newest(at(10)), &mut || {
         now_ms += 10;
@@ -1023,7 +1035,7 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
     }, &mut report2);
     assert_eq!(outcome2, CURRENT);
     assert!(!report2.sent && report2.contacted);
-    assert_eq!(classify_outcome(Some(&outcome2), report2.sent, report2.contacted), R::UpToDate);
+    assert_eq!(hub_one_book::classify_outcome(Some(&outcome2), &report2), R::HistoryUnconfirmed);
 
     // Hub reset clears the book record -> Absent.
     hub2.live = None;
@@ -1032,7 +1044,7 @@ fn classify_outcome_maps_every_result_including_absent_and_unconfirmed_save() {
         now_ms += 10;
         now_ms
     }, &mut report3);
-    assert_eq!(classify_outcome(Some(&outcome3), report3.sent, report3.contacted), R::Absent);
+    assert_eq!(hub_one_book::classify_outcome(Some(&outcome3), &report3), R::Absent);
 }
 
 /// Suppress the interaction, not the information: when B silently retires A's

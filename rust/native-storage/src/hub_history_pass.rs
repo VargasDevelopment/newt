@@ -153,7 +153,18 @@ fn get_months(bytes: &[u8], chunk: u8, out: &mut Chunk) -> bool {
     (first_month(chunk)..).zip(out).all(|(number, month)| peer::get_month(bytes, number, month))
 }
 
-/// Runs after the directory in `room.turn.bucket` was confirmed.
+/// What the shared record holds of this card's own reading.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Own {
+    Current,
+    /// Only what an earlier Sync published: the card cannot say more now.
+    Earlier,
+    /// Not known yet, and peer months beside it could count twice.
+    Unknown,
+}
+
+/// Runs after the directory in `room.turn.bucket` was confirmed. Ok only when
+/// this card's own reading is up to date there as well.
 #[inline(never)]
 pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     link: &mut L, card: &mut Card<'_, N>, stored: &Stored, sign: &mut Signer<'_, P, R>,
@@ -164,8 +175,9 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     let done = with_lent::<Work, _>(spare, |slot| {
         let work = Work::start(slot, room.turn.bucket);
         let mut pass = Pass { link, card, stored, sign, head, origin: lineage.origin(), place, room, work };
-        if pass.publish(fence)? { pass.refresh()?; }
-        Ok(())
+        let own = pass.publish(fence)?;
+        if own != Own::Unknown { pass.refresh()?; }
+        if own == Own::Current { Ok(()) } else { Err(Outcome::Unsaved) }
     });
     room.spare = spare;
     done.unwrap_or(Err(Outcome::Unavailable))
@@ -271,10 +283,9 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
     }
 
     /// Months go first and the shared record last, so after a cut the next
-    /// Sync compares them again. False: this card's part of the history is
-    /// not known yet, and peer months beside it could count twice.
+    /// Sync compares them again.
     #[inline(never)]
-    fn publish(&mut self, fence: pack::Fence) -> Result<bool, Outcome<L::Failure>> {
+    fn publish(&mut self, fence: pack::Fence) -> Result<Own, Outcome<L::Failure>> {
         let id = self.id(&[b"newt-stats-sum-1", &self.head.collection])?;
         let base = self.fetch(&id, Absence::Prove)?;
         let bytes = &mut *self.room.turn.bucket;
@@ -289,16 +300,18 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
         hub_stats::load_imports(self.card.native, self.card.facts, &mut work.imports);
         peer::keep_larger_import(&mut work.summary[8..], &work.imports);
 
-        let known = if let Some(me) = self.place.me {
-            self.publish_months(me, fence)? || self.work.row(me).is_some()
-        } else {
-            fence.counts == [0; 2]
+        let own = match self.place.me {
+            Some(me) => if self.publish_months(me, fence)? { Own::Current }
+                else if self.work.row(me).is_some() { Own::Earlier }
+                else { Own::Unknown },
+            None if fence.counts == [0; 2] => Own::Current,
+            None => Own::Unknown,
         };
         if crc32(&self.work.summary) != was {
             *self.room.turn.bucket = self.work.summary;
             self.send(&id, base.as_ref())?;
         }
-        Ok(known)
+        Ok(own)
     }
 
     /// False: the ledger or an archive cannot say now. Nothing changed.

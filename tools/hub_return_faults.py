@@ -24,7 +24,7 @@ REFUSED = "Newt Hub refused Sync. Your place is still here. If this Newt was rem
 UNREACHABLE = "Sync didn't finish. Couldn't reach Newt Hub."
 UNCONFIRMED = "Sync couldn't be confirmed. Try again."
 STOPPED = "Sync stopped."
-SENT = "Synced. Your place was sent."
+SENT = "Your reading is synced."
 NEED_FILE = "Copy a new Sync file from Newt Hub to the card."
 PAGE = re.compile(r"Reader page: (spine=\d+ page=\d+ count=\d+ character=\d+)")
 BOOK = re.compile(r"DIAG .* reader_open=1 .* current_book=([1-9]\d*)")

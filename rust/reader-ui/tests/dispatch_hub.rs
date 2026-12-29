@@ -94,13 +94,17 @@ fn syncing_panel_ignores_all_input() {
 fn hub_sync_result_notices_map_render_and_clear_on_input() {
     use newt_core::update_mode_request::HubSyncResult as R;
     use newt_reader_ui::{
-        Orientation, TextSize, hub_sync_notice_text, is_hub_sync_notice, notice_for_hub_result,
+        Orientation, TextSize, hub_sync_notice_text, is_hub_sync_notice, notice_for_hub_result, notice_for_quiet_offer,
         render_hub_sync_card, render_page_notice,
     };
     let cases = [
         (R::None, N::None, None),
-        (R::Sent, N::HubSyncSent, Some(b"Synced. Your place was sent.".as_slice())),
-        (R::UpToDate, N::HubSyncUpToDate, Some(b"Synced. You're up to date.".as_slice())),
+        (R::Synced, N::HubSyncComplete, Some(b"Your reading is synced.".as_slice())),
+        (R::HistoryUnconfirmed, N::HubSyncHistoryUnconfirmed,
+            Some(b"Your place is synced. Reading history couldn't be confirmed. Try again.".as_slice())),
+        // The offer check answers these: Go/Stay, or `notice_for_quiet_offer`.
+        (R::OfferWaiting, N::None, None),
+        (R::OfferHistoryUnconfirmed, N::None, None),
         (R::Unreachable, N::HubSyncUnreachable, Some(b"Sync didn't finish. Couldn't reach Newt Hub.".as_slice())),
         (R::Absent, N::HubSyncAbsent, Some(b"Sync stopped. Newt Hub doesn't have this book's place.".as_slice())),
         (R::Stopped, N::HubSyncStopped, Some(b"Sync stopped.".as_slice())),
@@ -120,8 +124,16 @@ fn hub_sync_result_notices_map_render_and_clear_on_input() {
     ];
     assert!(!is_hub_sync_notice(N::BookChanged));
     assert!(!is_hub_sync_notice(N::SaveFailed));
-    for (result, expected_notice, expected_text) in cases {
-        let notice = notice_for_hub_result(result);
+    let returned = cases.map(|(result, notice, text)| (notice_for_hub_result(result), notice, text));
+    let quiet = [
+        (true, true, N::HubSyncComplete, b"Your reading is synced.".as_slice()),
+        (true, false, N::HubSyncHistoryUnconfirmed,
+            b"Your place is synced. Reading history couldn't be confirmed. Try again."),
+        (false, true, N::HubSyncPlaceUnconfirmed,
+            b"Reading history is synced. Your place couldn't be confirmed. Try again."),
+        (false, false, N::HubSyncResultUnconfirmed, b"Sync couldn't be confirmed. Try again."),
+    ].map(|(place, history, notice, text)| (notice_for_quiet_offer(place, history), notice, Some(text)));
+    for (notice, expected_notice, expected_text) in returned.into_iter().chain(quiet) {
         assert_eq!(notice, expected_notice);
         assert_eq!(is_hub_sync_notice(notice), expected_text.is_some());
         assert_eq!(hub_sync_notice_text(notice), expected_text);

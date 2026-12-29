@@ -247,18 +247,20 @@ fn ancestor<N: Native>(card: &mut Card<'_, N>, stored: &Stored, room: &mut Netwo
         .then(|| heads.iter().any(|hash| *hash != [0; 32] && hash[..] == room.turn.bucket[8..40]))
 }
 
+/// For Sync, Ok only when the totals and the months both finished.
 #[inline(never)]
 pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     link: &mut L, card: &mut Card<'_, N>, stored: &Stored, sign: &mut Signer<'_, P, R>,
     head: &Checkpoint, room: &mut Network<'_>, purpose: Purpose,
 ) -> Result<(), Outcome<L::Failure>> {
     let keys = sign.credentials.keys.as_ref().ok_or(Outcome::Keyless)?;
+    let sync = matches!(purpose, Purpose::Sync);
     let mut lineage = None;
     let lineage = hub_stats::load_in(card.native, card.facts, room.turn.bucket, &mut lineage)
         .ok()
         .and_then(|()| lineage)
         .filter(|l| Some(*l.creator()) == hub_stats::creator(&sign.credentials.device));
-    if matches!(purpose, Purpose::Sync) && lineage.is_none() { return Ok(()); }
+    if sync && lineage.is_none() { return Err(Outcome::Unsaved); }
     let id = record_id(&keys.id, &[b"newt-stats-dir-1", &head.collection]);
     let proof = |room: &Network<'_>| if suite2(room) { Absence::Prove } else { Absence::ReadOnly };
     let base = fetch(link, card, stored, sign, head, &id, proof(room), room)?;
@@ -277,8 +279,8 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     };
     room.turn.bucket[8..40].copy_from_slice(&head.head);
     // Suite 2 also carries the months behind the totals.
-    let history = matches!(purpose, Purpose::Sync) && suite2(room);
-    if let (Purpose::Sync, Some(lineage)) = (purpose, &lineage) {
+    let history = sync && suite2(room);
+    if sync && let Some(lineage) = &lineage {
         merge(card, lineage, room.turn.bucket, history).ok_or(Outcome::Unsaved)?;
     }
     if (card.lost)() { return Err(Outcome::CardLost); }
@@ -297,6 +299,7 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
         if history { history::update(link, card, stored, sign, head, lineage, place, room)?; }
     }
     if (card.lost)() { return Err(Outcome::CardLost); }
+    if sync && !history { return Err(Outcome::Unsaved); }
     Ok(())
 }
 

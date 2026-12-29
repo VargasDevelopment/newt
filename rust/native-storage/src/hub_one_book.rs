@@ -147,17 +147,20 @@ pub struct PassReport {
     pub sent: bool,
     /// At least one HTTP request was offered over an accepted TLS connection.
     pub contacted: bool,
+    /// The Stats directory and the reading history finished on this pass.
+    pub history: bool,
     /// Monotonic ms when the last Hub HTTP call completed.
     pub call_done_ms: Option<u32>,
     /// Monotonic ms when the last card record step completed.
     pub card_save_done_ms: Option<u32>,
 }
 
-/// Map a Hub pass outcome (plus whether an upload was sent and whether any
-/// request reached the Hub over TLS) to the short user-facing feedback code
-/// carried back to the reading boot.
+/// Map a Hub pass outcome and its report to the short user-facing feedback
+/// code carried back to the reading boot.
 ///
-/// - Success only when `Done(Ended::Current)` held with confirmed saves.
+/// - `Synced` only when `Done(Ended::Current)` held with confirmed saves and
+///   the reading history finished too, whether or not anything was sent.
+/// - An offer is not a result yet: the reading boot asks, or reports for it.
 /// - `Unreachable` only when nothing could have reached the Hub (no Wi-Fi join
 ///   or TCP/TLS failure before any request).
 /// - `SyncUnconfirmed` whenever the Hub was reached or a state-changing request
@@ -165,8 +168,7 @@ pub struct PassReport {
 ///   mid-pass link/deadline/transport failure, `Turns`, etc.).
 pub fn classify_outcome<F>(
     outcome: Option<&Outcome<F>>,
-    sent: bool,
-    contacted: bool,
+    &PassReport { sent, contacted, history, .. }: &PassReport,
 ) -> newt_core::update_mode_request::HubSyncResult {
     use newt_core::hub_pass::Ended;
     use newt_core::hub_rules::Verdict;
@@ -174,9 +176,11 @@ pub fn classify_outcome<F>(
     match outcome {
         None => R::Unreachable,
         Some(Outcome::Desk(Turn::Done(Ended::Current))) => {
-            if sent { R::Sent } else { R::UpToDate }
+            if history { R::Synced } else { R::HistoryUnconfirmed }
         }
-        Some(Outcome::Desk(Turn::Done(Ended::Waiting))) => R::None,
+        Some(Outcome::Desk(Turn::Done(Ended::Waiting))) => {
+            if history { R::OfferWaiting } else { R::OfferHistoryUnconfirmed }
+        }
         Some(Outcome::Desk(Turn::Done(Ended::Stopped(Verdict::Absent)))) => R::Absent,
         Some(Outcome::Desk(Turn::Done(Ended::Stopped(_)))) => R::Stopped,
         Some(Outcome::Desk(Turn::Done(Ended::Unconfirmed))) => R::SyncUnconfirmed,
@@ -396,9 +400,10 @@ pub fn run_reported_deferred<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
                 }
                 Turn::Again => {}
                 Turn::Done(newt_core::hub_pass::Ended::Current | newt_core::hub_pass::Ended::Waiting) => {
-                    // Stats is optional. Its directory cannot authorize a
-                    // position. A failed Stats update retries on the next Sync.
-                    let _ = stats::update(link, card, stored, &mut sign, &head, room, stats::Purpose::Sync);
+                    // Its directory cannot authorize a position, so a failed
+                    // Stats update leaves the place settled. The report says
+                    // so, and the next Sync tries again.
+                    report.history = stats::update(link, card, stored, &mut sign, &head, room, stats::Purpose::Sync).is_ok();
                     if (card.lost)() { return Outcome::CardLost; }
                     return Outcome::Desk(turn);
                 }

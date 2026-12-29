@@ -126,7 +126,9 @@ fn x3_and_a4_merge_offline_once_without_writeback() {
     local(&mut x3, 180, 11);
     local(&mut a4, 360, 15);
     let before = [records(&x3), records(&a4)];
-    assert_eq!(x3.pass(&mut hub, None), CURRENT);
+    let mut report = hub_one_book::PassReport::default();
+    assert_eq!(x3.pass_reported(&mut hub, None, &mut || 0, &mut report), CURRENT);
+    assert!(!report.history, "Suite 1 totals without the months");
     assert_eq!(records(&x3), before[0], "merged data entered local records");
     hub.cut_after_write = true;
     assert_eq!(a4.pass(&mut hub, None), CURRENT, "lost Stats reply hid settled book");

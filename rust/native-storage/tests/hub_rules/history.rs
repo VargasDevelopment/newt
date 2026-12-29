@@ -14,7 +14,7 @@ use newt_core::{
     sleep_stats::ReadingHabit,
     stats_clock::StatsClock,
 };
-use newt_native_storage::{hub_stats::{Mounted, months}, reading_state::{FIRMWARE_STATE, FIRMWARE_STATS, ReadingStateRouter}};
+use newt_native_storage::{hub_one_book::PassReport, hub_stats::{Mounted, months}, reading_state::{FIRMWARE_STATE, FIRMWARE_STATS, ReadingStateRouter}};
 
 const DECEMBER: u16 = 2026 * 12 + 11;
 /// 25 December 2026, 21:00.
@@ -145,8 +145,15 @@ fn hub_of_two() -> Hub {
 }
 
 fn sync(reader: &mut Newt, hub: &mut Hub) {
+    assert!(sync_reported(reader, hub), "the history was not confirmed");
+}
+
+/// A Sync that settles the place; whether the reading history finished too.
+fn sync_reported(reader: &mut Newt, hub: &mut Hub) -> bool {
     reader.boot();
-    assert_eq!(reader.pass(hub, None), CURRENT);
+    let mut report = PassReport::default();
+    assert_eq!(reader.pass_reported(hub, None, &mut || 0, &mut report), CURRENT);
+    report.history
 }
 
 fn summary_id(reader: &Newt) -> [u8; 16] {
@@ -479,6 +486,55 @@ fn every_lost_request_is_repaired_by_the_next_sync() {
     }
 }
 
+/// Sync tells the reader that all their reading is synced from this report.
+#[test]
+fn history_is_reported_synced_only_when_every_part_finished() {
+    let newt = |hub: &Hub, id: u8, mounted: bool| {
+        let mut newt = Newt::new(hub, id);
+        read(&mut newt, &months(SEASON, NIGHT), 12, 3);
+        if mounted { mount(&mut newt, id).unwrap(); }
+        newt
+    };
+    // The place settles before the Stats requests, so a cut there loses only
+    // the history.
+    let mut place_only = 0;
+    for calls in 1.. {
+        let mut hub = hub_of_two();
+        let mut main = newt(&hub, 1, true);
+        let mut report = PassReport::default();
+        let mut link = Connection::new(&mut hub);
+        link.cut_after_calls = Some(calls);
+        let outcome = main.pass_with_link(&mut link, None, &mut || 0, &mut report);
+        let whole = link.calls <= calls;
+        assert_eq!(report.history, whole, "cut after {calls} requests");
+        if whole { break; }
+        place_only += usize::from(outcome == CURRENT);
+    }
+    assert!(place_only > 3, "no cut fell inside the history");
+
+    // A card with no history of its own yet, then one whose ledger cannot
+    // speak for reading that the Hub already has.
+    let mut hub = hub_of_two();
+    let mut main = newt(&hub, 1, false);
+    assert!(!sync_reported(&mut main, &mut hub), "no shared history on this card");
+    mount(&mut main, 1).unwrap();
+    sync(&mut main, &mut hub);
+    read(&mut main, &[], 0, 0);
+    assert!(!sync_reported(&mut main, &mut hub), "the ledger went back");
+    read(&mut main, &months(SEASON, NIGHT), 12, 3);
+    sync(&mut main, &mut hub);
+
+    // An offer says the same of the history as a settled place does.
+    main.press(at(10));
+    assert_eq!(main.pass(&mut hub, newest(at(10))), CURRENT);
+    for mounted in [true, false] {
+        let mut other = newt(&hub, 2, mounted);
+        let mut report = PassReport::default();
+        assert_eq!(other.pass_reported(&mut hub, newest(at(30)), &mut || 0, &mut report), WAITING);
+        assert_eq!(report.history, mounted, "beside an offer");
+    }
+}
+
 #[test]
 fn a_new_five_months_follows_the_last() {
     let mut hub = hub_of_two();
@@ -687,7 +743,7 @@ fn a_missing_record_never_turns_earlier_reading_into_own() {
     let summary = summary_id(&main);
     let records = hub.history.clone();
     hub.history.retain(|id, _| *id == summary);
-    sync(&mut main, &mut hub);
+    assert!(!sync_reported(&mut main, &mut hub), "months the Hub withheld were reported as synced");
     for (id, record) in records { hub.history.entry(id).or_insert(record); }
     for reader in [&mut main, &mut clean] { sync(reader, &mut hub); }
     assert_eq!(shown(&clean).months, all, "earlier reading counted as own");
