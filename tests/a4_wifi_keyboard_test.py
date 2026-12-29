@@ -12,7 +12,7 @@ import host_common
 import preview_driver
 import rust_preview
 from a4_clock_update_test import screen, write_a4_world
-from a4_touch_journey_test import SETTINGS_Y, panel_tap, usb_input, usb_replies
+from a4_touch_journey_test import SETTINGS_Y, ink, native_ink, panel_tap, usb_input, usb_replies
 
 
 def key(x, row):
@@ -75,6 +75,19 @@ def boot_wifi_samples(firmware, world, samples, **conf):
 def boot_wifi(firmware, world, taps, **conf):
     """Open Wi-Fi from Settings, then exercise the page with `taps` and `conf`."""
     return boot_wifi_samples(firmware, world, [panel_tap(*t) for t in taps], **conf)
+
+
+def scan_back(firmware):
+    action = (24, 88, 128, 152)
+    with host_common.native_fixture_root() as world:
+        reason, _ = boot_wifi(firmware, world, (), freeze="wifi.scan")
+        assert reason == "freeze"
+        assert not ink((world / "frame.pbm").read_bytes(), *action), "scan offers a dead Back"
+    with host_common.native_fixture_root() as world:
+        reason, left = boot_wifi(firmware, world, (BACK,))
+        assert native_ink((world / "before-touch-3.bin").read_bytes(), *action), "scan results lost Back"
+        assert reason == "idle" and not left and screen(world) == "2", "Back did not return to Settings"
+    print("PASS A4 Wi-Fi scan hides Back until the networks page accepts taps")
 
 
 def trace_modes(world):
@@ -423,6 +436,7 @@ def main(argv=None):
     part = args.part[0] if args.part else None
     if not args.controls_only:
         firmware = rust_preview.build(a4=True)
+        scan_back(firmware)
         save_password(firmware)
         usb_keyboard(firmware)
         fast_typing(firmware)

@@ -135,6 +135,9 @@ fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option
     }
 }
 pub(super) fn networks_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
+    if newt_core::frame::INPUT_CAPS.touch_first() && view.scan == WifiScan::Scanning {
+        return SystemButtons::none();
+    }
     let confirm = if view.network_focus == 0 { (view.scan != WifiScan::Scanning).then_some(b"Scan".as_slice()) }
         else { Some(if forget_focused(view) { b"Forget".as_slice() } else if connect_focused(view) { b"Test" } else { b"Pick" }) };
     clamped_list_buttons(Some(b"Back"), confirm, u32::from(view.network_focus), network_rows(view))
@@ -383,6 +386,22 @@ mod tests {
             let mut note = [0; 160];
             offer_note(&view, &offer, &mut note);
             assert!(cstr(&note).ends_with(suffix), "running={running:?}");
+        }
+    }
+
+    #[test]
+    fn network_scan_hides_touch_back_until_results_or_failure() {
+        let mut view = UpdateView::new(c"0.6.0", Empty([0; PASSWORD_BYTES]), Empty([0; 32]));
+        view.page = UpdatePage::Networks;
+        view.scan = WifiScan::Scanning;
+        if newt_core::frame::INPUT_CAPS.touch_first() {
+            assert_eq!(update_buttons(&view), SystemButtons::none());
+        } else {
+            assert_eq!(update_buttons(&view), SystemButtons::back_only(b"Back"));
+        }
+        for scan in [WifiScan::Done, WifiScan::Failed] {
+            view.scan = scan;
+            assert_eq!(update_buttons(&view), SystemButtons::back_confirm(b"Back", Some(b"Scan")));
         }
     }
 

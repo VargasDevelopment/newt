@@ -2,7 +2,7 @@
 use core::fmt::Write;
 use newt_core::{add_books::{Outcome, SummaryGroup, summary_active, summary_overflow}, frame::Frame};
 use newt_device_ui::{UiCanvas, device_copy::*};
-use newt_library_current_ui::{AddBooksPage, render_add_books};
+use newt_library_current_ui::{AddBooksPage, draw_add_books_body, render_add_books};
 use newt_system_ui::{CONFIRM_ROW_SPACE, HitTargetSink, PAGE_BODY_TOP, PAGE_BOTTOM, PAGE_LEFT as LEFT,
     PAGE_WIDTH as WIDTH, SystemBar, SystemButtons, SystemPage};
 use super::{Attempt, ORIGIN};
@@ -28,7 +28,8 @@ pub enum Screen<'a> {
 impl crate::update_ui::TargetPage for Screen<'_> {
     fn draw(&self, bar: &SystemBar, frame: &mut Frame, targets: impl HitTargetSink) {
         let buttons = match *self {
-            Self::Unstarted(page) => return render_add_books(page, frame, bar),
+            Self::Unstarted(page) if !newt_c3_board::wifi_session::IN_PROCESS => return render_add_books(page, frame, bar),
+            Self::Unstarted(_) => SystemButtons::none(),
             Self::Join { .. } => SystemButtons::back_only(b"Done"),
             Self::Receiving { state: Receiving::Book, .. } => SystemButtons::back_only(b"Stop"),
             Self::Receiving { state: Receiving::ConfirmStop, .. } => SystemButtons::back_confirm(b"Back", Some(b"Stop")),
@@ -50,7 +51,10 @@ impl crate::update_ui::TargetPage for Screen<'_> {
                 page.confirm_row(b"Books", || CONFIRM_ROW_TOP);
             }
             Self::NoNetwork => no_network(page.canvas()),
-            Self::Unstarted(_) => {}
+            Self::Unstarted(reason) => {
+                draw_add_books_body(reason, page.canvas());
+                return_note(page.canvas());
+            }
         }
     }
 }
@@ -148,10 +152,14 @@ fn finishing(c: &mut UiCanvas<'_>, attempt: &Attempt) {
 fn no_network(c: &mut UiCanvas<'_>) {
     c.text(LEFT, PAGE_BODY_TOP + 2, Some(b"Not started"), 28, true, WIDTH, true);
     c.paragraph(LEFT, PAGE_BODY_TOP + 57, Some(b"Newt couldn't open its Wi-Fi network. Nothing changed."), 24, WIDTH, PAGE_BODY_TOP + 266);
-    c.text(LEFT, PAGE_BOTTOM - 43, Some(RESTARTS), 21, false, WIDTH, true);
+    return_note(c);
 }
 
-const RESTARTS: &[u8] = newt_core::settings_contract::NETWORK_HELP.add_books_return;
+fn return_note(c: &mut UiCanvas<'_>) {
+    c.text(LEFT, PAGE_BOTTOM - 43, Some(RETURN_TO_BOOKS), 21, false, WIDTH, true);
+}
+
+const RETURN_TO_BOOKS: &[u8] = newt_core::settings_contract::NETWORK_HELP.add_books_return;
 
 fn results(c: &mut UiCanvas<'_>, attempts: &[Attempt], idle: bool) {
     let mut y = PAGE_BODY_TOP + 2;
@@ -222,6 +230,6 @@ fn results(c: &mut UiCanvas<'_>, attempts: &[Attempt], idle: bool) {
     let has_failures = counts[SummaryGroup::NotConfirmed as usize] != 0
         || counts[SummaryGroup::NotAdded as usize] != 0;
     if !has_failures {
-        c.text(LEFT, PAGE_BOTTOM - CONFIRM_ROW_SPACE - 43, Some(RESTARTS), 21, false, WIDTH, true);
+        c.text(LEFT, PAGE_BOTTOM - CONFIRM_ROW_SPACE - 43, Some(RETURN_TO_BOOKS), 21, false, WIDTH, true);
     }
 }

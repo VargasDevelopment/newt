@@ -59,7 +59,7 @@ static const char *path_on_card(const char *path) {
     return mounted;
 }
 int32_t newt_add_space(uint32_t *free_clusters, uint32_t *cluster_bytes) {
-    if (scenario("paused")) return -1;
+    if (scenario("paused") || (long)preview_script_step() == preview_conf_long("add-books.space-fail-step", -1)) return -1;
     *free_clusters = 1024 * 1024;
     *cluster_bytes = 4096;
     return 0;

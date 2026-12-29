@@ -21,7 +21,7 @@ from gate_tier import negative_controls
 import host_common
 import preview_driver
 import rust_preview
-from a4_touch_journey_test import SETTINGS_Y, ink, panel_tap
+from a4_touch_journey_test import SETTINGS_Y, ink, native_ink, panel_tap
 import update_fixtures
 
 # Home's Books tile, the Add books tile, then its Start row.
@@ -37,8 +37,10 @@ DOWN = (*BACK[:2], 0)
 LIFT = (65535, 0, 0)
 HOME_TAP = (0x03a0, 0x0020, 16)
 HOME_HOLD = (0x03a0, 0x1020, 712)
-# Where the title band draws `< Back`.
-BACK_LABEL = (20, 85, 120, 120)
+# The top-left action in the title band.
+BACK_LABEL = (24, 88, 128, 152)
+# Reviewed glyphs in this rectangle only, including the chevron for Back.
+DONE_CRC, STOP_CRC, BACK_CRC = 0x4376BA3E, 0x5B4FBBBA, 0x940B7279
 # Left alone, the summary waits 5 s at the soonest; a tap returns sooner.
 AT_ONCE_MS = 5_000
 BOOK = "card/Newt/Books/The Small Lantern.epub"
@@ -98,9 +100,20 @@ def visit(firmware, steps, files=(), **conf):
         return frames, paints[-1] - paints[-2], replies, added
 
 
+def region(panel, left, top, right, bottom):
+    # Portrait (x, y) maps to (y, 551 - x) on the native 768 x 552 panel.
+    assert top % 8 == bottom % 8 == 0
+    return b"".join(panel[row * 96 + top // 8:row * 96 + bottom // 8] for row in range(552 - right, 552 - left))
+
+
+def title_action(panel):
+    return zlib.crc32(region(panel, *BACK_LABEL))
+
+
 def done_then_books(firmware):
     (join, summary), waited, _, added = visit(firmware, [BACK, ROW])
     assert summary != join, "the Done tap did not leave Join"
+    assert title_action(join) == DONE_CRC, "Join should show Done"
     assert not added
     assert waited is not None and waited < AT_ONCE_MS, f"the Books row did not return at once ({waited} ms)"
 
@@ -111,7 +124,9 @@ def stop(firmware):
     for body_at in (9, 1):
         (receiving, prompt, summary), waited, replies, added = visit(
             firmware, [BACK, ROW, ROW], **{"add-books.upload-at": 0, "add-books.body-at": body_at})
-        assert prompt != receiving, "the Back tap did not ask to stop"
+        assert prompt != receiving, "the Stop tap did not ask to stop"
+        assert title_action(receiving) == STOP_CRC, "Receiving should show Stop"
+        assert title_action(prompt) == BACK_CRC, "the Stop prompt should show < Back"
         assert summary not in (receiving, prompt), "the Stop row did not stop"
         assert '"interrupted"' in replies and not added, "the Stop row did not stop the send"
         assert waited is not None and waited < AT_ONCE_MS, f"the Books row did not return at once ({waited} ms)"
@@ -349,6 +364,39 @@ def remount_error_fails_safely(firmware):
         assert (world / "card/Newt/State/newt-resume.nrs").read_bytes() == resume_bytes
 
 
+def unstarted(firmware):
+    wait = {"script.next-press-ms": 500, "script.final-settle-ms": 6000}
+    with host_common.native_fixture_root() as world:
+        boot_transfer(firmware, world, "failed", [START[-1]], **wait)
+        no_network = (world / "before-touch-4.bin").read_bytes()
+    body = (24, 152, 528, 648)
+    footer = (24, 648, 528, 752)
+    assert native_ink(no_network, *footer), "NoNetwork missing its return note"
+    # Fail at entry (step 2), then after Start (step 3). Only entry can retry.
+    for name, entry, visit_fault in (
+        ("Charge", {"a4.battery.sequence": "80,80,10,80"}, {"a4.battery.sequence": "80,80,80,80,10"}),
+        ("Paused", {"add-books.space-fail-step": 2}, {"add-books.space-fail-step": 3}),
+    ):
+        with host_common.native_fixture_root() as world:
+            reason, left = boot_transfer(firmware, world, "touch", [BACK], **entry)
+            assert reason == "idle" and not left and receipt_screen(world) == "6", name
+            prompt = (world / "before-touch-3.bin").read_bytes()
+            ready = (world / "before-touch-4.bin").read_bytes()
+            assert title_action(prompt) == BACK_CRC and native_ink(prompt, 36, 662, 516, 714), name
+            assert region(prompt, *body) != region(ready, *body), f"{name} retry did not change the page"
+            assert "Newt update mode start:" not in (world / "serial.log").read_text(), name
+        with host_common.native_fixture_root() as world:
+            reason, left = boot_transfer(firmware, world, "touch", [START[-1]], **visit_fault, **wait)
+            log = (world / "serial.log").read_text()
+            assert "Newt update mode start:" in log and "Newt restarting" not in log, name
+            assert reason == "idle" and not left and receipt_screen(world) == "6", name
+            notice = (world / "before-touch-4.bin").read_bytes()
+            assert region(ready, *body) == region((world / "before-touch-3.bin").read_bytes(), *body), name
+            assert region(notice, *body) == region(prompt, *body), f"{name} guidance changed"
+            assert not native_ink(notice, *BACK_LABEL), f"{name} notice shows Back"
+            assert region(notice, *footer) == region(no_network, *footer), f"{name} should only show the return note"
+
+
 def failed_open_drains_presses(firmware):
     """A physical press made on the NoNetwork wait page must not leak onto Books."""
     with host_common.native_fixture_root() as world:
@@ -459,6 +507,7 @@ CASES = (
     ("repeated visits & follow-up Wi-Fi", repeated_visits_and_followup_wifi),
     ("interrupted upload & retry", interrupted_upload_and_retry),
     ("remount error safety", remount_error_fails_safely),
+    ("interactive entry and timed notices", unstarted),
     ("failed open drains presses", failed_open_drains_presses),
     ("summary double press does not leak", summary_double_press_does_not_leak),
     ("SO_REUSEADDR source guard", reuseaddr_source_guard),
