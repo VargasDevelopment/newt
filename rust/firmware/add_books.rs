@@ -654,3 +654,55 @@ impl Panel<'_, '_, '_, '_, '_> {
         })
     }
 }
+
+#[cfg(feature = "a4")]
+#[inline(always)]
+fn lower_flash_fence() {
+    // SAFETY: called from `visit::teardown` only after radio stop and Wi-Fi deinit.
+    unsafe { newt_c3_board::wifi_station::fence(false) };
+}
+
+#[cfg(feature = "a4")]
+#[inline(always)]
+fn flash_fenced() -> bool {
+    // SAFETY: read-only serialized flash-fence status leaf.
+    unsafe { newt_c3_board::wifi_station::fenced() }
+}
+
+#[cfg(not(feature = "a4"))]
+#[inline(always)]
+fn open_network(join: &mut http::Join) -> Result<Option<http::Network>, http::Stuck> {
+    // SAFETY: dedicated Wi-Fi boot after the SDK constructors ran.
+    unsafe { http::Network::open(join) }
+}
+
+#[cfg(all(not(feature = "a4"), feature = "dev-add-books-sta"))]
+#[inline(always)]
+fn open_network_sta(
+    ssid: &[u8],
+    pass: &[u8],
+    join: &mut http::Join,
+    ip_buf: &mut [u8; 24],
+) -> Result<Option<http::Network>, http::Stuck> {
+    // SAFETY: dedicated Wi-Fi boot; slices and output buffer live for synchronous connect.
+    unsafe { http::Network::open_sta(ssid, pass, join, ip_buf) }
+}
+
+#[cfg(feature = "a4")]
+#[inline(always)]
+fn open_network_a4(join: &mut http::Join) -> http::OpenResult {
+    // SAFETY: exclusive in-process S3 visit; partial handles return to `visit::teardown`.
+    unsafe { http::Network::open_a4(join) }
+}
+
+#[cfg(all(feature = "a4", feature = "dev-add-books-sta"))]
+#[inline(always)]
+fn open_network_sta_a4(
+    ssid: &[u8],
+    pass: &[u8],
+    join: &mut http::Join,
+    ip_buf: &mut [u8; 24],
+) -> http::OpenResult {
+    // SAFETY: exclusive in-process S3 visit; local slices live for synchronous connect.
+    unsafe { http::Network::open_sta_a4(ssid, pass, join, ip_buf) }
+}

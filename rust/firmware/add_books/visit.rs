@@ -41,16 +41,15 @@ fn teardown(
     let (netif_gone, loop_deleted) = if radio_stopped && wifi_deinit {
         let netif_gone = network.destroy_netif();
         let loop_deleted = network.delete_loop();
-        // SAFETY: radio stopped and Wi-Fi driver deinitialized; lower flash fence.
-        unsafe { newt_c3_board::wifi_station::fence(false) };
+        // Radio stopped and Wi-Fi driver deinitialized; lower flash fence.
+        super::lower_flash_fence();
         (netif_gone, loop_deleted)
     } else {
         (false, false)
     };
     wipe_join(join);
     frame.fill(0);
-    // SAFETY: read-only serialized flash-fence status leaf.
-    let flash_fenced = unsafe { newt_c3_board::wifi_station::fenced() };
+    let flash_fenced = super::flash_fenced();
     let audit = newt_c3_board::wifi_session::TeardownAudit {
         radio_stopped,
         deinitialized: wifi_deinit && netif_gone && loop_deleted,
@@ -113,21 +112,17 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
     #[cfg(feature = "dev-add-books-sta")]
     let mut ip_buf = [0u8; 24];
     let mut join = http::Join::EMPTY;
-    // SAFETY: this is the dedicated Wi-Fi boot after the SDK constructors ran.
     #[cfg(not(feature = "dev-add-books-sta"))]
-    let session = if powered { unsafe { Network::open(&mut join) } } else { Ok(None) };
+    let session = if powered { super::open_network(&mut join) } else { Ok(None) };
     #[cfg(feature = "dev-add-books-sta")]
     let session = if powered {
         let opened = if choice.saved {
             let ssid = CStr::from_bytes_until_nul(&choice.name).map_or(b"".as_slice(), CStr::to_bytes);
             let pass_len = newt_core::wifi_network_store::workflow::Secret::size(&password);
             let pass = &newt_core::wifi_network_store::workflow::Secret::bytes(&password)[..pass_len];
-            // SAFETY: dedicated Wi-Fi boot after SDK constructors; ssid, pass, and ip_buf
-            // are valid local slices for the duration of the synchronous STA connect call.
-            unsafe { Network::open_sta(ssid, pass, &mut join, &mut ip_buf) }
+            super::open_network_sta(ssid, pass, &mut join, &mut ip_buf)
         } else {
-            // SAFETY: this is the dedicated Wi-Fi boot after the SDK constructors ran.
-            unsafe { Network::open(&mut join) }
+            super::open_network(&mut join)
         };
         newt_core::wifi_network_store::workflow::Secret::clear(&mut password, &Wipe);
         opened
@@ -205,19 +200,16 @@ pub(crate) fn run_visit(ui: &mut NetworkUi<'_, '_>, frame: &mut Frame, events: &
     let mut join = http::Join::EMPTY;
     let opened = if powered {
         #[cfg(not(feature = "dev-add-books-sta"))]
-        // SAFETY: exclusive in-process S3 visit; partial handles return to `teardown`.
-        let result = unsafe { Network::open_a4(&mut join) };
+        let result = super::open_network_a4(&mut join);
         #[cfg(feature = "dev-add-books-sta")]
         let result = {
             let opened = if choice.saved {
                 let ssid = CStr::from_bytes_until_nul(&choice.name).map_or(b"".as_slice(), CStr::to_bytes);
                 let pass_len = newt_core::wifi_network_store::workflow::Secret::size(&password);
                 let pass = &newt_core::wifi_network_store::workflow::Secret::bytes(&password)[..pass_len];
-                // SAFETY: exclusive in-process S3 visit; local slices are live for the synchronous call.
-                unsafe { Network::open_sta_a4(ssid, pass, &mut join, &mut ip_buf) }
+                super::open_network_sta_a4(ssid, pass, &mut join, &mut ip_buf)
             } else {
-                // SAFETY: exclusive in-process S3 visit; partial handles return to `teardown`.
-                unsafe { Network::open_a4(&mut join) }
+                super::open_network_a4(&mut join)
             };
             newt_core::wifi_network_store::workflow::Secret::clear(&mut password, &Wipe);
             opened
