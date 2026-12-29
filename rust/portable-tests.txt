@@ -702,7 +702,9 @@ device-ui::lib::newt_device_ui::reading_history::axis::tests::scales_cover_recor
 device-ui::lib::newt_device_ui::reading_history::axis::tests::slots_clear_the_axis_and_each_other_even_on_a_narrow_page
 device-ui::lib::newt_device_ui::reading_history::book::tests::cross_ink_completed_renders_unknown_finish_row_distinct_from_not_yet
 device-ui::lib::newt_device_ui::reading_history::book::tests::empty_copy_fits_narrower_x3_column
-device-ui::lib::newt_device_ui::reading_history::calendar::equal_area_bands_keep_a_constant_squared_width_and_radial_gap
+device-ui::lib::newt_device_ui::reading_history::calendar::tests::equal_area_bands_keep_a_constant_squared_width_and_radial_gap
+device-ui::lib::newt_device_ui::reading_history::calendar::tests::negative_control_legacy_offset_428_overlaps_month_labels_on_480px_screens
+device-ui::lib::newt_device_ui::reading_history::calendar::tests::year_heatmap_geometry_and_pixels_stay_clear_across_all_layouts
 device-ui::lib::newt_device_ui::reading_history::compare::tests::every_stop_note_fits_one_line
 device-ui::lib::newt_device_ui::reading_history::compare::tests::monthly_series_ends_on_its_exact_month_end_total
 device-ui::lib::newt_device_ui::reading_history::habits::tests::afternoon_hatch_is_a_bold_forward_diagonal_unlike_night
