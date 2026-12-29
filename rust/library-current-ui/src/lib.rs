@@ -737,7 +737,7 @@ pub use borrowed::alpha15_library_ui_borrowed;
 
 mod status;
 mod add_books;
-pub use add_books::{render_add_books, render_add_books_to};
+pub use add_books::{draw_add_books_body, render_add_books, render_add_books_to};
 /// Compose the actual no-card/loading/unavailable shelf without manufacturing
 /// a filesystem capability before the card has mounted.
 pub fn paint_without_files(state: &mut LibraryUiState<'_>, frame: Option<&mut Frame>, bar: &SystemBar) -> bool {

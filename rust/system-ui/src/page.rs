@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Primary pages: white paper under the
-//! header, a title band with an unboxed Back on touch, and full-width list rows.
+//! header, a title band with an unboxed action on touch, and full-width list rows.
 use crate::{
     Action, Area, ButtonSlot, Card, Frame, HitTargetSink, HomePlane, SystemBar, SystemButtons, SystemPage, UiCanvas,
     WIDTH, draw_frosted_system_header, draw_system_footer, layout::{self, PageLayout}, shell::BACK_FONT,
@@ -36,7 +36,7 @@ const PAGE_AREA: Area = Area { clip: PAGE_CLIP, left: PAGE_LEFT, width: PAGE_WID
 
 impl<'a> SystemPage<'a> {
     /// Draw a primary page: white paper under the header, the title band, and
-    /// Back in that band where no rail labels it. The caller starts the generation.
+    /// the Back slot in that band where no rail labels it. The caller starts the generation.
     pub fn primary<T: HitTargetSink>(
         frame: Option<&'a mut Frame>,
         bar: &SystemBar,
@@ -44,12 +44,11 @@ impl<'a> SystemPage<'a> {
         title: Option<&[u8]>,
         mut targets: T,
     ) -> SystemPage<'a, T> {
-        let has_back = buttons.shows(ButtonSlot::Back);
         // One drawing body serves both sinks, as in `collect`.
         let canvas = if T::COLLECTS_TARGETS {
-            Self::draw_primary(frame, bar, buttons, title, has_back, &mut targets)
+            Self::draw_primary(frame, bar, buttons, title, &mut targets)
         } else {
-            Self::draw_primary(frame, bar, buttons, title, has_back, &mut ())
+            Self::draw_primary(frame, bar, buttons, title, &mut ())
         };
         SystemPage { canvas, targets, area: PAGE_AREA }
     }
@@ -59,7 +58,6 @@ impl<'a> SystemPage<'a> {
         bar: &SystemBar,
         buttons: SystemButtons<'_>,
         title: Option<&[u8]>,
-        has_back: bool,
         targets: &mut impl HitTargetSink,
     ) -> UiCanvas<'a> {
         if let Some(frame) = frame.as_deref_mut() {
@@ -71,7 +69,7 @@ impl<'a> SystemPage<'a> {
         let mut canvas = UiCanvas::portrait(frame).with_modality(bar.modality);
         let c = PAGE_CLIP;
         canvas.clip(c.x, c.y, c.width, c.height);
-        draw_primary_title(&mut canvas, &layout::PAGE, title, has_back, targets);
+        draw_primary_title(&mut canvas, &layout::PAGE, title, buttons.label_for(ButtonSlot::Back), targets);
         canvas
     }
 }
@@ -207,9 +205,8 @@ impl PageList {
     }
 }
 
-/// The typographic Back in a primary page's title band: a chevron and the
-/// word, no box. Offsets are from the target's top-left.
-const PAGE_BACK_CHEVRON_X: i32 = 13;
+/// Only Back gets a chevron. Other actions start at its left edge.
+const PAGE_ACTION_X: i32 = 13;
 const PAGE_BACK_CHEVRON_MIDDLE: i32 = 24;
 const PAGE_BACK_CHEVRON_HALF: i32 = 8;
 const PAGE_BACK_LABEL_X: i32 = 32;
@@ -220,17 +217,21 @@ fn draw_primary_title(
     canvas: &mut UiCanvas<'_>,
     page: &PageLayout,
     title: Option<&[u8]>,
-    has_back: bool,
+    back_label: Option<&[u8]>,
     targets: &mut impl HitTargetSink,
 ) {
-    if let (Some(back), Some(back_hit), true) = (page.back, page.back_hit, has_back) {
-        let (x, y) = (back.x + PAGE_BACK_CHEVRON_X, back.y + PAGE_BACK_CHEVRON_MIDDLE);
-        let half = PAGE_BACK_CHEVRON_HALF;
-        canvas.line(x + half, y - half, x, y, 2, true);
-        canvas.line(x, y, x + half, y + half, 2, true);
+    if let (Some(back), Some(back_hit), Some(label)) = (page.back, page.back_hit, back_label) {
+        let inset = if label == b"Back" {
+            let (x, y) = (back.x + PAGE_ACTION_X, back.y + PAGE_BACK_CHEVRON_MIDDLE);
+            let half = PAGE_BACK_CHEVRON_HALF;
+            canvas.line(x + half, y - half, x, y, 2, true);
+            canvas.line(x, y, x + half, y + half, 2, true);
+            PAGE_BACK_LABEL_X
+        } else {
+            PAGE_ACTION_X
+        };
         let top = back.y + PAGE_BACK_BASELINE - BACK_FONT as i32;
-        let label_width = back.width - PAGE_BACK_LABEL_X;
-        canvas.text(back.x + PAGE_BACK_LABEL_X, top, Some(b"Back"), BACK_FONT, false, label_width, true);
+        canvas.text(back.x + inset, top, Some(label), BACK_FONT, false, back.width - inset, true);
         targets.record(back_hit, back_hit, Action::Back, None);
     }
     let fits = atlas::text_width(title, PAGE_TITLE_PIXELS, true).min(page.title_width);
@@ -312,7 +313,7 @@ mod tests {
         let mut frame = [0; FRAME_BYTES];
         let mut canvas = UiCanvas::new(Some(&mut frame), i32::from(a4.width), (FRAME_BYTES * 8 / usize::from(a4.width)) as i32);
         canvas.clip(page.clip.x, page.clip.y, page.clip.width, page.clip.height);
-        draw_primary_title(&mut canvas, &page, Some(b"Settings"), true, &mut targets);
+        draw_primary_title(&mut canvas, &page, Some(b"Settings"), Some(b"Back"), &mut targets);
         assert_eq!(
             targets.as_slice(),
             &[HitTarget::new(LayoutRect { left: 0, top: 0, right: 128, bottom: 152 }, Action::Back, None)]

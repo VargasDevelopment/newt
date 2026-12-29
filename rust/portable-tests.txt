@@ -727,6 +727,7 @@ device-ui::lib::newt_device_ui::update::paint::tests::every_drawn_key_has_its_ow
 device-ui::lib::newt_device_ui::update::paint::tests::keyboard_outer_keys_cover_horizontal_clip_strips_without_overlap
 device-ui::lib::newt_device_ui::update::paint::tests::keyboard_targets_depend_only_on_the_layout
 device-ui::lib::newt_device_ui::update::paint::tests::letters_shift_keeps_identical_targets_while_symbols_shift_changes_them
+device-ui::lib::newt_device_ui::update::paint::tests::network_scan_hides_touch_back_until_results_or_failure
 device-ui::lib::newt_device_ui::update::paint::tests::older_offer_hint_recognizes_new_and_legacy_nightlies
 device-ui::lib::newt_device_ui::update::paint::tests::only_button_led_devices_name_the_side_buttons
 device-ui::lib::newt_device_ui::update::status::tests::a_failed_check_distinguishes_setup_and_join_failure

@@ -15,7 +15,12 @@ pub fn render_add_books_to(page: AddBooksPage, frame: &mut Frame, bar: &SystemBa
     };
     let buttons = SystemButtons::back_confirm(b"Back", Some(confirm));
     let mut page_ui = SystemPage::primary(Some(frame), bar, buttons, Some(b"Add books"), targets);
-    let c = page_ui.canvas();
+    draw_add_books_body(page, page_ui.canvas());
+    page_ui.confirm_row(confirm, || PAGE_BODY_TOP + 510);
+}
+
+/// The same guidance appears before entry and during a timed return to Books.
+pub fn draw_add_books_body(page: AddBooksPage, c: &mut newt_system_ui::UiCanvas<'_>) {
     match page {
         AddBooksPage::Ready | AddBooksPage::SaveUnconfirmed => {
             c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 2, Some(b"Send books from a phone or computer. Newt opens its own Wi-Fi network for them to join."), 24, PAGE_WIDTH, PAGE_BODY_TOP + 138);
@@ -37,5 +42,4 @@ pub fn render_add_books_to(page: AddBooksPage, frame: &mut Frame, bar: &SystemBa
             c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 169, Some(b"If the battery level is blank, restart your Newt and try again."), 21, PAGE_WIDTH, PAGE_BODY_TOP + 344);
         }
     }
-    page_ui.confirm_row(confirm, || PAGE_BODY_TOP + 510);
 }
