@@ -339,7 +339,7 @@ impl Runtime {
         #[cfg(feature = "hub")]
         {
             Self::mount_stats(home, ui);
-            if origin == OpenOrigin::Reader { self.hub.finish_return_open(); }
+            if origin == OpenOrigin::Reader { self.hub.chosen(); }
         }
         let _action = events.action.scope(crate::reader_action::ActionStage::SessionSetup);
         let Events { queue, control, task, action: trace } = events;

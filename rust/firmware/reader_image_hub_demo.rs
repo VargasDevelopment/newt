@@ -63,8 +63,12 @@ impl Demo {
         self.owed = true;
         self.asked = None;
         self.landing = None;
-        // The result is this Sync's book's, never a later open's.
-        if !self.returning_open { self.offer_synced = None; }
+    }
+
+    /// The reader opens a book: this Sync's result is for none after it.
+    pub(super) fn chosen(&mut self) {
+        self.finish_return_open();
+        self.offer_synced = None;
     }
 
     pub(super) fn returning(&mut self, result: HubSyncResult) {

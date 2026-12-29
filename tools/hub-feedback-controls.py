@@ -974,6 +974,29 @@ def interrupted_return_still_tells_its_result(firmware, read, book, scratch):
     return None
 
 
+def waiting_result_outlives_settings_but_not_home(firmware, read, book, scratch):
+    """A press can come before the offer check. New Reading settings reopen the
+    same book, which still shows the result. A Read from Home shows none."""
+    shown = _shown_place(firmware, read, book, scratch / "shown")
+    # The press opens the menu: Reading settings, the refresh interval, Save.
+    refresh = (RIGHT, RIGHT, CONFIRM, *[RIGHT] * 4, CONFIRM, RIGHT, CONFIRM)
+    for tag, pressed, keys, paints, why in (
+        # The notice is drawn, and cleared again after its time.
+        ("settings", CONFIRM, refresh, 2, "new settings lost the result"),
+        ("home", BACK, (BACK,), 0, "the result came back after Home"),
+    ):
+        _, reason, left, log = boot_hub_return(
+            firmware, read, book, scratch / tag, SYNC_OFFER, keys=keys, with_offer=True, offered=shown,
+            conf={"card.back": ".epub", "card.after_refresh": "1", "card.button": str(pressed)})
+        assert reason == "idle" and not left, f"{tag} ended {reason!r}, left {left}"
+        before, checked, after = log.partition(RETIRED)
+        if not checked or before.count("Reader admission") != 2:
+            return f"{tag}: the offer check did not wait for the second open"
+        if len(PAGE.findall(after)) != paints:
+            return why
+    return None
+
+
 def hub_sync_notice_does_not_return_after_home_read(firmware, read, book, scratch):
     """Leaving to Home before 3 s and reopening via Read never brings the notice
     back and fires no lingering timeout refresh."""
@@ -1100,6 +1123,15 @@ ASK_ABOUT_THE_SHOWN_PAGE = (
     ("reader_image_hub_demo.rs", "if !matches!(held, Sat::Done(Some(Prompted::Ask(_)))) {",
      "if matches!(held, Sat::Done(Some(Prompted::Retired(_))) | Sat::Lost) {"),
     "code 16 unread: asked about a place the page already shows",
+)
+LOSE_RESULT_ON_REOPEN = (
+    ("reader_image_hub_demo.rs", "        self.owed = true;\n",
+     "        self.owed = true;\n        if !self.returning_open { self.offer_synced = None; }\n"),
+    "new settings lost the result",
+)
+KEEP_RESULT_PAST_HOME = (
+    ("reader_image_open.rs", "self.hub.chosen();", "self.hub.finish_return_open();"),
+    "the result came back after Home",
 )
 LOW_BATTERY = {"add-books.battery": "15", "add-books.charging": "off"}
 WAIT_FOR_CHARGE = (
@@ -1291,6 +1323,7 @@ CASES = [
       ASK_ABOUT_THE_SHOWN_PAGE, WAIT_FOR_CHARGE]),
     (sync_that_left_an_offer_asks_or_tells_its_result, [SESSION_NEEDED], NO_SESSION),
     (interrupted_return_still_tells_its_result, [LOSE_INTERRUPTED_RESULT]),
+    (waiting_result_outlives_settings_but_not_home, [LOSE_RESULT_ON_REOPEN, KEEP_RESULT_PAST_HOME]),
     (offer_on_shown_page_retires_silently_across_layouts,
      [NO_HOLDING_RETIRE, NO_RIVAL_HOLDING_RETIRE, NO_GAP_HOLDING_RETIRE]),
 ]
