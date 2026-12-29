@@ -9,7 +9,7 @@ use crate::{
         query_history_periods, query_retrospective_into,
     },
     reading_stats::{RecoveredArchives, StatsSeed, seed_ledger, seed_ledger_with_archives},
-    stats_clock::{days_from_civil, stats_date},
+    stats_clock::days_from_civil,
 };
 
 /// 25 December 2026, 21:00.
@@ -140,6 +140,191 @@ fn sleep_habit_counts_every_newt() {
     // A local month that cannot be read leaves the local habit in place.
     let both = ledger(&[month(DECEMBER - 1, &[(28, 9000)], [9000, 0, 0, 0]), local[0]], StatsSeed::default());
     assert_eq!(peers.habit(&both, 0, &mut |_, _| ArchiveStatus::Unavailable), None);
+}
+
+/// `count` days in a row to `last`, as months.
+fn run(last: StatsClock, count: u16, seconds: u16) -> Vec<StatsMonth> {
+    let mut months: Vec<StatsMonth> = vec![];
+    for day in last.day + 1 - count..=last.day {
+        let date = stats_date(day);
+        let number = date.year * 12 + u16::from(date.month) - 1;
+        if months.last().is_none_or(|m| m.month != number) { months.push(empty_stats_month(number)); }
+        let month = months.last_mut().unwrap();
+        month.day_seconds[usize::from(date.day) - 1] = seconds;
+        month.bucket_seconds[3] += u32::from(seconds);
+    }
+    months
+}
+
+/// The Sleep week over `mine` and `theirs`, with nothing imported.
+fn week(mine: &[StatsMonth], theirs: &[StatsMonth], today: StatsClock, unsaved: u32) -> (u8, u16) {
+    let bytes = copy(theirs, 0, 0);
+    let week = overlay(&bytes, today).week(&ledger(mine, StatsSeed::default()), &CrossInkHistory::default(), true, 0,
+        unsaved, &mut archive(mine));
+    (week.days, week.streak)
+}
+
+/// What Stats calls the current streak over the same reading.
+fn stats_streak(mine: &[StatsMonth], theirs: &[StatsMonth], today: StatsClock) -> u16 {
+    let bytes = copy(theirs, 0, 0);
+    let (overlay, local) = (overlay(&bytes, today), ledger(mine, StatsSeed::default()));
+    let load = |number, out: &mut _| overlay.load(&local, number, out, &mut archive(mine));
+    match query_history_overview(&overlay.ledger(&local), today, load, None, ArchiveStatus::Absent, false) {
+        HistoryOverview::AllTime(summary) => summary.summary.current_streak,
+        HistoryOverview::Year(_) => panic!("All time"),
+    }
+}
+
+#[test]
+fn sleep_week_shows_a_peers_streak_as_stats_does() {
+    let today = christmas();
+    let yesterday = StatsClock { day: today.day - 1, ..today };
+    let theirs = run(today, 44, 900);
+    assert_eq!(week(&[], &theirs, today, 0), (0x7f, 44));
+    assert_eq!(stats_streak(&[], &theirs, today), 44);
+    // Today is not yet read: its ring is empty and no count shows.
+    let theirs = run(yesterday, 43, 900);
+    assert_eq!(week(&[], &theirs, today, 59), (0x7e, 0));
+    assert_eq!(week(&[], &theirs, today, 60), (0x7f, 44));
+    // The two Newts took turns.
+    let mine = [month(DECEMBER, &[(20, 600), (25, 600)], [1200, 0, 0, 0])];
+    let mut theirs = run(yesterday, 20, 900);
+    theirs.last_mut().unwrap().day_seconds[19] = 0;
+    balance(theirs.last_mut().unwrap());
+    assert_eq!(week(&mine, &theirs, today, 0), (0x7f, 21));
+    assert_eq!(stats_streak(&mine, &theirs, today), 21);
+    assert_eq!(week(&[], &theirs, today, 0), (0x5e, 0), "a gap where only this Newt was read");
+}
+
+#[test]
+fn sleep_week_adds_up_a_day_split_between_newts() {
+    let today = christmas();
+    for (here, unsaved, there, days) in [(30, 0, 30, 1), (29, 0, 30, 0), (0, 30, 30, 1), (10, 19, 30, 0), (10, 20, 30, 1)] {
+        let split = week(&run(today, 1, here), &run(today, 1, there), today, unsaved);
+        assert_eq!(split, (days, 0), "{here} + {unsaved} + {there} seconds");
+    }
+}
+
+#[test]
+fn sleep_week_crosses_a_new_year() {
+    let day = (days_from_civil(2027, 1, 2) - days_from_civil(2000, 1, 1)) as u16;
+    let today = StatsClock { day, month: DECEMBER + 1, day_of_month: 2, hour: 21 };
+    assert_eq!(week(&[], &run(today, 7, 60), today, 0), (0x7f, 7));
+    // 30 December is short of a minute there, and read here.
+    let mut theirs = run(today, 9, 60);
+    theirs[0].day_seconds[29] = 59;
+    balance(&mut theirs[0]);
+    assert_eq!(week(&[], &theirs, today, 0), (0x77, 0));
+    let mine = [month(DECEMBER, &[(30, 1)], [1, 0, 0, 0])];
+    assert_eq!(week(&mine, &theirs, today, 0), (0x7f, 9));
+}
+
+#[test]
+fn sleep_week_leaves_out_days_after_today() {
+    let today = christmas();
+    let tomorrow = StatsClock { day: today.day + 1, ..today };
+    assert_eq!(week(&[], &run(tomorrow, 45, 900), today, 0), (0x7f, 44));
+    assert_eq!(week(&[], &run(tomorrow, 1, 900), today, 0), (0, 0));
+}
+
+#[test]
+fn sleep_week_keeps_imported_days_and_counts_only_what_can_be_read() {
+    let today = christmas();
+    let bytes = copy(&run(today, 3, 900), 0, 0);
+    let peers = overlay(&bytes, today);
+    let clean = seed_ledger(&StatsSeed::default());
+    let mut none = archive(&[]);
+    // Ten imported days end where the peer's reading starts.
+    let mut import = CrossInkHistory { newest_day: u32::from(today.day) - 3, seconds: 1, ..CrossInkHistory::default() };
+    import.days[..2].copy_from_slice(&[0xff, 0x03]);
+    let shown = SleepWeek { days: 0x7f, streak: 13 };
+    assert_eq!(peers.week(&clean, &import, true, 0, 0, &mut none), shown);
+    let uncounted = SleepWeek { streak: 0, ..shown };
+    assert_eq!(peers.week(&clean, &import, false, 0, 0, &mut none), uncounted, "half of the import cannot be read");
+    // This card's saved days stay, but Stats would not count them.
+    let import = CrossInkHistory::default();
+    assert_eq!(peers.week(&clean, &import, true, 0x78, 0, &mut none), uncounted, "days only this card's picture has");
+    // Months of this card that are damaged or gone hide the count, not the peers' days.
+    let december = ledger(&[month(DECEMBER, &[(1, 60)], [60, 0, 0, 0]), month(DECEMBER + 1, &[(1, 60)], [60, 0, 0, 0])],
+        StatsSeed::default());
+    for day_of_month in [2, 7] {
+        let day = (days_from_civil(2027, 1, day_of_month) - days_from_civil(2000, 1, 1)) as u16;
+        let today = StatsClock { day, month: DECEMBER + 1, day_of_month, hour: 21 };
+        let bytes = copy(&run(today, 7, 900), 0, 0);
+        for status in [ArchiveStatus::Corrupt, ArchiveStatus::Absent, ArchiveStatus::Unavailable] {
+            let week = overlay(&bytes, today).week(&december, &import, true, 0, 0, &mut |_, _| status);
+            assert_eq!(week, uncounted, "{status:?} December on {day_of_month} January");
+        }
+    }
+    // Stats begins in 2026, so its streaks do too.
+    let day = FIRST_DAY + 6;
+    let today = StatsClock { day, month: FIRST_MONTH, day_of_month: 7, hour: 21 };
+    let mut import = CrossInkHistory { newest_day: u32::from(FIRST_DAY) - 1, seconds: 1, ..CrossInkHistory::default() };
+    import.days[0] = 1;
+    let bytes = copy(&run(today, 7, 900), 0, 0);
+    let week = overlay(&bytes, today).week(&clean, &import, true, 0, 0, &mut none);
+    assert_eq!(week, SleepWeek { days: 0x7f, streak: 7 });
+}
+
+/// The two screens count apart: Stats reads every month, and Sleep only as far
+/// as the streak goes. Any count on the Sleep screen is still Stats' own.
+#[test]
+fn a_sleep_count_is_always_the_current_streak_in_stats() {
+    let mut state = 0x2545_f491u32;
+    let mut chance = |one_in: u32| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state % one_in == 0
+    };
+    let (mut counted, mut hidden) = (0, 0);
+    for case in 0..2000u16 {
+        let day = FIRST_DAY + case % 500;
+        let date = stats_date(day);
+        let number = date.year * 12 + u16::from(date.month) - 1;
+        let today = StatsClock { day, month: number, day_of_month: date.day, hour: 21 };
+        let (mut mine, mut theirs) = (run(today, 1, 0), run(today, 1, 0));
+        let mut import = CrossInkHistory { newest_day: u32::from(day) - u32::from(case % 40), ..CrossInkHistory::default() };
+        for back in 0..(day - FIRST_DAY + 1).min(120) {
+            // Split between the Newts, on one of them, or short of a minute.
+            let (here, there) = match () {
+                () if chance(40) => (30, 29),
+                () if chance(3) => (30, 30),
+                () if chance(3) => (90, 0),
+                () => (0, 60),
+            };
+            for (months, seconds) in [(&mut mine, here), (&mut theirs, there)] {
+                let date = stats_date(day - back);
+                let number = date.year * 12 + u16::from(date.month) - 1;
+                if months[0].month != number { months.insert(0, empty_stats_month(number)); }
+                months[0].day_seconds[usize::from(date.day) - 1] = seconds;
+                months[0].bucket_seconds[3] += u32::from(seconds);
+            }
+        }
+        if chance(2) { import.days.iter_mut().for_each(|byte| *byte = if chance(2) { 0xff } else { 0 }); }
+        let local = ledger(&mine, StatsSeed::default());
+        // Now and then an archive is lost.
+        let lost = chance(4).then(|| number - u16::from(chance(2)) - 1);
+        let bytes = copy(&theirs, 0, 0);
+        let peers = overlay(&bytes, today);
+        let mut find = find(&mine);
+        let mut archive = |number, out: &mut _| {
+            if Some(number) != lost && find(number, out) { ArchiveStatus::Loaded } else { ArchiveStatus::Absent }
+        };
+        let sleep = peers.week(&local, &import, true, 0, 0, &mut archive);
+        let load = |number, out: &mut _| peers.load(&local, number, out, &mut archive);
+        let HistoryOverview::AllTime(stats) = query_history_overview(&peers.ledger(&local), today, load, Some(&import),
+            ArchiveStatus::Loaded, false) else { panic!("All time") };
+        let streak = stats.summary.current_streak;
+        if sleep.streak != 0 {
+            assert_eq!((sleep.days, sleep.streak), (0x7f, streak), "case {case}");
+            counted += 1;
+        } else if stats.streaks_verified {
+            assert!(streak < 7 || sleep.days & 1 == 0, "case {case}: Stats shows {streak}");
+            hidden += 1;
+        }
+    }
+    assert!(counted > 500 && hidden > 100, "{counted} counted, {hidden} hidden");
 }
 
 #[test]
