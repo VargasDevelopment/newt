@@ -64,6 +64,9 @@ pub struct ModeUi<'sdk> {
     panels: &'static mut PanelRing,
     #[cfg(feature = "dev-usb")]
     fingerprint: u64,
+    /// Read once by the Update page, before its radio; None on Hub pages.
+    #[cfg(all(feature = "hub", feature = "dev-usb"))]
+    pub saved_hub: Option<newt_sdk_heap::Fixed<newt_native_storage::hub_state_probe::SavedHub>>,
 }
 
 impl<'sdk> ModeUi<'sdk> {
@@ -97,7 +100,8 @@ impl<'sdk> ModeUi<'sdk> {
             #[cfg(all(feature = "dev-usb", not(feature = "hub")))] panels: PanelRing::default(),
             #[cfg(all(feature = "hub", feature = "dev-usb"))]
             panels: crate::reading_storage::initialize(panels, PanelRing::default),
-            #[cfg(feature = "dev-usb")] fingerprint }
+            #[cfg(feature = "dev-usb")] fingerprint,
+            #[cfg(all(feature = "hub", feature = "dev-usb"))] saved_hub: None }
     }
 
     /// After InputStart::run, before the view: one readDeviceInfo, then the
@@ -131,12 +135,15 @@ impl<'sdk> ModeUi<'sdk> {
             #[cfg(feature = "dev-usb")] bridge,
             #[cfg(feature = "dev-usb")] link,
             #[cfg(feature = "dev-usb")] panels,
-            #[cfg(feature = "dev-usb")] fingerprint } = self;
+            #[cfg(feature = "dev-usb")] fingerprint,
+            #[cfg(all(feature = "hub", feature = "dev-usb"))] saved_hub } = self;
         work(&mut bus.board, &mut Parts { log: &mut bus.log, clock, info, displayed, budget, hardware,
             #[cfg(feature = "dev-usb")] bridge,
             #[cfg(feature = "dev-usb")] link,
             #[cfg(feature = "dev-usb")] panels,
-            #[cfg(feature = "dev-usb")] fingerprint: *fingerprint })
+            #[cfg(feature = "dev-usb")] fingerprint: *fingerprint,
+            #[cfg(all(feature = "hub", feature = "dev-usb"))] saved_hub: saved_hub.as_deref(),
+            #[cfg(all(feature = "hub", feature = "dev-usb"))] joining: false })
     }
     pub fn begin_modality(&mut self) { self.displayed.modality.begin(); }
 
@@ -228,11 +235,15 @@ impl<'sdk> ModeUi<'sdk> {
         self.displayed.resume_touch(control);
     }
     pub fn poll(&mut self, view: &UpdateView<'_>, logical: Option<&Frame>, events: &mut Events<'_, '_>) -> Result<(), HardwareError> {
+        self.poll_page(update::update_frame_private(view), logical, events)
+    }
+    /// A `private` page shows a secret, so no DEV capture may take it.
+    pub fn poll_page(&mut self, private: bool, logical: Option<&Frame>, events: &mut Events<'_, '_>) -> Result<(), HardwareError> {
         #[cfg(feature = "a4")]
         if self.light.pending() {
             self.light.poll(self.bus.board.millis(), &mut self.bus.board);
         }
-        self.with_parts(|board, parts| parts.poll(board, view, logical, events))
+        self.with_parts(|board, parts| parts.poll_frame(board, private, logical, events, true))
     }
 
     /// Queue codes and ticket acknowledgement are the same input task/bridge
@@ -327,6 +338,12 @@ pub struct Parts<'a, 'sdk> {
     #[cfg(feature = "dev-usb")] link: &'a mut newt_core::dev_link::LinkWatch,
     #[cfg(feature = "dev-usb")] panels: &'a mut PanelRing,
     #[cfg(feature = "dev-usb")] fingerprint: u64,
+    #[cfg(all(feature = "hub", feature = "dev-usb"))]
+    saved_hub: Option<&'a newt_native_storage::hub_state_probe::SavedHub>,
+    /// Set for this loan while Wi-Fi joins for the Hub: the frame may hold opened
+    /// credentials and nothing on the panel takes a choice, so a DEV host gets no page.
+    #[cfg(all(feature = "hub", feature = "dev-usb"))]
+    pub(crate) joining: bool,
 }
 struct Bus<'a, 'sdk> { board: &'a mut Board<'sdk>, log: &'a mut SerialConsole }
 fn read_clock(bus: &mut Bus<'_, '_>, reason: ClockReason, zone: newt_core::time_zone::TimeZone,
@@ -489,9 +506,6 @@ impl Parts<'_, '_> {
         Ok(())
     }
 
-    pub fn poll(&mut self, board: &mut Board<'_>, view: &UpdateView<'_>, logical: Option<&Frame>, events: &mut Events<'_, '_>) -> Result<(), HardwareError> {
-        self.poll_frame(board, update::update_frame_private(view), logical, events, true)
-    }
     pub fn poll_ready(&mut self, board: &mut Board<'_>, private: bool, logical: Option<&Frame>, events: &mut Events<'_, '_>) -> Result<(), HardwareError> {
         self.poll_frame(board, private, logical, events, false)
     }
@@ -505,21 +519,30 @@ impl Parts<'_, '_> {
             let largest = self.hardware.largest_heap_block_bytes()?;
             // Frozen globals remain on Home with no reader/evidence/catalog
             // constructed in this boot. Update never introduces a DEV screen.
+            #[cfg(feature = "hub")]
+            let (paged, logical) = (!self.joining, logical.filter(|_| !self.joining));
+            #[cfg(not(feature = "hub"))]
+            let paged = true;
             let status = Status { generation: self.displayed.generation, refresh_ms: self.displayed.refresh_ms,
                 free_heap, dropped: events.control.dropped(), screen: 0, width: frame::WIDTH as u32, height: frame::HEIGHT as u32,
-                ready: self.displayed.valid, orientation: Orientation::Portrait, monochrome: true };
+                ready: self.displayed.valid && paged, orientation: Orientation::Portrait, monochrome: true };
             let diagnostics = Diagnostics { record: 255, requested: 255,
                 reader_status: newt_core::zip_container::Status::NotFound as u32,
                 free_heap, largest_block: largest, opening: events.control.active(),
                 device_fingerprint: self.fingerprint, ..Diagnostics::default() };
             let frame = if private { None } else { logical };
+            #[cfg(feature = "hub")]
+            let mut hub = |read: crate::app_dev::HubRead<'_>| match (read, self.saved_hub) {
+                (crate::app_dev::HubRead::State(crate::dev_usb::HubPart::Hub, out), Some(saved)) => write!(out, "{saved}").is_ok(),
+                _ => false,
+            };
             let mut publication = crate::app_dev::Publication { status, frame, queue: events.queue,
                 #[cfg(feature = "touch-ui")]
                 touch_generation: if _interactive && logical.is_some() {
                     self.displayed.touch.interactive_generation()
                 } else { None },
                 panels: self.panels, diagnostics, put: crate::app_dev::Put::Unavailable,
-                #[cfg(feature = "hub-adoption-bench")] roster: None };
+                #[cfg(feature = "hub")] hub: Some(&mut hub) };
             let mut channel = self.log.dev_channel(board.monotonic_clock(), self.link);
             crate::app_dev::poll(self.bridge, &mut channel, &mut publication, crate::app_dev::build_id(), true);
         }

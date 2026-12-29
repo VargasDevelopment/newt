@@ -245,6 +245,15 @@ def firmware_row_validation():
     sample = hub.firmware_rows.rows[3]
     assert (sample['phase'], sample['heap_min'], sample['largest'], sample['stack_min']) == (
         'adoption-sector', 45292, 40000, 3090)
+    setup = Peer(b'Newt Hub setup: status=bootstrap card=ok\n'
+                 b'Newt Hub setup: contact=https://hub.readnewt.com file=other\n'
+                 b'Newt Hub setup: status=Book card=ok\n'
+                 b'Newt Hub setup: contact=https://hub.readnewt.com/Book file=other\n'
+                 b'Newt Hub setup: contact=https://hub.readnewt.com file=other invite=Book\n')
+    module.listen(setup.record, 0.3, module.ProtocolTimeout)
+    assert [{name: value for name, value in row.items() if name != 'monotonic'} for row in setup.firmware_rows.rows] == [
+        {'row': 'hub_setup', 'status': 'bootstrap', 'card': 'ok'},
+        {'row': 'hub_contact', 'contact': 'https://hub.readnewt.com', 'file': 'other'}], setup.firmware_rows.rows
     capped = Peer(census * 259)
     module.listen(capped.record, 0.5, module.ProtocolTimeout)
     assert capped.firmware_rows.report()['firmware_rows_dropped'] == 3

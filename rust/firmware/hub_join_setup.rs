@@ -199,6 +199,8 @@ fn begin(
     sdk: &mut Sdk, events: &mut Events<'_, '_>, delivery: Option<&Setup<'_>>, status: Status,
 ) -> SetupResult<Fixed<Ready>> {
     let mut credentials = load_or_stage(ui, state, view, frame, sdk, events, delivery, status)?;
+    #[cfg(feature = "dev-usb")]
+    trace_contact(ui, &credentials, delivery);
     let mut redeemed = Err(WIFI_FAILED);
     network(ui, state, view, frame, sdk, events, NetworkScreen::Contact(&credentials.origin), &mut |board, frame, joined, _, duty, _| {
         redeemed = redeem(board, frame, joined, duty, &credentials, delivery, status == Status::Joining);

@@ -38,6 +38,8 @@ pub fn run_started(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView
     let report = state.restore(&mut ui.bus.board, &mut view.saved, None, sdk);
     let _ = writeln!(ui.bus.log, "Newt Wi-Fi network restore: record {}, network {}, key {}, opened {}",
         report.record as u8, u8::from(report.network), report.key as u8, u8::from(report.opened));
+    #[cfg(all(feature = "hub", feature = "dev-usb"))]
+    { ui.saved_hub = state.saved_hub(&mut ui.bus.board); }
     let first = update_runtime::open_requested_page(view, request);
     let initialized = if first == Some(UpdateIntent::Scan) { scan_networks(ui, view, logical, sdk, events) }
         else { ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control).map_err(ImageError::from) };

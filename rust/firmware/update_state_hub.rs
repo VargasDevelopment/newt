@@ -12,6 +12,8 @@ use newt_native_storage::reading_state::StateFacts;
 use newt_hub_protocol::device::{activation::{self, Status, Unopened}, credentials::DeviceCredentials};
 use newt_native_storage::{hub_journal::HubJournalFile, hub_store::{JournalSuite, NvsSealingKey, SuiteCardJournal},
     reading_state::FIRMWARE_STATE};
+#[cfg(feature = "dev-usb")]
+use newt_native_storage::hub_state_probe::{SavedHub, Scratch};
 
 /// Run a Hub card operation directly over `OsNative` so `RecordFile`,
 /// `HubJournalFile`, `hub_slots`, `hub_roster_state`, and `hub_cutover`
@@ -112,6 +114,20 @@ impl State {
     pub fn hub_credentials(&mut self, board: &mut Board<'_>) -> Result<DeviceCredentials, Unopened> {
         let mut ignored = None;
         self.hub_credentials_with_suite(board, &mut ignored)
+    }
+
+    /// The saved setup with its origin, for `HUBSTATE` on the Update page. Call
+    /// before the radio starts, as `hub_credentials`.
+    #[cfg(feature = "dev-usb")]
+    #[inline(never)]
+    pub fn saved_hub(&mut self, board: &mut Board<'_>) -> Option<newt_sdk_heap::Fixed<SavedHub>> {
+        let mut scratch = newt_sdk_heap::Fixed::try_new_with(Scratch::new)?;
+        let Self { nvs, facts, .. } = self;
+        let saved = nvs.with_ports(|_, mut key| with_hub_native(board, |native| {
+            let file = HubJournalFile::new(native, facts, FIRMWARE_STATE)?;
+            Some(SavedHub::open(SuiteCardJournal::preserve(file), NvsSealingKey(NvsHubKeyBackend::new(&mut key)), &mut scratch))
+        })).flatten();
+        newt_sdk_heap::Fixed::try_new(saved.unwrap_or(SavedHub::UNREADABLE))
     }
 
     /// Virtual X3 only: when the card holds the provisioning trigger, write

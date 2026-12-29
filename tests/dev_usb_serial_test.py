@@ -1,6 +1,7 @@
 """Fake serial-driver tests: never imports pyserial or opens a device."""
 import errno
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -213,10 +214,13 @@ class DiagnosticPeer(module.ProtocolClient):
             if tokens[4] == 'STATUS':
                 body = 'STATUS screen=0 gen=1 ready=1 refresh_ms=0 heap=0 dropped=0 capture=0'
             else:
-                assert tokens[4:] == ['DIAG']
-                if self.diagnostic is None:
+                if tokens[4] == 'HUBSTATE':
+                    body = self.diagnostic[tokens[5]]
+                else:
+                    assert tokens[4:] == ['DIAG']
+                    body = self.diagnostic
+                if body is None:
                     return
-                body = self.diagnostic
                 if self.stale:
                     identifier -= 1
         payload = f'!N1 {self.peer_boot} {self.peer_session} {identifier} {body}'.encode()
@@ -227,6 +231,9 @@ class DiagnosticPeer(module.ProtocolClient):
         if not result:
             time.sleep(min(0.005, remaining))
         return result
+
+    def close(self):
+        self.connection['closed'] = True
 
 
 def diagnostic_validation():
@@ -359,6 +366,95 @@ def diagnostic_v2_validation():
     rejects(lambda: module.decode_diagnostics(legacy, version=2), 'metadata')
     rejects(lambda: module.decode_diagnostics(body, version=3), 'version')
     rejects(lambda: module.decode_record(framed(0xffffffff, 0xffffffff, 0xffffffff, body + ' extra=1')), 'Damaged')
+
+
+HUB_CAPS = 'press,status,frame,diag2,put,hubstate'
+OFFICIAL, LOCAL = 'https://hub.readnewt.com', 'https://192.0.2.25:18443'
+
+
+def hub_reply(status, origin='none'):
+    return f'HUBSTATE part=hub version=1 status={status} origin={origin}'
+
+
+def card_reply(probe, *, size='none', purpose='none', stray='no', origin='none'):
+    return f'HUBSTATE part=card version=1 probe={probe} size={size} purpose={purpose} stray={stray} origin={origin}'
+
+
+def hub_state_validation():
+    invite = card_reply('ok', size=245, purpose='first', origin=LOCAL)
+
+    def report(hub, card, caps=HUB_CAPS):
+        peer = DiagnosticPeer({'hub': hub, 'card': card}, capabilities=caps)
+        peer.hello('diagnostic-fixture')
+        found = peer.hub_state()
+        # Read-only: the handshake, then exactly the two queries.
+        assert [data.decode().split()[4:] for data in peer.writes[3:]] == [['HUBSTATE', 'hub'], ['HUBSTATE', 'card']]
+        return found
+
+    # Slot 697: a valid local file sat on the card while production was saved.
+    for caps in (HUB_CAPS,
+                 'press,status,frame,diag2,put,touch,hubstate',
+                 'press,status,frame,diag2,put,sdmaint,hubstate',
+                 'press,status,frame,diag2,put,touch,sdmaint,hubstate'):
+        found = report(hub_reply('bootstrap', OFFICIAL), invite, caps=caps)
+        assert found == {'available': True, 'setup_contact': OFFICIAL,
+                         'hub': {'status': 'bootstrap', 'origin': OFFICIAL, 'sealed': False},
+                         'card': {'probe': 'ok', 'size': 245, 'purpose': 'first', 'stray': 'no', 'origin': LOCAL}}, found
+    for origin in (LOCAL, 'https://[fd00::1]:18443', 'https://hub.home.arpa'):
+        assert report(hub_reply('off'), invite.replace(LOCAL, origin))['setup_contact'] == origin
+    # The same three failures, told apart: no file, the wrong folder, a bad file.
+    cards = [report(hub_reply('off'), body) for body in (
+        card_reply('missing'), card_reply('missing', stray='yes'), card_reply('invalid', size=245))]
+    assert [(found['card']['probe'], found['card']['stray'], found['setup_contact']) for found in cards] == [
+        ('missing', 'no', OFFICIAL), ('missing', 'yes', OFFICIAL), ('invalid', 'no', None)], cards
+    sealed = report(hub_reply('active', 'sealed'), card_reply('card_error', stray='unreadable'))
+    assert sealed['hub'] == {'status': 'active', 'origin': None, 'sealed': True} and sealed['setup_contact'] is None
+    # From Home the saved origin stays sealed; the valid file must not stand in for it.
+    home = report(hub_reply('bootstrap', 'sealed'), invite)
+    assert (home['hub']['status'], home['hub']['sealed'], home['setup_contact']) == ('bootstrap', True, None), home
+    # The Update page opens the saved origin, but reads no file.
+    update = report(hub_reply('bootstrap', OFFICIAL), 'ERROR hubstate-unavailable')
+    assert (update['card'], update['setup_contact']) == (None, OFFICIAL), update
+    assert report(hub_reply('off'), 'ERROR hubstate-unavailable')['setup_contact'] is None
+    rejects(lambda: report(hub_reply('off'), 'ERROR no-frame'), 'no-frame')
+    assert report(hub_reply('off'), invite.replace('size=245', 'size=none'))['card']['size'] is None
+    for status in ('disabled', 'newer', 'unreadable'):
+        assert report(hub_reply(status), invite)['setup_contact'] is None
+
+    old = DiagnosticPeer(None, capabilities='press,status,frame,diag2,put')
+    old.hello()
+    sent = len(old.writes)
+    assert old.hub_state() == {'available': False}
+    rejects(lambda: old.request('HUBSTATE hub'), 'Unsupported bounded command')
+    assert len(old.writes) == sent
+    current = DiagnosticPeer({'hub': None, 'card': None}, capabilities=HUB_CAPS)
+    current.hello()
+    for command in ('HUBSTATE', 'HUBSTATE key', 'HUBSTATE hub 0', 'HUBSTATE  hub'):
+        rejects(lambda command=command: current.request(command), 'Unsupported bounded command')
+
+    secret = 'ab' * 32
+    for part, body in (
+        ('hub', hub_reply('off') + f' invite={secret}'), ('hub', hub_reply('off', OFFICIAL)),
+        ('hub', hub_reply('bootstrap')), ('hub', hub_reply('disabled', OFFICIAL)), ('hub', hub_reply('off', 'sealed')),
+        ('hub', hub_reply('bootstrap', f'{LOCAL}/{secret}')), ('hub', hub_reply('bootstrap', 'http://hub.readnewt.com')),
+        ('hub', hub_reply('on')), ('hub', hub_reply('off').replace('version=1', 'version=2')),
+        ('hub', hub_reply('off').replace('HUBSTATE', 'HUBSTATES')), ('hub', invite),
+        ('hub', hub_reply('off') + ' origin=none'), ('hub', 'HUBSTATE part=hub version=1 status=off'),
+        ('card', invite + f' pin={secret}'), ('card', invite.replace('purpose=first', f'purpose={secret}')),
+        ('card', invite.replace('size=245', 'size=0245')), ('card', invite.replace('size=245', 'size=0')),
+        ('card', card_reply('missing', origin=LOCAL)), ('card', card_reply('invalid', size=245, purpose='first')),
+        ('card', card_reply('ok', size=245, purpose='first')), ('card', card_reply('missing', stray='maybe')),
+        ('card', hub_reply('off')),
+    ):
+        rejects(lambda part=part, body=body: module.decode_hub_state(part, body), '')
+        # The whole printed report, so neither its error nor its audit repeats the reply.
+        replies = {'hub': hub_reply('off'), 'card': invite, part: body}
+        printed = json.dumps(module.run_session(DiagnosticPeer(replies, capabilities=HUB_CAPS), SimpleNamespace(
+            mode='live', actions=[], expect_build=None, diagnostics=False, hub_state=True, output=None)))
+        assert '"error"' in printed and '"hub_state"' not in printed and secret not in printed, printed
+
+    core = (ROOT / 'rust/core/src/hub_time.rs').read_text()
+    assert f'OFFICIAL_ORIGIN: &str = "{module.OFFICIAL_ORIGIN}"' in core
 
 
 def freshness_validation():
@@ -576,6 +672,7 @@ def main():
     firmware_row_validation()
     diagnostic_validation()
     diagnostic_v2_validation()
+    hub_state_validation()
     session_refresh_validation()
     command_bound_validation()
     freshness_validation()
@@ -597,6 +694,8 @@ def main():
                  ['live', '--port', '/dev/mock-only', '--expect-build', 'x', '--press', 'sleep', '--press', 'next'],
                  ['live', '--port', '/dev/mock-only', '--expect-build', 'x', '--press', 'sleep', '--output', '/outside-project/not-written'],
                  ['live', '--port', '/dev/mock-only', '--expect-build', 'x', '--press', 'sleep', '--diagnostics'],
+                 ['live', '--port', '/dev/mock-only', '--expect-build', 'x', '--press', 'sleep', '--hub-state'],
+                 ['panel-ring', '--port', '/dev/mock-only', '--expect-build', 'x', '--hub-state'],
                  ['live', '--port', '/dev/mock-only', '--expect-build', 'x', '--timeout', 'nan'],
                  ['live', '--port', '/dev/mock-only', '--expect-build', 'x', '--listen', '601'],
                  ['live', '--port', '/dev/mock-only', '--expect-build', 'x', '--press', 'sleep', '--listen', '1']):

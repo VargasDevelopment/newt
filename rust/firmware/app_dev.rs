@@ -32,8 +32,17 @@ pub struct Publication<'a, 'queue> {
     pub panels: &'a PanelRing,
     pub diagnostics: Diagnostics,
     pub put: Put,
+    /// None while a book is open or a restart drains; on Hub pages the closure returns false.
+    #[cfg(feature = "hub")]
+    pub hub: Option<&'a mut dyn FnMut(HubRead<'_>) -> bool>,
+}
+/// The Hub reads a bench may ask for. One closure serves both, as both borrow
+/// the board.
+#[cfg(all(feature = "dev-usb", feature = "hub"))]
+pub enum HubRead<'a> {
+    State(dev_usb::HubPart, &'a mut dyn core::fmt::Write),
     #[cfg(feature = "hub-adoption-bench")]
-    pub roster: Option<&'a mut dyn FnMut(u32, &mut [u8]) -> bool>,
+    Roster(u32, &'a mut [u8]),
 }
 #[cfg(feature = "dev-usb")]
 impl Device for Publication<'_, '_> {
@@ -52,7 +61,11 @@ impl Device for Publication<'_, '_> {
     fn diagnostics(&mut self) -> Diagnostics { self.diagnostics }
     #[cfg(feature = "hub-adoption-bench")]
     fn roster(&mut self, offset: u32, output: &mut [u8]) -> bool {
-        self.roster.as_mut().is_some_and(|read| read(offset, output))
+        self.hub.as_mut().is_some_and(|read| read(HubRead::Roster(offset, output)))
+    }
+    #[cfg(feature = "hub")]
+    fn hub_state(&mut self, part: dev_usb::HubPart, output: &mut dyn core::fmt::Write) -> bool {
+        self.hub.as_mut().is_some_and(|read| read(HubRead::State(part, output)))
     }
     fn put(&mut self, session: Session) -> Result<(), Busy> {
         let Put::Admits(facts) = self.put else { return Err(Busy::NotHome) };

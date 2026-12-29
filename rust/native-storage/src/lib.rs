@@ -28,6 +28,8 @@ pub mod hub_reading;
 pub mod hub_setup;
 #[cfg(feature = "hub")]
 pub mod hub_store;
+#[cfg(all(feature = "dev-usb", feature = "hub"))]
+pub mod hub_state_probe;
 #[cfg(feature = "hub")]
 pub mod hub_stats;
 #[cfg(feature = "hub")]

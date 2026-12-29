@@ -353,7 +353,7 @@ fn enter_paper_code(
         let mut changed = false;
         while !changed && ui.bus.board.millis().wrapping_sub(started) < update_mode::INACTIVITY_MS {
             let mut synthetic = false;
-            ui.poll(view, Some(frame), events).map_err(|_| RETRY)?;
+            ui.poll_page(true, Some(frame), events).map_err(|_| RETRY)?;
             let before = ui.generation();
             let buttons = HubButtons::PaperCode { last: group + 1 == GROUPS && pos + 1 == glen };
             if let Some(action) = ui.next_hub_action(view, frame, events, &mut synthetic, |_| false)

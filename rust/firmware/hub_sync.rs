@@ -144,6 +144,8 @@ fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
                     JoinDuty::Wait => {
                         crate::app_power::delay_ms(10);
                         drain_input(events);
+                        #[cfg(feature = "dev-usb")]
+                        { parts.joining = true; }
                         if http.with_frame(|frame| parts.poll_ready(board, private, frame.as_deref(), events)).is_err() {
                             wipe(&mut credentials);
                             crate::app_power::stop();

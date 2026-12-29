@@ -288,7 +288,7 @@ def local_hub(server, directory, faults, after_reply=None):
 
 
 @contextmanager
-def intercepting_relay(port, ca, faults, after_reply=None):
+def intercepting_relay(port, ca, faults, after_reply=None, host=HOST):
     """HTTP/1.1 <-> TLS proxy with controllable hostile-edge faults."""
     context = ssl.create_default_context(cafile=ca)
     context.maximum_version = ssl.TLSVersion.TLSv1_2
@@ -297,7 +297,7 @@ def intercepting_relay(port, ca, faults, after_reply=None):
         def handle(self):
             self.request.settimeout(5)
             with socket.create_connection(('127.0.0.1', port), timeout=5) as raw:
-                with context.wrap_socket(raw, server_hostname=HOST) as upstream:
+                with context.wrap_socket(raw, server_hostname=host) as upstream:
                     upstream.settimeout(5)
                     while True:
                         req = read_http_request(self.request)

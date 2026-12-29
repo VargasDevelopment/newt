@@ -44,6 +44,7 @@ HARNESSES = {
     'tests/slot_vectors_test.py', 'tests/stats_sync_test.py',
     'tests/rust_app_build_test.py', 'tests/reading_state_fat_test.py',
     'tools/rust_preview.py', 'tools/hub-suite2-loopback.py', 'tools/hub-merkle-loopback.py',
+    'tools/hub-state-controls.py',
 }
 
 
