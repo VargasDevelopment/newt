@@ -176,7 +176,10 @@ int32_t newt_wifi_connect(void) {
 uint8_t newt_wifi_join_addressed(void *scope) { (void)scope; return join.addressed; }
 uint16_t newt_wifi_join_reason(void *scope) { (void)scope; return join.reason; }
 uint8_t newt_wifi_join_connected(void *scope) { (void)scope; return join.connected; }
-int32_t newt_wifi_disconnect(void) { join.connected = join.addressed = 0; return 0; }
+int32_t newt_wifi_disconnect(void) {
+    join.connected = join.addressed = 0;
+    return preview_conf_is("wifi.fail", "disconnect") ? -1 : 0;
+}
 void newt_wifi_join_destroy_station(void *scope) { (void)scope; if (join.station) preview_update_trace("wifi", "destroy"); join.station = 0; }
 int32_t newt_wifi_join_unregister_ip(void) { return 0; }
 int32_t newt_wifi_join_unregister_wifi(void) { return 0; }

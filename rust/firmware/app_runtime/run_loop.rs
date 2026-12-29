@@ -203,7 +203,7 @@ fn after_input<'sdk>(
             reader.close_source(home)?;
             let destination = crate::update_ui::NetworkUi::visit(reading, ui, logical, events)?;
             let home = reading.as_mut().ok_or(Error::Mode)?;
-            if let crate::update_mode::Destination::Home = destination {
+            if matches!(destination, crate::update_mode::Destination::Home) && can_return_home(ui) {
                 let mut back = HomeReturn::default();
                 back.start();
                 while back.take() {
@@ -218,6 +218,13 @@ fn after_input<'sdk>(
             ui.bridge.render_returned(ui.displayed.generation, true);
         }
     }
+}
+
+#[inline(always)]
+// First-run setup owns its durable step. Replaying Back would rewind it to Welcome.
+fn can_return_home(ui: &Application<'_>) -> bool {
+    ui.app.screen != Screen::Home && ui.visit.setup_phase() == Phase::Idle
+        && (ui.app.screen != Screen::QuickStart || ui.quick_start.from_settings)
 }
 
 #[inline(never)]
@@ -391,9 +398,7 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                         changed = true;
                         if ui.app.screen == Screen::Home { break; }
                     }
-                    if ui.app.screen != Screen::Home && ui.visit.setup_phase() == Phase::Idle
-                        && (ui.app.screen != Screen::QuickStart || ui.quick_start.from_settings)
-                    {
+                    if can_return_home(ui) {
                         home_return.start();
                     }
                     continue;

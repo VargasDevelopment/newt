@@ -24,6 +24,6 @@ int preview_store_fault(const char *what);
 int preview_store_fault_at(const char *what, size_t step);
 size_t preview_script_step(void);
 int preview_sleep_wake_tap(void);
-/* Update HTTP and partition operations, with "update.trace=1". */
+/* Update console, station, HTTP and partition operations, with "update.trace=1". */
 void preview_update_trace(const char *operation, const char *target);
 #endif

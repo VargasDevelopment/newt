@@ -624,13 +624,17 @@ def check_save_feedback(binary):
 
 
 def check_session_teardown(binary):
-    for fault in ("", "wipe", "stop", "deinit", "fence", "netif", "loop", "init"):
+    for fault in ("", "wipe", "stop", "deinit", "fence", "netif", "loop", "init", "disconnect"):
         with host_common.native_fixture_root() as world:
             write_a4_world(world, binary=binary, with_network=True)
-            preview_driver.write_conf(world, {"wifi.fail": fault, "update.trace": 1})
+            # A timeout with an uncertain disconnect must not admit the next action.
+            join = "timeout" if fault == "disconnect" else "connected"
+            preview_driver.write_conf(world, {"wifi.fail": fault, "wifi.join": join, "update.trace": 1})
             preview_driver.fresh(world)
             result = rust_preview.boot(binary, world, [*CHECK_ONLINE, BACK, BACK], "power-on")
             trace = (world / "update-trace.txt").read_text().splitlines()
+            if [line for line in trace if line.startswith("console ")] != ["console withhold"]:
+                return "A4 Wi-Fi boot did not keep the console closed"
             steps = [line for line in trace if line.startswith("wifi ")]
             if fault != "init" and steps[:6] != ["wifi configure", "wifi wipe", "wifi stop", "wifi deinit", "wifi destroy", "wifi delete"]:
                 return f"station teardown out of order: {steps}"
@@ -642,6 +646,17 @@ def check_session_teardown(binary):
 
 
 def check_in_process(binary):
+    # First-run Home must leave the Wi-Fi step as it was, even across power loss.
+    records = []
+    for tail in ([], [CONFIRM, BACK], [CONFIRM, 10]):
+        with host_common.native_fixture_root() as world:
+            preview_driver.write_conf(world, {"wifi.networks": "-50,1,Tower 7"})
+            (world / "touch.txt").write_text("928 32 16\n")  # Home key
+            frames, _ = rust_preview.run(binary, world, [CONFIRM, CONFIRM, DOWN, CONFIRM, *tail])
+            assert len(frames) == 1 and screen(world) == "7"
+            records.append((world / "card/Newt/State/newt-quick.nrs").read_bytes())
+    assert len(set(records)) == 1, "leaving Wi-Fi rewound Quick Start"
+
     with host_common.native_fixture_root() as world:
         write_a4_world(world, binary=binary, with_network=True)
         preview_driver.write_conf(world, {"wifi.networks": "-50,1,Tower 7"})
@@ -693,6 +708,7 @@ def main():
         print("PASS Virtual A4 PCF8563 clock and Update mode (controls not in this tier)")
         return
     for source, old, new in (
+        ("app_startup.rs", "            newt_c3_board::withhold_console();", "            newt_c3_board::allow_reading_crash_output();"),
         ("update_radio/join.rs", "report.run.ok(ports.clear_driver_config())", "true"),
         ("update_radio.rs", "self.exit_action() == newt_c3_board::wifi_session::ExitAction::ReturnInPlace", "true"),
     ):
@@ -708,7 +724,7 @@ def main():
             control = build(edits, dependencies=dependencies)
             assert check_install_limits(control) is not None, f"negative control {name} unexpectedly passed"
             print(f"PASS Virtual A4 install limit negative control: {name}", flush=True)
-    controls = len(CONTROLS) + len(LIMIT_CONTROLS) + 2
+    controls = len(CONTROLS) + len(LIMIT_CONTROLS) + 3
     print(f"PASS Virtual A4 PCF8563 clock and Update mode; each of {controls} controls fails")
 
 
