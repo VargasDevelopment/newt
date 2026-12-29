@@ -1147,3 +1147,835 @@ fn heavy_shared_day_does_not_lose_peer_seconds_to_intermediate_u16_saturation() 
     // Unchanged copy `c` must see 40,000 (local) + 40,000 (peers) = 80,000 s.
     assert_eq!(shown(&c).months[0].bucket_seconds[NIGHT], 80_000, "no seconds lost to intermediate saturation");
 }
+
+#[test]
+fn crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_and_recovery() {
+    use newt_core::{
+        crossink_stats::{CrossInkCandidate, GLOBAL_BYTES},
+        reading_history::{DaysQuery, DaysWindowAnchor, query_history_days, query_history_periods},
+        reading_stats::peer::ImportBuckets,
+        stats_graph_data::StatsDayKind,
+        wire::{fnv1a, put32},
+    };
+    let make_crossink_v3 = |seconds: u32, pages: u32, periods: [u32; 4], weekdays: [u32; 7], days_count: u32| {
+        let mut raw = [0u8; GLOBAL_BYTES];
+        raw[0] = 3;
+        put32(&mut raw, 1, 80);
+        put32(&mut raw, 5, seconds);
+        put32(&mut raw, 9, pages);
+        put32(&mut raw, 13, 4);
+        for (i, v) in periods.into_iter().enumerate() { put32(&mut raw, 17 + 4 * i, v); }
+        for (i, v) in weekdays.into_iter().enumerate() { put32(&mut raw, 33 + 4 * i, v); }
+        put32(&mut raw, 61, u32::from(TODAY.day) - 2);
+        for back in 0..days_count as usize { raw[65 + back / 8] |= 1 << (back % 8); }
+        raw[157..159].copy_from_slice(&(days_count as u16).to_le_bytes());
+        let copy = CrossInkGlobalCopy {
+            status: CrossInkStatus::Imported,
+            candidate: CrossInkCandidate::Primary,
+            size: GLOBAL_BYTES as u8,
+            bytes: raw,
+        };
+        encode_cross_ink_global(&copy).unwrap()
+    };
+    let point = |seconds: u32| {
+        let mut p = [0u8; 156];
+        p[..4].copy_from_slice(b"NWTP");
+        put32(&mut p, 4, 1);
+        put32(&mut p, 48, seconds);
+        let sum = fnv1a(&p[..152]);
+        put32(&mut p, 152, sum);
+        p
+    };
+    let imp_id = |reader: &Newt, tag: u32| -> [u8; 16] {
+        let input = [
+            b"newt-stats-imp-1\0".as_slice(),
+            &reader.credentials.checkpoint.collection,
+            &tag.to_le_bytes(),
+        ].concat();
+        newt_hub_protocol::crypto::hmac_sha256(&ID_KEY, &input)[..16].try_into().unwrap()
+    };
+
+    let periods = [18_000, 32_400, 46_800, 25_200]; // 122,400 s bucketed; 4,200 s unbucketed
+    let weekdays = [18_000, 18_000, 18_000, 18_000, 18_000, 18_000, 14_400];
+    let expected_buckets = ImportBuckets::from_parts(126_600, periods, weekdays);
+
+    // 1. Source reader A (CrossInk v3 only, 0 native months) -> Hub -> Clean target B -> Third reader C.
+    let mut hub = hub_of_two();
+    let (mut a, mut b, mut c) = (Newt::new(&hub, 1), Newt::new(&hub, 2), Newt::new(&hub, 3));
+    read(&mut a, &[], 0, 0);
+    mount(&mut a, 1).unwrap();
+    // Target B has 1,800 s dated native + 900 s undated native, and 0 local CrossInk.
+    let b_month = months(&[(DECEMBER, 25, 1800)], 0);
+    let mut b_archives = RecoveredArchives::default();
+    b_archives.observe(b_month[0]);
+    save(&mut b, &b_month, &seed_ledger_with_archives(
+        &StatsSeed { milliseconds: 2_700 * 1000, pages: 30, sessions: 2, ..StatsSeed::default() },
+        &b_archives,
+    ));
+    mount(&mut b, 2).unwrap();
+    // Third reader C has a smaller local 1h CrossInk file that must NOT mix or double-count.
+    read(&mut c, &[], 0, 0);
+    mount(&mut c, 3).unwrap();
+    import_record(&mut a, CROSS_INK_NAMESPACE, &make_crossink_v3(126_600, 900, periods, weekdays, 14));
+    import_record(&mut c, CROSS_INK_NAMESPACE, &make_crossink_v3(3_600, 20, [3_600, 0, 0, 0], [3_600, 0, 0, 0, 0, 0, 0], 1));
+
+    sync(&mut a, &mut hub);
+    sync(&mut b, &mut hub);
+    sync(&mut c, &mut hub);
+    // Let A absorb B's December month so all three readers are converged before the idle check.
+    sync(&mut a, &mut hub);
+
+    // Check B and C after cold boot: exact imported periods & weekdays, zero double-count.
+    for reader in [&mut b, &mut c] {
+        reader.boot();
+        let collection = reader.credentials.checkpoint.collection;
+        let frame = peers(&mut reader.card);
+        let overlay = Overlay::new(&frame, &collection, TODAY);
+        let mut h = CrossInkHistory::default();
+        assert!(overlay.larger_import(&mut h), "peer CrossInk import must win");
+        assert_eq!(h.seconds, 126_600);
+        assert_eq!(overlay.import_buckets(), Some(expected_buckets), "preserved NHH1 CrossInk buckets");
+    }
+
+    // Check B's Time-of-Day and Days views end-to-end.
+    {
+        b.boot();
+        let collection = b.credentials.checkpoint.collection;
+        let frame = peers(&mut b.card);
+        let overlay = Overlay::new(&frame, &collection, TODAY);
+        let mut h = CrossInkHistory::default();
+        assert!(overlay.larger_import(&mut h));
+        let buckets = overlay.import_buckets().expect("preserved NHH1 CrossInk buckets");
+        let mut medium = Mounted;
+        let mut router = ReadingStateRouter::new(Mounted, &mut b.card.facts, &mut medium, &mut b.card.fat);
+        let mut state = StatsState::default();
+        assert_eq!(StatsStore::new(&mut router).load_ledger(&mut state), StatsLoad::Loaded);
+        let local = *state.seeded().unwrap();
+        let merged = overlay.ledger(&local);
+        let mut stats = StatsStore::new(&mut router);
+        let mut load = |m, out: &mut _| overlay.load(&local, m, out, &mut |n, o| stats.load_month(n, o).into());
+        // Screen-wiring helpers select peer buckets (ignoring smaller local copy) and keep note on.
+        let mut small_raw = [0u8; GLOBAL_BYTES];
+        small_raw[0] = 3;
+        put32(&mut small_raw, 1, 1);
+        put32(&mut small_raw, 5, 600);
+        put32(&mut small_raw, 9, 5);
+        put32(&mut small_raw, 17, 600);
+        put32(&mut small_raw, 33, 600);
+        assert_eq!(overlay.weekdays(true, true, &small_raw, &h), buckets.weekdays(), "peer weekdays must ignore smaller local copy");
+        assert_eq!(overlay.weekdays(false, true, &small_raw, &h), [600, 0, 0, 0, 0, 0, 0], "local weekdays used when local wins");
+        assert_eq!(
+            overlay.periods(true, true, &small_raw, 600, &h),
+            (buckets.periods(), buckets.cross_ink_seconds(), false),
+            "peer periods must ignore smaller local copy and keep CrossInk note",
+        );
+        let tod = query_history_periods(
+            &merged, TODAY, &mut load, &buckets.periods(), buckets.cross_ink_seconds(),
+            Some(&h), ArchiveStatus::Loaded, merged.total_seconds() + h.seconds,
+        );
+        assert_eq!(tod.graph.seconds, [19_800, 32_400, 46_800, 25_200]);
+        assert_eq!(tod.graph.unknown_seconds, 4_200 + 900, "only genuinely unbucketed/clockless time");
+        assert!(tod.exact_unknown_supported && !tod.bucket_exceeds_total);
+        let (days, _, _) = query_history_days(&merged, &DaysQuery {
+            clock: TODAY, cross_ink: &h, weekdays: &buckets.weekdays(),
+            import_status: ArchiveStatus::Loaded, anchor: DaysWindowAnchor::default(),
+            cached_oldest: None, count: 28,
+        }, &mut load);
+        let est: Vec<u32> = (0..usize::from(days.graph.count))
+            .filter(|&i| days.graph.kinds[i] == StatsDayKind::Untimed)
+            .map(|i| days.graph.seconds[i])
+            .collect();
+        assert_eq!(est.len(), 14);
+        assert!(est.iter().all(|&s| s == 9_000 || s == 7_200));
+    }
+
+    // 2. Idempotent repeat Syncs on A, B and C read only NWS2 and write nothing.
+    for reader in [&mut a, &mut b, &mut c] {
+        let (reads, writes) = (hub.sent(HISTORY_READ), hub.sent(HISTORY_CAS));
+        let (card, records) = (durable(reader, ""), hub.history.clone());
+        sync(reader, &mut hub);
+        assert_eq!(hub.sent(HISTORY_READ) - reads, 1, "repeat sync must reuse cached NHH1 buckets");
+        assert_eq!(hub.sent(HISTORY_CAS), writes);
+        assert!(records == hub.history && card == durable(reader, ""), "idle sync wrote");
+    }
+
+    // 2b. Cut between NWI1 CAS and NWS2 CAS over an EXISTING committed winner B preserves B's buckets!
+    let mut cut_happened = false;
+    let b_periods = [9_000, 9_000, 9_000, 9_000];
+    let b_weekdays = [6_000, 6_000, 6_000, 6_000, 6_000, 3_000, 3_000];
+    let b_buckets = ImportBuckets::from_parts(36_000, b_periods, b_weekdays);
+    for calls in 1..25 {
+        let mut trial_hub = hub_of_two();
+        let (mut prev_win, mut next_win, mut fresh) = (
+            Newt::new(&trial_hub, 1), Newt::new(&trial_hub, 2), Newt::new(&trial_hub, 3),
+        );
+        for (idx, r) in [&mut prev_win, &mut next_win, &mut fresh].into_iter().enumerate() {
+            read(r, &[], 0, 0);
+            mount(r, idx as u8 + 1).unwrap();
+        }
+        import_record(&mut prev_win, CROSS_INK_NAMESPACE, &make_crossink_v3(36_000, 200, b_periods, b_weekdays, 7));
+        import_record(&mut next_win, CROSS_INK_NAMESPACE, &make_crossink_v3(126_600, 900, periods, weekdays, 14));
+        // Prev winner commits its IMPORT + tag_B + NWI1(tag_B).
+        sync(&mut prev_win, &mut trial_hub);
+        let records_before = trial_hub.history.len();
+        let sum_rev_before = trial_hub.history[&summary_id(&prev_win)].0;
+        // Larger winner writes NWI1(tag_A) then cuts off before NWS2 CAS.
+        let mut link = Connection::new(&mut trial_hub);
+        link.cut_after_calls = Some(calls);
+        let _ = next_win.pass_with_link(&mut link, None, &mut || 0, &mut Default::default());
+        if trial_hub.history.len() > records_before && trial_hub.history[&summary_id(&prev_win)].0 == sum_rev_before {
+            cut_happened = true;
+            // Committed winner B's buckets are STILL intact for fresh readers!
+            sync(&mut fresh, &mut trial_hub);
+            let frame = peers(&mut fresh.card);
+            assert_eq!(
+                Overlay::new(&frame, &fresh.credentials.checkpoint.collection, TODAY).import_buckets(),
+                Some(b_buckets),
+                "uncommitted larger NWI1 must never overwrite committed winner's buckets",
+            );
+            // Retry commits A's NWS2 and delivers A's buckets cleanly.
+            sync(&mut next_win, &mut trial_hub);
+            sync(&mut fresh, &mut trial_hub);
+            let frame = peers(&mut fresh.card);
+            assert_eq!(
+                Overlay::new(&frame, &fresh.credentials.checkpoint.collection, TODAY).import_buckets(),
+                Some(expected_buckets),
+                "retry after cut must publish and deliver buckets",
+            );
+            break;
+        }
+    }
+    assert!(cut_happened, "expected cut between NWI1 and NWS2");
+
+    // 3. Corrupt NWI1 payload (sum > cross_ink_seconds, even with matching NWS2 tag!)
+    //    fails closed without corrupting totals.
+    {
+        use newt_hub_protocol::{Encoder, crypto::seal_record};
+        let seal_hub_record = |hub: &mut Hub, id: [u8; 16], plain: &[u8; 512], counter: u8| {
+            let mut payload = *plain;
+            let (rev, prev) = hub.history.get(&id).cloned()
+                .map_or((0, None), |(r, e)| (r, Some(e)));
+            let mut hdr = [0u8; 256];
+            let mut enc = Encoder::new(&mut hdr);
+            enc.array(4).unwrap();
+            enc.array(9).unwrap();
+            for n in [20, 1, 1] { enc.uint(n).unwrap(); }
+            enc.bytes(&hub.collection()).unwrap();
+            enc.bytes(&id).unwrap();
+            enc.uint(u64::from(rev + 1)).unwrap();
+            enc.uint(0).unwrap();
+            match &prev {
+                Some(prev) => enc.bytes(&sha256(prev)).unwrap(),
+                None => enc.null().unwrap(),
+            };
+            enc.array(3).unwrap();
+            enc.uint(21).unwrap();
+            enc.uint(1).unwrap();
+            enc.bytes(&hub.heads()[1]).unwrap();
+            let header = enc.finish();
+            let mut rng = NetworkEntropy::from_ready_source(Counter(counter));
+            let sealed = seal_record(&mut rng, &CONTENT_KEY, &header[1..], &mut payload).unwrap();
+            let mut env = header.to_vec();
+            let mut tail = [0u8; 600];
+            let mut enc2 = Encoder::new(&mut tail);
+            enc2.bytes(&sealed.nonce).unwrap();
+            enc2.bytes(&payload).unwrap();
+            enc2.bytes(&sealed.tag).unwrap();
+            env.extend_from_slice(enc2.finish());
+            hub.history.insert(id, (rev + 1, env));
+        };
+        let frame = peers(&mut b.card);
+        let imp_slice = &frame[48..48 + 116];
+        let expected_tag = expected_buckets.tag(imp_slice);
+        let corrupt_buckets = ImportBuckets::from_parts(126_600, [200_000, 32_400, 46_800, 25_200], weekdays);
+        let corrupt_tag = corrupt_buckets.tag(imp_slice);
+
+        // 3a. Corrupt NWI1 payload (sum > cross_ink_seconds, matching tag) fails closed.
+        let mut bad = [0u8; 512];
+        bad[..8].copy_from_slice(b"NWI1\x01\x01\0\0");
+        corrupt_buckets.encode(&mut bad[8..]);
+        seal_hub_record(&mut hub, imp_id(&a, corrupt_tag), &bad, 99);
+
+        let sum_id = summary_id(&a);
+        let p256 = newt_hub_protocol::roster::P256::of::<Issued>();
+        let (_, prev_sum) = hub.history.get(&sum_id).unwrap().clone();
+        let newt_hub_protocol::client::Read::Record(rec) =
+            newt_hub_protocol::client::Read::decode(p256, &prev_sum, &hub.collection(), &sum_id).unwrap()
+        else { panic!("summary record") };
+        let mut sum_bytes = [0u8; 512];
+        rec.admit(&newt_hub_protocol::roster::Checkpoint {
+            collection: hub.collection(), head: hub.heads()[1], version: 1, epoch: 0,
+        }, |w| Ok(newt_hub_protocol::roster::Checkpoint {
+            collection: hub.collection(), head: hub.heads()[w.version as usize], version: w.version, epoch: 0,
+        })).unwrap().open_payload(&CONTENT_KEY, &mut sum_bytes).unwrap();
+        put32(&mut sum_bytes, 124, corrupt_tag);
+        seal_hub_record(&mut hub, sum_id, &sum_bytes, 100);
+
+        // Fresh reader D fetches corrupt NWI1: totals & months survive, buckets fail closed to None,
+        // and Time-of-Day suppresses the CrossInk inclusion note.
+        let mut d = Newt::new(&hub, 3);
+        read(&mut d, &[], 0, 0);
+        mount(&mut d, 4).unwrap();
+        sync(&mut d, &mut hub);
+        let frame = peers(&mut d.card);
+        let overlay = Overlay::new(&frame, &d.credentials.checkpoint.collection, TODAY);
+        let mut h = CrossInkHistory::default();
+        assert!(overlay.larger_import(&mut h), "totals survive corrupt NWI1");
+        assert_eq!(h.seconds, 126_600);
+        assert_eq!(overlay.import_buckets(), None, "corrupt NWI1 buckets must fail closed");
+        assert_eq!(
+            overlay.periods(true, false, &[], 0, &h),
+            ([0; 4], 0, true),
+            "absent peer CrossInk buckets must suppress CrossInk note",
+        );
+        assert_eq!(shown(&d).ledger.total_seconds(), 1800, "peer months survive corrupt NWI1");
+
+        // 3a2. Bad magic (with matching tag) and mismatched tag (with valid magic) both fail closed.
+        let mut bad_magic = [0u8; 512];
+        bad_magic[..8].copy_from_slice(b"XXXX\x01\x01\0\0");
+        expected_buckets.encode(&mut bad_magic[8..]);
+        seal_hub_record(&mut hub, imp_id(&a, expected_tag), &bad_magic, 103);
+        put32(&mut sum_bytes, 124, expected_tag);
+        seal_hub_record(&mut hub, sum_id, &sum_bytes, 104);
+        sync(&mut d, &mut hub);
+        let frame = peers(&mut d.card);
+        assert_eq!(
+            Overlay::new(&frame, &d.credentials.checkpoint.collection, TODAY).import_buckets(),
+            None,
+            "bad NWI1 magic must fail closed",
+        );
+        let alt_tag = expected_tag.wrapping_add(1).max(1);
+        bad_magic[..8].copy_from_slice(b"NWI1\x01\x01\0\0");
+        seal_hub_record(&mut hub, imp_id(&a, alt_tag), &bad_magic, 105);
+        put32(&mut sum_bytes, 124, alt_tag);
+        seal_hub_record(&mut hub, sum_id, &sum_bytes, 106);
+        sync(&mut d, &mut hub);
+        let frame = peers(&mut d.card);
+        assert_eq!(
+            Overlay::new(&frame, &d.credentials.checkpoint.collection, TODAY).import_buckets(),
+            None,
+            "NWI1 payload with mismatched tag must fail closed",
+        );
+
+        // 3b. Tampered NWI1 envelope (AEAD/auth refusal) must NOT hide peer months or fail Sync!
+        let bad_id = imp_id(&a, corrupt_tag);
+        let entry = hub.history.get_mut(&bad_id).unwrap();
+        let last = entry.1.len() - 1;
+        entry.1[last] ^= 0xff;
+        put32(&mut sum_bytes, 124, corrupt_tag);
+        seal_hub_record(&mut hub, sum_id, &sum_bytes, 107);
+        let mut e = Newt::new(&hub, 3);
+        read(&mut e, &[], 0, 0);
+        mount(&mut e, 5).unwrap();
+        sync(&mut e, &mut hub);
+        assert_eq!(shown(&e).ledger.total_seconds(), 1800, "peer months survive refused NWI1");
+        let frame = peers(&mut e.card);
+        assert_eq!(Overlay::new(&frame, &e.credentials.checkpoint.collection, TODAY).import_buckets(), None);
+
+        // 3c. Legacy backfill: clear NWS2[124..128] back to 0 and remove NWI1; A's next sync backfills both.
+        put32(&mut sum_bytes, 124, 0);
+        seal_hub_record(&mut hub, sum_id, &sum_bytes, 101);
+        hub.history.remove(&imp_id(&a, expected_tag));
+        sync(&mut a, &mut hub);
+        sync(&mut d, &mut hub);
+        let frame = peers(&mut d.card);
+        let overlay = Overlay::new(&frame, &d.credentials.checkpoint.collection, TODAY);
+        assert_eq!(overlay.import_buckets(), Some(expected_buckets), "legacy NWS2 backfill must restore buckets");
+
+        // 3d. Stale tag left by an older client writing a larger CrossInk v1 (no buckets) is cleared
+        //     once the winning reader upgrades and syncs, restoring 1-read idle syncs.
+        let mut v1_raw = [0u8; 13];
+        v1_raw[0] = 1;
+        put32(&mut v1_raw, 1, 90);
+        put32(&mut v1_raw, 5, 150_000);
+        put32(&mut v1_raw, 9, 1000);
+        let mut v1_copy = CrossInkGlobalCopy {
+            status: CrossInkStatus::Imported,
+            candidate: CrossInkCandidate::Primary,
+            size: 13,
+            bytes: [0; GLOBAL_BYTES],
+        };
+        v1_copy.bytes[..13].copy_from_slice(&v1_raw);
+        let v1_hist = newt_core::crossink_stats::cross_ink_history(&v1_copy);
+        // Simulate old client: updates IMPORT to v1_hist while leaving expected_tag stale in 124..128.
+        newt_core::reading_stats::peer::keep_larger_import(&mut sum_bytes[8..], &v1_hist);
+        put32(&mut sum_bytes, 124, expected_tag);
+        seal_hub_record(&mut hub, sum_id, &sum_bytes, 102);
+        import_record(&mut c, CROSS_INK_NAMESPACE, &encode_cross_ink_global(&v1_copy).unwrap());
+        sync(&mut c, &mut hub);
+        sync(&mut d, &mut hub);
+        let reads = hub.sent(HISTORY_READ);
+        sync(&mut d, &mut hub);
+        assert_eq!(hub.sent(HISTORY_READ) - reads, 1, "cleared stale tag must restore 1-read idle sync");
+    }
+
+    // 4. A larger CrossPoint-only import later wins and clears the bucket tag (no stale leak).
+    import_record(&mut b, newt_core::crosspoint_import::NAMESPACE, &point(200_000));
+    sync(&mut b, &mut hub);
+    sync(&mut c, &mut hub);
+    let frame = peers(&mut c.card);
+    let overlay = Overlay::new(&frame, &c.credentials.checkpoint.collection, TODAY);
+    let mut h = CrossInkHistory::default();
+    assert!(overlay.larger_import(&mut h));
+    assert_eq!(h.seconds, 200_000);
+    assert_eq!(overlay.import_buckets(), None, "CrossPoint winner must clear stale CrossInk buckets");
+
+    // 5. Readable Unrecoverable or Newer CrossInk records never block Sync completion.
+    for (idx, status) in [CrossInkStatus::Unrecoverable, CrossInkStatus::Newer].into_iter().enumerate() {
+        let mut h_hub = hub_of_two();
+        let mut r = Newt::new(&h_hub, 1);
+        read(&mut r, &[], 0, 0);
+        mount(&mut r, idx as u8 + 1).unwrap();
+        let rec = CrossInkGlobalCopy {
+            status,
+            candidate: if status == CrossInkStatus::Newer { CrossInkCandidate::Primary } else { CrossInkCandidate::None },
+            ..CrossInkGlobalCopy::default()
+        };
+        import_record(&mut r, CROSS_INK_NAMESPACE, &encode_cross_ink_global(&rec).unwrap());
+        sync(&mut r, &mut h_hub);
+        sync(&mut r, &mut h_hub);
+    }
+}
+
+#[test]
+fn optional_nwi1_refusals_cuts_and_all_zero_buckets_keep_history_working() {
+    use newt_core::{
+        crossink_stats::{CrossInkCandidate, GLOBAL_BYTES},
+        reading_stats::peer::{IMPORT, ImportBuckets, keep_larger_import},
+        wire::put32,
+    };
+    use newt_hub_protocol::{Encoder, crypto::seal_record};
+    let make_v3 = |seconds: u32, pages: u32, periods: [u32; 4], weekdays: [u32; 7]| {
+        let mut raw = [0u8; GLOBAL_BYTES];
+        raw[0] = 3;
+        put32(&mut raw, 1, 10);
+        put32(&mut raw, 5, seconds);
+        put32(&mut raw, 9, pages);
+        for (i, v) in periods.into_iter().enumerate() { put32(&mut raw, 17 + 4 * i, v); }
+        for (i, v) in weekdays.into_iter().enumerate() { put32(&mut raw, 33 + 4 * i, v); }
+        let copy = CrossInkGlobalCopy {
+            status: CrossInkStatus::Imported,
+            candidate: CrossInkCandidate::Primary,
+            size: GLOBAL_BYTES as u8,
+            bytes: raw,
+        };
+        (copy, encode_cross_ink_global(&copy).unwrap())
+    };
+    let imp_id = |reader: &Newt, tag: u32| -> [u8; 16] {
+        let input = [
+            b"newt-stats-imp-1\0".as_slice(),
+            &reader.credentials.checkpoint.collection,
+            &tag.to_le_bytes(),
+        ].concat();
+        newt_hub_protocol::crypto::hmac_sha256(&ID_KEY, &input)[..16].try_into().unwrap()
+    };
+    let seal_record_env = |hub: &Hub, id: [u8; 16], plain: &[u8; 512], counter: u8| -> Vec<u8> {
+        let mut payload = *plain;
+        let mut hdr = [0u8; 256];
+        let mut enc = Encoder::new(&mut hdr);
+        enc.array(4).unwrap();
+        enc.array(9).unwrap();
+        for n in [20, 1, 1] { enc.uint(n).unwrap(); }
+        enc.bytes(&hub.collection()).unwrap();
+        enc.bytes(&id).unwrap();
+        enc.uint(1).unwrap();
+        enc.uint(0).unwrap();
+        enc.null().unwrap();
+        enc.array(3).unwrap();
+        enc.uint(21).unwrap();
+        enc.uint(1).unwrap();
+        enc.bytes(&hub.heads()[1]).unwrap();
+        let header = enc.finish();
+        let mut rng = NetworkEntropy::from_ready_source(Counter(counter));
+        let sealed = seal_record(&mut rng, &CONTENT_KEY, &header[1..], &mut payload).unwrap();
+        let mut env = header.to_vec();
+        let mut tail = [0u8; 600];
+        let mut enc2 = Encoder::new(&mut tail);
+        enc2.bytes(&sealed.nonce).unwrap();
+        enc2.bytes(&payload).unwrap();
+        enc2.bytes(&sealed.tag).unwrap();
+        env.extend_from_slice(enc2.finish());
+        env
+    };
+
+    let periods = [3_600, 3_600, 0, 0];
+    let weekdays = [7_200, 0, 0, 0, 0, 0, 0];
+    let (v3_copy, v3_bytes) = make_v3(7_200, 40, periods, weekdays);
+    let v3_hist = newt_core::crossink_stats::cross_ink_history(&v3_copy);
+    let mut v3_imp = [0u8; IMPORT];
+    keep_larger_import(&mut v3_imp, &v3_hist);
+    let v3_tag = ImportBuckets::from_parts(7_200, periods, weekdays).tag(&v3_imp);
+
+    // 1. Tampered NWI1 at id(v3_tag) on publish (Err(Outcome::Refused)) and unexpected
+    //    future-format NWI1 at id(v3_tag) never block month publishing or overwrite the record,
+    //    and clear any prior winner's stale tag when IMPORT advances.
+    for future_format in [false, true] {
+        let mut hub = hub_of_two();
+        let (mut prev, mut next, mut peer) = (Newt::new(&hub, 1), Newt::new(&hub, 2), Newt::new(&hub, 3));
+        for (i, r) in [&mut prev, &mut next, &mut peer].into_iter().enumerate() {
+            read(r, &[], 0, 0);
+            mount(r, i as u8 + 1).unwrap();
+        }
+        let (_, small_bytes) = make_v3(3_600, 10, [3_600, 0, 0, 0], [3_600, 0, 0, 0, 0, 0, 0]);
+        import_record(&mut prev, CROSS_INK_NAMESPACE, &small_bytes);
+        sync(&mut prev, &mut hub);
+
+        let id = imp_id(&next, v3_tag);
+        let mut raw = [0u8; 512];
+        raw[..8].copy_from_slice(b"NWI1\x02\x01\0\0");
+        let mut env = seal_record_env(&hub, id, &raw, 77);
+        if !future_format {
+            let last = env.len() - 1;
+            env[last] ^= 0xff; // AEAD refusal on fetch
+        }
+        let expected_env = env.clone();
+        hub.history.insert(id, (1, env));
+
+        read(&mut next, &months(&[(DECEMBER, 24, 1200)], NIGHT), 2, 0);
+        import_record(&mut next, CROSS_INK_NAMESPACE, &v3_bytes);
+        sync(&mut next, &mut hub);
+        assert_eq!(hub.history[&id].1, expected_env, "must not overwrite unexpected/future NWI1");
+        sync(&mut peer, &mut hub);
+        assert_eq!(shown(&peer).ledger.total_seconds(), 1200, "months must still publish");
+        // Tag was cleared to 0 when IMPORT advanced, so peer's idle sync does only 1 read!
+        let reads = hub.sent(HISTORY_READ);
+        sync(&mut peer, &mut hub);
+        assert_eq!(hub.sent(HISTORY_READ) - reads, 1, "cleared tag must keep idle sync at 1 read");
+    }
+
+    // 2. Network cut during NWI1 fetch in refresh() leaves the previous complete NHH1 intact
+    //    (resolve_import_buckets runs BEFORE the month-page store loop).
+    {
+        let mut hub = hub_of_two();
+        let (mut src, mut dst) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+        read(&mut src, &months(&[(DECEMBER, 20, 1800)], NIGHT), 2, 0);
+        mount(&mut src, 1).unwrap();
+        read(&mut dst, &[], 0, 0);
+        mount(&mut dst, 2).unwrap();
+        sync(&mut src, &mut hub);
+        sync(&mut dst, &mut hub);
+        assert_eq!(shown(&dst).ledger.total_seconds(), 1800);
+
+        // Now src adds a new month AND publishes v3 CrossInk buckets.
+        read(&mut src, &months(&[(DECEMBER, 20, 1800), (DECEMBER, 24, 1200)], NIGHT), 3, 0);
+        import_record(&mut src, CROSS_INK_NAMESPACE, &v3_bytes);
+        sync(&mut src, &mut hub);
+
+        // Cut dst on the NWI1 fetch (right after NWS2 read) before any month page is written.
+        let mut cut_tested = false;
+        for calls in 1..20 {
+            let mut probe = Newt::new(&hub, 2);
+            copy_card(&dst, &mut probe);
+            let mut link = Connection::new(&mut hub);
+            link.cut_after_calls = Some(calls);
+            let _ = probe.pass_with_link(&mut link, None, &mut || 0, &mut Default::default());
+            probe.boot();
+            let got = shown(&probe).ledger.total_seconds();
+            assert!(got == 1800 || got == 3000, "cut {calls} tore existing NHH1: got {got}");
+            if got == 1800 && link.calls > calls { cut_tested = true; }
+        }
+        assert!(cut_tested, "expected cut during NWI1 fetch");
+    }
+
+    // 3. CrossInk v3 with all-zero buckets writes no NWI1 and never ping-pongs with a v2 copy.
+    {
+        let mut hub = hub_of_two();
+        let (mut a, mut b) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+        read(&mut a, &[], 0, 0);
+        mount(&mut a, 1).unwrap();
+        read(&mut b, &[], 0, 0);
+        mount(&mut b, 2).unwrap();
+        let (_, zero_v3_bytes) = make_v3(7_200, 40, [0; 4], [0; 7]);
+        let mut v2_raw = [0u8; GLOBAL_BYTES];
+        v2_raw[0] = 2;
+        put32(&mut v2_raw, 1, 10);
+        put32(&mut v2_raw, 5, 7_200);
+        put32(&mut v2_raw, 9, 40);
+        let v2_copy = CrossInkGlobalCopy {
+            status: CrossInkStatus::Imported,
+            candidate: CrossInkCandidate::Primary,
+            size: 17,
+            bytes: v2_raw,
+        };
+        import_record(&mut a, CROSS_INK_NAMESPACE, &zero_v3_bytes);
+        import_record(&mut b, CROSS_INK_NAMESPACE, &encode_cross_ink_global(&v2_copy).unwrap());
+        sync(&mut a, &mut hub);
+        sync(&mut b, &mut hub);
+        let writes = hub.sent(HISTORY_CAS);
+        for _ in 0..3 {
+            sync(&mut a, &mut hub);
+            sync(&mut b, &mut hub);
+        }
+        assert_eq!(hub.sent(HISTORY_CAS), writes, "all-zero v3 and v2 must not ping-pong NWS2");
+        assert!(hub.history.keys().eq([&summary_id(&a)]), "all-zero v3 must not write NWI1");
+    }
+
+    // 4. Hub HTTP 403 refusal on optional NWI1 create (e.g. Hub at record cap) degrades
+    //    cleanly to buckets-absent without blocking month publishing or breaking the link.
+    {
+        struct RefuseCreateLink<'h> {
+            inner: Connection<'h>,
+            blocked_id: [u8; 16],
+            refused: usize,
+        }
+        impl Link for RefuseCreateLink<'_> {
+            type Failure = Lost;
+            fn post(&mut self, path: &str, body: &[u8], reply: &mut [u8]) -> core::result::Result<usize, Lost> {
+                if path == RECORD_CAS {
+                    let request = &body[52..body.len() - 66];
+                    if let [0x82, 0xf6, envelope @ ..] = request
+                        && envelope.get(40..56) == Some(self.blocked_id.as_slice())
+                    {
+                        self.refused += 1;
+                        return Err(Lost::Status(403));
+                    }
+                }
+                self.inner.post(path, body, reply)
+            }
+            fn status(failure: &Lost) -> Option<u16> { Connection::status(failure) }
+            fn contacted(&self) -> bool { self.inner.contacted() }
+        }
+
+        let mut hub = hub_of_two();
+        let (mut src, mut peer) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+        read(&mut src, &months(&[(DECEMBER, 20, 1800)], NIGHT), 2, 0);
+        mount(&mut src, 1).unwrap();
+        read(&mut peer, &[], 0, 0);
+        mount(&mut peer, 2).unwrap();
+        sync(&mut src, &mut hub);
+        sync(&mut peer, &mut hub);
+
+        // Now src adds more reading AND a v3 CrossInk import while Hub refuses new NWI1 creates.
+        read(&mut src, &months(&[(DECEMBER, 20, 1800), (DECEMBER, 24, 1200)], NIGHT), 3, 0);
+        import_record(&mut src, CROSS_INK_NAMESPACE, &v3_bytes);
+        let blocked_id = imp_id(&src, v3_tag);
+        let mut report = PassReport::default();
+        let mut link = RefuseCreateLink { inner: Connection::new(&mut hub), blocked_id, refused: 0 };
+        let outcome = src.pass_with_link(&mut link, None, &mut || 0, &mut report);
+        assert_eq!(outcome, UNSENT, "refused NWI1 create must keep link usable");
+        assert!(report.history, "refused NWI1 create must not block reading history");
+        assert_eq!(link.refused, 1, "expected exactly one refused NWI1 create");
+
+        sync(&mut peer, &mut hub);
+        assert_eq!(shown(&peer).ledger.total_seconds(), 3000, "months must publish despite refused NWI1 create");
+        let reads = hub.sent(HISTORY_READ);
+        sync(&mut peer, &mut hub);
+        assert_eq!(hub.sent(HISTORY_READ) - reads, 1, "refused create must leave tag 0 for 1-read idle sync");
+    }
+
+    // 5. Transient Hub errors (429 / 503) on NWI1 create leave Sync unconfirmed (do NOT
+    //    degrade to buckets-absent), and the next normal Sync publishes and delivers buckets.
+    for status in [429u16, 503] {
+        struct StatusOnCreateLink<'h> {
+            inner: Connection<'h>,
+            blocked_id: [u8; 16],
+            status: u16,
+        }
+        impl Link for StatusOnCreateLink<'_> {
+            type Failure = Lost;
+            fn post(&mut self, path: &str, body: &[u8], reply: &mut [u8]) -> core::result::Result<usize, Lost> {
+                if path == RECORD_CAS {
+                    let request = &body[52..body.len() - 66];
+                    if let [0x82, 0xf6, envelope @ ..] = request
+                        && envelope.get(40..56) == Some(self.blocked_id.as_slice())
+                    {
+                        return Err(Lost::Status(self.status));
+                    }
+                }
+                self.inner.post(path, body, reply)
+            }
+            fn status(failure: &Lost) -> Option<u16> { Connection::status(failure) }
+            fn contacted(&self) -> bool { self.inner.contacted() }
+        }
+        let mut hub = hub_of_two();
+        let (mut src, mut peer) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+        read(&mut src, &[], 0, 0);
+        mount(&mut src, 1).unwrap();
+        read(&mut peer, &[], 0, 0);
+        mount(&mut peer, 2).unwrap();
+        import_record(&mut src, CROSS_INK_NAMESPACE, &v3_bytes);
+        let mut report = PassReport::default();
+        let mut link = StatusOnCreateLink {
+            inner: Connection::new(&mut hub), blocked_id: imp_id(&src, v3_tag), status,
+        };
+        let _ = src.pass_with_link(&mut link, None, &mut || 0, &mut report);
+        assert!(!report.history, "transient {status} on NWI1 create must not report synced");
+        assert!(!hub.history.contains_key(&summary_id(&src)), "transient {status} must not commit tag 0");
+        // Next normal Sync succeeds and delivers the CrossInk v3 buckets cleanly.
+        sync(&mut src, &mut hub);
+        sync(&mut peer, &mut hub);
+        let frame = peers(&mut peer.card);
+        assert_eq!(
+            Overlay::new(&frame, &peer.credentials.checkpoint.collection, TODAY).import_buckets(),
+            Some(ImportBuckets::from_parts(7_200, periods, weekdays)),
+            "retry after {status} must deliver buckets",
+        );
+    }
+
+    // 6. Combined CrossInk v3 + CrossPoint (ImportOrigin::Both) syncs CrossInk buckets to a
+    //    clean third reader while CrossPoint seconds stay cleanly in Unknown.
+    {
+        use newt_core::wire::fnv1a;
+        let mut point = [0u8; 156];
+        point[..4].copy_from_slice(b"NWTP");
+        put32(&mut point, 4, 1);
+        put32(&mut point, 48, 3_600);
+        let sum = fnv1a(&point[..152]);
+        put32(&mut point, 152, sum);
+
+        let mut hub = hub_of_two();
+        let (mut src, mut peer) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+        read(&mut src, &[], 0, 0);
+        mount(&mut src, 1).unwrap();
+        read(&mut peer, &[], 0, 0);
+        mount(&mut peer, 2).unwrap();
+        import_record(&mut src, CROSS_INK_NAMESPACE, &v3_bytes);
+        import_record(&mut src, newt_core::crosspoint_import::NAMESPACE, &point);
+        sync(&mut src, &mut hub);
+        sync(&mut peer, &mut hub);
+        let frame = peers(&mut peer.card);
+        let overlay = Overlay::new(&frame, &peer.credentials.checkpoint.collection, TODAY);
+        let mut h = CrossInkHistory::default();
+        assert!(overlay.larger_import(&mut h));
+        assert_eq!(h.origin, newt_core::reading_stats::ImportOrigin::Both);
+        assert_eq!(h.seconds, 10_800);
+        let expected_both = ImportBuckets::from_parts(7_200, periods, weekdays);
+        assert_eq!(overlay.import_buckets(), Some(expected_both), "Both origin must deliver CrossInk buckets");
+        let (sel_p, sel_ink, hide_note) = overlay.periods(true, false, &[], 0, &h);
+        assert_eq!((sel_p, sel_ink, hide_note), (periods, 7_200, false));
+        let clean = shown(&peer).ledger;
+        let mut load = |m, out: &mut _| overlay.load(&clean, m, out, &mut |_, _| newt_core::reading_history::ArchiveStatus::Absent);
+        let tod = newt_core::reading_history::query_history_periods(
+            &clean, TODAY, &mut load, &sel_p, sel_ink, Some(&h),
+            newt_core::reading_history::ArchiveStatus::Loaded, h.seconds,
+        );
+        assert_eq!(tod.graph.seconds, periods);
+        assert_eq!(tod.graph.unknown_seconds, 3_600, "CrossPoint time stays in Unknown");
+        assert!(tod.exact_unknown_supported && !tod.bucket_exceeds_total && tod.has_cross_ink);
+    }
+
+    // 7. A dropped NWI1 record (Read::Dropped -> Outcome::Rotation) on publish or fetch
+    //    degrades cleanly to buckets-absent without blocking reading-history sync.
+    {
+        let mut hub = hub_of_two();
+        let (mut src, mut peer) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+        read(&mut src, &months(&[(DECEMBER, 24, 1200)], NIGHT), 2, 0);
+        mount(&mut src, 1).unwrap();
+        read(&mut peer, &[], 0, 0);
+        mount(&mut peer, 2).unwrap();
+        let id = imp_id(&src, v3_tag);
+        let dropped = array(&[hub.successors[0].clone(), [&[0x50][..], &id].concat()]);
+        hub.history.insert(id, (1, dropped));
+        import_record(&mut src, CROSS_INK_NAMESPACE, &v3_bytes);
+        // Publish sees Read::Dropped (Outcome::Rotation) on NWI1 -> degrades cleanly, publishes months & totals.
+        sync(&mut src, &mut hub);
+        sync(&mut peer, &mut hub);
+        assert_eq!(shown(&peer).ledger.total_seconds(), 1200, "dropped NWI1 on publish must not block months");
+        let frame = peers(&mut peer.card);
+        let overlay = Overlay::new(&frame, &peer.credentials.checkpoint.collection, TODAY);
+        let mut h = CrossInkHistory::default();
+        assert!(overlay.larger_import(&mut h));
+        assert_eq!(h.seconds, 7_200);
+        assert_eq!(overlay.import_buckets(), None);
+
+        // Fetch also tolerates Read::Dropped when NWS2 carries a tag pointing at a dropped NWI1.
+        let sum_id = summary_id(&src);
+        let p256 = newt_hub_protocol::roster::P256::of::<Issued>();
+        let (_, prev_sum) = hub.history.get(&sum_id).unwrap().clone();
+        let newt_hub_protocol::client::Read::Record(rec) =
+            newt_hub_protocol::client::Read::decode(p256, &prev_sum, &hub.collection(), &sum_id).unwrap()
+        else { panic!("summary record") };
+        let mut sum_bytes = [0u8; 512];
+        rec.admit(&newt_hub_protocol::roster::Checkpoint {
+            collection: hub.collection(), head: hub.heads()[1], version: 1, epoch: 0,
+        }, |w| Ok(newt_hub_protocol::roster::Checkpoint {
+            collection: hub.collection(), head: hub.heads()[w.version as usize], version: w.version, epoch: 0,
+        })).unwrap().open_payload(&CONTENT_KEY, &mut sum_bytes).unwrap();
+        put32(&mut sum_bytes, 124, v3_tag);
+        let mut payload = sum_bytes;
+        let (rev, prev) = hub.history.get(&sum_id).cloned().unwrap();
+        let mut hdr = [0u8; 256];
+        let mut enc = Encoder::new(&mut hdr);
+        enc.array(4).unwrap();
+        enc.array(9).unwrap();
+        for n in [20, 1, 1] { enc.uint(n).unwrap(); }
+        enc.bytes(&hub.collection()).unwrap();
+        enc.bytes(&sum_id).unwrap();
+        enc.uint(u64::from(rev + 1)).unwrap();
+        enc.uint(0).unwrap();
+        enc.bytes(&sha256(&prev)).unwrap();
+        enc.array(3).unwrap();
+        enc.uint(21).unwrap();
+        enc.uint(1).unwrap();
+        enc.bytes(&hub.heads()[1]).unwrap();
+        let header = enc.finish();
+        let mut rng = NetworkEntropy::from_ready_source(Counter(111));
+        let sealed = seal_record(&mut rng, &CONTENT_KEY, &header[1..], &mut payload).unwrap();
+        let mut env = header.to_vec();
+        let mut tail = [0u8; 600];
+        let mut enc2 = Encoder::new(&mut tail);
+        enc2.bytes(&sealed.nonce).unwrap();
+        enc2.bytes(&payload).unwrap();
+        enc2.bytes(&sealed.tag).unwrap();
+        env.extend_from_slice(enc2.finish());
+        hub.history.insert(sum_id, (rev + 1, env));
+
+        let mut fresh = Newt::new(&hub, 3);
+        read(&mut fresh, &[], 0, 0);
+        mount(&mut fresh, 3).unwrap();
+        sync(&mut fresh, &mut hub);
+        assert_eq!(shown(&fresh).ledger.total_seconds(), 1200, "dropped NWI1 on fetch must not hide months");
+        let frame = peers(&mut fresh.card);
+        assert_eq!(Overlay::new(&frame, &fresh.credentials.checkpoint.collection, TODAY).import_buckets(), None);
+    }
+
+    // 7. Identical 116-byte import without local buckets preserves a valid peer NWI1 companion
+    //    instead of clearing IMPORT_TAG and ping-ponging NWS2 across alternating syncs.
+    {
+        let mut hub = hub_of_two();
+        let (mut populated, mut bucketless, mut clean) = (Newt::new(&hub, 1), Newt::new(&hub, 2), Newt::new(&hub, 3));
+        for (i, r) in [&mut populated, &mut bucketless, &mut clean].into_iter().enumerate() {
+            read(r, &[], 0, 0);
+            mount(r, i as u8 + 1).unwrap();
+        }
+        let (_, zero_v3_bytes) = make_v3(7_200, 40, [0; 4], [0; 7]);
+        import_record(&mut populated, CROSS_INK_NAMESPACE, &v3_bytes);
+        import_record(&mut bucketless, CROSS_INK_NAMESPACE, &zero_v3_bytes);
+        sync(&mut populated, &mut hub);
+
+        let writes_before = hub.sent(HISTORY_CAS);
+        sync(&mut bucketless, &mut hub);
+        assert_eq!(
+            hub.sent(HISTORY_CAS) - writes_before,
+            0,
+            "identical bucketless import must preserve valid peer NWI1 tag without rewriting NWS2"
+        );
+        // Alternating syncs stay idle and clean peers keep preserved CrossInk buckets.
+        sync(&mut populated, &mut hub);
+        assert_eq!(hub.sent(HISTORY_CAS) - writes_before, 0, "alternating syncs must not ping-pong NWS2");
+        sync(&mut clean, &mut hub);
+        let frame = peers(&mut clean.card);
+        assert_eq!(
+            Overlay::new(&frame, &clean.credentials.checkpoint.collection, TODAY).import_buckets(),
+            Some(ImportBuckets::from_parts(7_200, periods, weekdays)),
+            "clean reader must keep peer buckets after bucketless peer synced"
+        );
+        // The bucketless reader itself also resolves the preserved peer buckets for Days and Time of Day
+        // even though larger_import returns false for its byte-identical local import.
+        let b_frame = peers(&mut bucketless.card);
+        let b_overlay = Overlay::new(&b_frame, &bucketless.credentials.checkpoint.collection, TODAY);
+        let mut local_h = CrossInkHistory::default();
+        assert!(Overlay::new(&frame, &clean.credentials.checkpoint.collection, TODAY).larger_import(&mut local_h));
+        assert!(!b_overlay.larger_import(&mut local_h), "identical local import keeps peer_import == false");
+        assert_eq!(
+            b_overlay.weekdays(false, true, &zero_v3_bytes, &local_h),
+            weekdays,
+            "bucketless reader with identical import must use preserved peer weekdays",
+        );
+        assert_eq!(
+            b_overlay.periods(false, true, &zero_v3_bytes, 7_200, &local_h),
+            (periods, 7_200, false),
+            "bucketless reader with identical import must use preserved peer periods",
+        );
+    }
+}

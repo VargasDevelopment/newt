@@ -7,7 +7,9 @@
 //! held then (`BEFORE`). `NWS2` is one shared record with a row for each
 //! directory row: sessions, books finished, and which months that origin has
 //! published. Its digests change only with the months, so a Sync after
-//! ordinary page turns reads no unchanged month again.
+//! ordinary page turns reads no unchanged month again. `NWI1` is an optional,
+//! tag-addressed companion record carrying validated CrossInk v3 period and
+//! weekday buckets beside `NWS2` when the winning import has them.
 //!
 //! Own reading adds up. Copied cards share their `BEFORE`, so there the
 //! largest counts once, less the reading of any origin the card had held.
@@ -18,7 +20,7 @@ use crate::{Native, hub_stats::{self, months, pack}};
 use newt_core::{
     reading_stats::{
         CrossInkHistory, MONTH_NONE, StatsLedger, StatsMonth, empty_stats_month,
-        peer::{self, CHUNKS, Chunk, IMPORT, MONTH_WIRE, Since, chain, chunk_of, combine, first_month, seconds},
+        peer::{self, CHUNKS, Chunk, IMPORT, IMPORT_BUCKETS, ImportBuckets, MONTH_WIRE, Since, chain, chunk_of, combine, first_month, seconds},
     },
     reading_stats_store::StatsLoad,
     reading_stats_sync::{Origin, lineage::Lineage},
@@ -30,14 +32,17 @@ use newt_sdk_heap::{lent_size, with_lent};
 type Bucket = [u8; RECORD_BUCKET];
 
 pub(super) const ORIGINS: usize = (RECORD_BUCKET - DIRECTORY_FIRST) / DIRECTORY_ROW;
-// NWS2: magic, format, minimum client, reserved, the largest import, rows.
+// NWS2: magic, format, minimum client, reserved, the largest import, optional bucket tag, rows.
 const SUMMARY: [u8; 8] = *b"NWS2\x01\x01\0\0";
+const IMPORT_TAG: usize = 8 + IMPORT;
+const IMPORT_MAGIC: [u8; 8] = *b"NWI1\x01\x01\0\0";
 const ROWS: usize = 128;
 const ROW: usize = 20;
 const U24: u32 = 0xff_ffff;
 /// Beside `inside`: the row is an origin's own, even with nothing read yet.
 const PUBLISHED: u32 = 1 << 23;
-const _: () = assert!(ORIGINS <= 23 && 8 + IMPORT <= ROWS && ROWS + ORIGINS * ROW <= RECORD_BUCKET);
+const _: () = assert!(ORIGINS <= 23 && IMPORT_TAG + 4 <= ROWS && ROWS + ORIGINS * ROW <= RECORD_BUCKET);
+const _: () = assert!(12 + IMPORT_BUCKETS <= RECORD_BUCKET && IMPORT_MAGIC[5] == MIN_CLIENT);
 // NWM1: magic, format, minimum client, kind and chunk, reserved.
 const MAGIC: [u8; 6] = *b"NWM1\x01\x01";
 const MONTHS: usize = 40;
@@ -90,6 +95,7 @@ struct Work {
     summary: Bucket,
     ledger: Option<StatsLedger>,
     imports: CrossInkHistory,
+    buckets: Option<ImportBuckets>,
     months: [Chunk; 4],
     /// Everything asked of the card so far could be read.
     whole: bool,
@@ -105,7 +111,8 @@ impl Work {
     fn start<'w>(slot: &'w mut Option<Self>, directory: &Bucket) -> &'w mut Self {
         slot.insert(Self {
             directory: *directory, summary: [0; RECORD_BUCKET], ledger: None,
-            imports: CrossInkHistory::default(), months: [[StatsMonth::default(); peer::CHUNK_MONTHS]; 4],
+            imports: CrossInkHistory::default(), buckets: None,
+            months: [[StatsMonth::default(); peer::CHUNK_MONTHS]; 4],
             whole: true,
         })
     }
@@ -307,8 +314,10 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
         let work = &mut *self.work;
         work.summary = *bytes;
         let was = crc32(bytes);
-        work.whole &= hub_stats::load_imports(self.card.native, self.card.facts, &mut work.imports);
+        work.whole &= hub_stats::load_imports(self.card.native, self.card.facts, &mut work.imports, Some(&mut work.buckets));
         peer::keep_larger_import(&mut work.summary[8..], &work.imports);
+        let import_changed = crc32(&work.summary) != was;
+        self.publish_import_buckets(import_changed)?;
 
         let own = match self.place.me {
             Some(me) => if self.publish_months(me, fence)? { Own::Current }
@@ -429,9 +438,101 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
         }
     }
 
+    /// Definitive refusal of an optional bucket record (4xx other than 408/429,
+    /// AEAD/auth refusal, or dropped record) degrades to "buckets absent"
+    /// instead of blocking reading-history sync.
+    fn optional_refused(error: &Outcome<L::Failure>) -> bool {
+        match error {
+            Outcome::Refused | Outcome::Rotation => true,
+            Outcome::Link(failure) => matches!(L::status(failure), Some(400..=499))
+                && !matches!(L::status(failure), Some(408 | 429)),
+            _ => false,
+        }
+    }
+
+    /// Content-addressed record ID per `(collection, tag)` so an uncommitted
+    /// larger import never overwrites the currently committed winner's buckets.
+    #[inline(never)]
+    fn import_record_id(&self, tag: u32) -> Result<[u8; 16], Outcome<L::Failure>> {
+        self.id(&[b"newt-stats-imp-1\0", &self.head.collection, &tag.to_le_bytes()])
+    }
+
+    /// Publish optional CrossInk v3 buckets beside `NWS2` when this card holds
+    /// the winning import; clear the tag when the winning import changed or an
+    /// existing tag does not validate against the unchanged import.
+    #[inline(never)]
+    fn publish_import_buckets(&mut self, import_changed: bool) -> Result<(), Outcome<L::Failure>> {
+        let import = &self.work.summary[8..][..IMPORT];
+        if !peer::import_matches(import, &self.work.imports) { return Ok(()); }
+        let Some(buckets) = self.work.buckets else {
+            if import_changed || self.resolve_import_buckets()?.is_none() {
+                put32(&mut self.work.summary, IMPORT_TAG, 0);
+            }
+            return Ok(());
+        };
+        let tag = buckets.tag(import);
+        if get32(&self.work.summary, IMPORT_TAG) == tag { return Ok(()); }
+        let mut head = [0u8; 8 + IMPORT_BUCKETS];
+        head[..8].copy_from_slice(&IMPORT_MAGIC);
+        buckets.encode(&mut head[8..]);
+        // Clear any prior winner's or stale tag before attempting optional publish
+        // so every refused/mismatched early exit commits cleanly without a stale tag.
+        put32(&mut self.work.summary, IMPORT_TAG, 0);
+        let id = self.import_record_id(tag)?;
+        let base = match self.fetch(&id, Absence::ReadOnly) {
+            Ok(base) => base,
+            Err(err) if Self::optional_refused(&err) => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        if base.is_some() {
+            // Do not overwrite an unexpected or future-format record at this id.
+            if self.room.turn.bucket[..head.len()] != head { return Ok(()); }
+        } else {
+            self.room.turn.bucket.fill(0);
+            self.room.turn.bucket[..head.len()].copy_from_slice(&head);
+            match self.send(&id, None) {
+                Ok(()) => {}
+                Err(err) if Self::optional_refused(&err) => return Ok(()),
+                Err(err) => return Err(err),
+            }
+        }
+        put32(&mut self.work.summary, IMPORT_TAG, tag);
+        Ok(())
+    }
+
+    /// Resolve optional CrossInk v3 buckets for `NHH1` page 0 from local state,
+    /// the existing verified card cache, or the tag-addressed `NWI1` record.
+    /// Fails closed to `None` on missing, refused, or mismatched payloads.
+    #[inline(never)]
+    fn resolve_import_buckets(&mut self) -> Result<Option<ImportBuckets>, Outcome<L::Failure>> {
+        let tag = get32(&self.work.summary, IMPORT_TAG);
+        let import = &self.work.summary[8..][..IMPORT];
+        if tag == 0 || import[22] == 1 { return Ok(None); }
+        if let Some(b) = self.work.buckets.filter(|b| b.tag(import) == tag) { return Ok(Some(b)); }
+        if months::read_page(self.card.native, self.card.facts, 0, self.room.roster.sector).is_some()
+            && let Some(b) = peer::cached_buckets(self.room.roster.sector, import, tag)
+        {
+            return Ok(Some(b));
+        }
+        let id = self.import_record_id(tag)?;
+        match self.fetch(&id, Absence::ReadOnly) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(None),
+            Err(err) if Self::optional_refused(&err) => return Ok(None),
+            Err(err) => return Err(err),
+        }
+        let bytes = &*self.room.turn.bucket;
+        let import = &self.work.summary[8..][..IMPORT];
+        if bytes[..8] != IMPORT_MAGIC { return Ok(None); }
+        Ok(ImportBuckets::decode(&bytes[8..], import).filter(|b| b.tag(import) == tag))
+    }
+
     /// Bring the card's copy of the other Newts' months up to the rows.
     #[inline(never)]
     fn refresh(&mut self) -> Result<(), Outcome<L::Failure>> {
+        // Resolve optional buckets before storing any month page so a transient
+        // fetch error leaves the card's previous complete `NHH1` intact.
+        let buckets = self.resolve_import_buckets()?;
         let mut chunks = 0;
         for index in 0..ORIGINS {
             if Some(index) == self.place.me { continue; }
@@ -452,7 +553,7 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
         let counts = &self.work.months[SUM][0];
         let finished = counts.bucket_seconds[0].wrapping_sub(counts.bucket_seconds[1]) as i32;
         let made_from = peer::put_counts(self.room.turn.bucket, &self.head.collection, self.origin, chunks, whole,
-            counts.pages, finished, &self.work.summary[8..][..IMPORT]);
+            counts.pages, finished, &self.work.summary[8..][..IMPORT], buckets.as_ref());
         if self.holds(0, made_from) { return Ok(()); }
         self.store(0, made_from)
     }

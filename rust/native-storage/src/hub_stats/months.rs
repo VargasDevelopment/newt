@@ -18,14 +18,22 @@ fn file<'a, N: Native>(native: &'a mut N, facts: &'a mut StateFacts) -> Option<C
     CardFile::new(native, facts, FIRMWARE_STATE, format_args!("{FILE}"), (usize::from(CHUNKS) + 2) * SECTOR)
 }
 
-/// Whether the card holds `page` whole, made from the same published rows.
+/// Read `page` into `buffer` and return its signature when undamaged.
 #[inline(never)]
+pub(crate) fn read_page<N: Native>(
+    native: &mut N, facts: &mut StateFacts, page: u8, buffer: &mut [u8; PAGE],
+) -> Option<u32> {
+    let mut file = file(native, facts)?;
+    (file.begin(true) == FileOpen::Ready && file.read(u32::from(page) * PAGE as u32, buffer))
+        .then(|| signature(buffer))
+        .flatten()
+}
+
+/// Whether the card holds `page` whole, made from the same published rows.
 pub(crate) fn holds<N: Native>(
     native: &mut N, facts: &mut StateFacts, page: u8, made_from: u32, buffer: &mut [u8; PAGE],
 ) -> bool {
-    let Some(mut file) = file(native, facts) else { return false; };
-    file.begin(true) == FileOpen::Ready && file.read(u32::from(page) * PAGE as u32, buffer)
-        && signature(buffer) == Some(made_from)
+    read_page(native, facts, page, buffer) == Some(made_from)
 }
 
 /// Replace one page. The first goes last: until then its signature does not

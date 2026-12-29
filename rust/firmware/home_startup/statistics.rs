@@ -27,8 +27,9 @@ use newt_core::{
     reading_stats_service::StatsResult,
     reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
     stats_clock::StatsClock,
-    stats_graph_data::{cross_ink_global_periods, cross_ink_global_weekdays},
 };
+#[cfg(not(feature = "hub"))]
+use newt_core::stats_graph_data::{cross_ink_global_periods, cross_ink_global_weekdays};
 use newt_device_ui::{
     reading_history::{HistoryContent, ReadingHistoryView},
     stats::StatsAvailability,
@@ -235,7 +236,9 @@ fn read_history<B: StatsBackend>(
     let rev = imported.revision(ledger, &history);
     let present = imported.present;
     #[cfg(feature = "hub")]
-    let (present, import_status) = if !import_status.is_error() && overlay.larger_import(&mut history) {
+    let peer_import = !import_status.is_error() && overlay.larger_import(&mut history);
+    #[cfg(feature = "hub")]
+    let (present, import_status) = if peer_import {
         (true, ArchiveStatus::Loaded)
     } else {
         (present, import_status)
@@ -333,7 +336,14 @@ fn read_history<B: StatsBackend>(
             }
         }
         HistoryView::Days => {
+            #[cfg(feature = "hub")]
+            let weekdays = overlay.weekdays(
+                peer_import, ink_status == ArchiveStatus::Loaded,
+                &copy.bytes[..usize::from(copy.size)], &history,
+            );
+            #[cfg(not(feature = "hub"))]
             let mut weekdays = [0; 7];
+            #[cfg(not(feature = "hub"))]
             if ink_status == ArchiveStatus::Loaded {
                 cross_ink_global_weekdays(&copy.bytes[..usize::from(copy.size)], &mut weekdays);
             }
@@ -442,7 +452,14 @@ fn read_history<B: StatsBackend>(
             }
         }
         HistoryView::TimeOfDay => {
+            #[cfg(feature = "hub")]
+            let (periods, ink_seconds, hide_note) = overlay.periods(
+                peer_import, ink_status == ArchiveStatus::Loaded,
+                &copy.bytes[..usize::from(copy.size)], ink_seconds, &history,
+            );
+            #[cfg(not(feature = "hub"))]
             let mut periods = [0; 4];
+            #[cfg(not(feature = "hub"))]
             if ink_status == ArchiveStatus::Loaded {
                 cross_ink_global_periods(&copy.bytes[..usize::from(copy.size)], &mut periods);
             }
@@ -450,6 +467,10 @@ fn read_history<B: StatsBackend>(
             let mut graph = query_history_periods(
                 ledger, clock, load, &periods, ink_seconds, cross_ref, import_status, total,
             );
+            #[cfg(feature = "hub")]
+            if hide_note {
+                graph.has_cross_ink = false;
+            }
             graph.future_activity_seen |= prior_future;
             if graph.future_activity_seen {
                 graph.exact_unknown_supported = false;

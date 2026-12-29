@@ -451,6 +451,7 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
         true
     }
     /// Keep the validated imported copy for the existing graph decoders.
+    #[cfg(not(feature = "hub"))]
     pub fn load_cross_ink_copy(&mut self, out: &mut ci::CrossInkGlobalCopy) -> StatsLoad {
         load::<{ ci::GLOBAL_RECORD_BYTES }>(
             self.store,
@@ -459,6 +460,11 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
             valid_cross_ink_global,
             |bytes| *out = ci::decode_cross_ink_global_record(bytes).expect("validated copy"),
         )
+    }
+    /// Keep the validated imported copy for the existing graph decoders.
+    #[cfg(feature = "hub")]
+    pub fn load_cross_ink_copy(&mut self, out: &mut ci::CrossInkGlobalCopy) -> StatsLoad {
+        load_cross_ink_copy_dyn(self.store, out)
     }
     pub fn load_streak(&mut self, out: &mut StatsStreak) -> StatsLoad {
         load::<STREAK_BYTES>(
@@ -564,6 +570,25 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
             StatsSave::Unconfirmed
         }
     }
+}
+
+#[cfg(feature = "hub")]
+#[inline(never)]
+pub(crate) fn load_cross_ink_copy_dyn(
+    store: &mut dyn StatsBackend,
+    out: &mut ci::CrossInkGlobalCopy,
+) -> StatsLoad {
+    load::<{ ci::GLOBAL_RECORD_BYTES }>(
+        store,
+        CROSS_INK_NAMESPACE,
+        ci::GLOBAL_MAGIC,
+        valid_cross_ink_global,
+        |bytes| {
+            if let Some(copy) = ci::decode_cross_ink_global_record(bytes) {
+                *out = copy;
+            }
+        },
+    )
 }
 
 // Only sibling namespace formatters use this; all bytes they emit are ASCII.

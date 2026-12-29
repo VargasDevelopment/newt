@@ -252,8 +252,47 @@ fn with_cross_point<B: StatsBackend>(
     Imported { status, cross_ink, cross_ink_seconds, present }
 }
 
+/// Hub import loader: preserves the raw `CrossInkGlobalCopy` for v3 bucket
+/// extraction while keeping [`load_imported`]'s readability semantics (a
+/// readable `Unrecoverable`/`Newer` CrossInk record does not fail `whole`).
+#[cfg(feature = "hub")]
+#[inline(never)]
+pub fn load_imported_copy<B: StatsBackend>(
+    store: &mut B,
+    copy: &mut CrossInkGlobalCopy,
+    history: &mut CrossInkHistory,
+) -> (u32, bool, bool) {
+    let loaded = crate::reading_stats_store::load_cross_ink_copy_dyn(store, copy);
+    let ink_unreadable = loaded != StatsLoad::Loaded && loaded != StatsLoad::Absent;
+    let ink = loaded == StatsLoad::Loaded && copy.status == crate::crossink_stats::CrossInkStatus::Imported;
+    *history = if ink { cross_ink_history(copy) } else { CrossInkHistory::default() };
+    let imported = with_cross_point(
+        store,
+        history,
+        if ink { ArchiveStatus::Loaded } else { ArchiveStatus::Absent },
+    );
+    (imported.cross_ink_seconds, !(ink_unreadable || imported.status.is_error()), imported.present)
+}
+
 /// Loads CrossInk and CrossPoint imports for summaries; true when either is
 /// present. `unreadable` is set when either saved record cannot be read.
+#[cfg(feature = "hub")]
+pub fn load_imported<B: StatsBackend>(
+    store: &mut B,
+    history: &mut CrossInkHistory,
+    unreadable: Option<&mut bool>,
+) -> bool {
+    let mut copy = CrossInkGlobalCopy::default();
+    let (_, whole, present) = load_imported_copy(store, &mut copy, history);
+    if let Some(flag) = unreadable {
+        *flag |= !whole;
+    }
+    present
+}
+
+/// Loads CrossInk and CrossPoint imports for summaries; true when either is
+/// present. `unreadable` is set when either saved record cannot be read.
+#[cfg(not(feature = "hub"))]
 pub fn load_imported<B: StatsBackend>(
     store: &mut B,
     history: &mut CrossInkHistory,
