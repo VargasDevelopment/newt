@@ -275,6 +275,32 @@ fn summary_id(reader: &Newt) -> [u8; 16] {
     newt_hub_protocol::crypto::hmac_sha256(&ID_KEY, &input)[..16].try_into().unwrap()
 }
 
+/// Put `plain` on the Hub as the next version of a record, as a Newt would.
+fn seal_history(hub: &mut Hub, id: [u8; 16], plain: &[u8; 512], counter: u8) {
+    let (rev, predecessor) = hub.history.get(&id).map_or((0, vec![NULL]), |(rev, prev)| (*rev, bstr(&sha256(prev))));
+    let header = array(&[
+        uint(20), uint(1), uint(1), bstr(&hub.collection()), bstr(&id), uint(u64::from(rev + 1)), uint(0), predecessor,
+        array(&[uint(21), uint(1), bstr(&hub.heads()[1])]),
+    ]);
+    let mut bytes = *plain;
+    let mut rng = NetworkEntropy::from_ready_source(Counter(counter));
+    let sealed = newt_hub_protocol::crypto::seal_record(&mut rng, &CONTENT_KEY, &header, &mut bytes).unwrap();
+    hub.history.insert(id, (rev + 1, array(&[header, bstr(&sealed.nonce), bstr(&bytes), bstr(&sealed.tag)])));
+}
+
+/// What a record on the Hub says.
+fn open_history(hub: &Hub, id: [u8; 16]) -> [u8; 512] {
+    let checkpoint = |version: u64| verified::Checkpoint {
+        collection: hub.collection(), head: hub.heads()[version as usize], version, epoch: 0,
+    };
+    let Ok(HubRead::Record(record)) = HubRead::decode(P256::of::<Issued>(), &hub.history[&id].1, &hub.collection(), &id)
+        else { panic!("no record") };
+    let mut bytes = [0; 512];
+    record.admit(&checkpoint(1), |writer| Ok(checkpoint(writer.version))).unwrap()
+        .open_payload(&CONTENT_KEY, &mut bytes).unwrap();
+    bytes
+}
+
 const SEASON: &[(u16, usize, u16)] = &[
     (DECEMBER - 11, 3, 1500), (DECEMBER - 5, 30, 2400), (DECEMBER - 1, 28, 3000),
     (DECEMBER, 22, 1800), (DECEMBER, 23, 600), (DECEMBER, 24, 2400),
@@ -1344,40 +1370,6 @@ fn crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_an
     // 3. Corrupt NWI1 payload (sum > cross_ink_seconds, even with matching NWS2 tag!)
     //    fails closed without corrupting totals.
     {
-        use newt_hub_protocol::{Encoder, crypto::seal_record};
-        let seal_hub_record = |hub: &mut Hub, id: [u8; 16], plain: &[u8; 512], counter: u8| {
-            let mut payload = *plain;
-            let (rev, prev) = hub.history.get(&id).cloned()
-                .map_or((0, None), |(r, e)| (r, Some(e)));
-            let mut hdr = [0u8; 256];
-            let mut enc = Encoder::new(&mut hdr);
-            enc.array(4).unwrap();
-            enc.array(9).unwrap();
-            for n in [20, 1, 1] { enc.uint(n).unwrap(); }
-            enc.bytes(&hub.collection()).unwrap();
-            enc.bytes(&id).unwrap();
-            enc.uint(u64::from(rev + 1)).unwrap();
-            enc.uint(0).unwrap();
-            match &prev {
-                Some(prev) => enc.bytes(&sha256(prev)).unwrap(),
-                None => enc.null().unwrap(),
-            };
-            enc.array(3).unwrap();
-            enc.uint(21).unwrap();
-            enc.uint(1).unwrap();
-            enc.bytes(&hub.heads()[1]).unwrap();
-            let header = enc.finish();
-            let mut rng = NetworkEntropy::from_ready_source(Counter(counter));
-            let sealed = seal_record(&mut rng, &CONTENT_KEY, &header[1..], &mut payload).unwrap();
-            let mut env = header.to_vec();
-            let mut tail = [0u8; 600];
-            let mut enc2 = Encoder::new(&mut tail);
-            enc2.bytes(&sealed.nonce).unwrap();
-            enc2.bytes(&payload).unwrap();
-            enc2.bytes(&sealed.tag).unwrap();
-            env.extend_from_slice(enc2.finish());
-            hub.history.insert(id, (rev + 1, env));
-        };
         let frame = peers(&mut b.card);
         let imp_slice = &frame[48..48 + 116];
         let expected_tag = expected_buckets.tag(imp_slice);
@@ -1388,22 +1380,12 @@ fn crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_an
         let mut bad = [0u8; 512];
         bad[..8].copy_from_slice(b"NWI1\x01\x01\0\0");
         corrupt_buckets.encode(&mut bad[8..]);
-        seal_hub_record(&mut hub, imp_id(&a, corrupt_tag), &bad, 99);
+        seal_history(&mut hub, imp_id(&a, corrupt_tag), &bad, 99);
 
         let sum_id = summary_id(&a);
-        let p256 = newt_hub_protocol::roster::P256::of::<Issued>();
-        let (_, prev_sum) = hub.history.get(&sum_id).unwrap().clone();
-        let newt_hub_protocol::client::Read::Record(rec) =
-            newt_hub_protocol::client::Read::decode(p256, &prev_sum, &hub.collection(), &sum_id).unwrap()
-        else { panic!("summary record") };
-        let mut sum_bytes = [0u8; 512];
-        rec.admit(&newt_hub_protocol::roster::Checkpoint {
-            collection: hub.collection(), head: hub.heads()[1], version: 1, epoch: 0,
-        }, |w| Ok(newt_hub_protocol::roster::Checkpoint {
-            collection: hub.collection(), head: hub.heads()[w.version as usize], version: w.version, epoch: 0,
-        })).unwrap().open_payload(&CONTENT_KEY, &mut sum_bytes).unwrap();
+        let mut sum_bytes = open_history(&hub, sum_id);
         put32(&mut sum_bytes, 124, corrupt_tag);
-        seal_hub_record(&mut hub, sum_id, &sum_bytes, 100);
+        seal_history(&mut hub, sum_id, &sum_bytes, 100);
 
         // Fresh reader D fetches corrupt NWI1: totals & months survive, buckets fail closed to None,
         // and Time-of-Day suppresses the CrossInk inclusion note.
@@ -1428,9 +1410,9 @@ fn crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_an
         let mut bad_magic = [0u8; 512];
         bad_magic[..8].copy_from_slice(b"XXXX\x01\x01\0\0");
         expected_buckets.encode(&mut bad_magic[8..]);
-        seal_hub_record(&mut hub, imp_id(&a, expected_tag), &bad_magic, 103);
+        seal_history(&mut hub, imp_id(&a, expected_tag), &bad_magic, 103);
         put32(&mut sum_bytes, 124, expected_tag);
-        seal_hub_record(&mut hub, sum_id, &sum_bytes, 104);
+        seal_history(&mut hub, sum_id, &sum_bytes, 104);
         sync(&mut d, &mut hub);
         let frame = peers(&mut d.card);
         assert_eq!(
@@ -1440,9 +1422,9 @@ fn crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_an
         );
         let alt_tag = expected_tag.wrapping_add(1).max(1);
         bad_magic[..8].copy_from_slice(b"NWI1\x01\x01\0\0");
-        seal_hub_record(&mut hub, imp_id(&a, alt_tag), &bad_magic, 105);
+        seal_history(&mut hub, imp_id(&a, alt_tag), &bad_magic, 105);
         put32(&mut sum_bytes, 124, alt_tag);
-        seal_hub_record(&mut hub, sum_id, &sum_bytes, 106);
+        seal_history(&mut hub, sum_id, &sum_bytes, 106);
         sync(&mut d, &mut hub);
         let frame = peers(&mut d.card);
         assert_eq!(
@@ -1457,7 +1439,7 @@ fn crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_an
         let last = entry.1.len() - 1;
         entry.1[last] ^= 0xff;
         put32(&mut sum_bytes, 124, corrupt_tag);
-        seal_hub_record(&mut hub, sum_id, &sum_bytes, 107);
+        seal_history(&mut hub, sum_id, &sum_bytes, 107);
         let mut e = Newt::new(&hub, 3);
         read(&mut e, &[], 0, 0);
         mount(&mut e, 5).unwrap();
@@ -1468,7 +1450,7 @@ fn crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_an
 
         // 3c. Legacy backfill: clear NWS2[124..128] back to 0 and remove NWI1; A's next sync backfills both.
         put32(&mut sum_bytes, 124, 0);
-        seal_hub_record(&mut hub, sum_id, &sum_bytes, 101);
+        seal_history(&mut hub, sum_id, &sum_bytes, 101);
         hub.history.remove(&imp_id(&a, expected_tag));
         sync(&mut a, &mut hub);
         sync(&mut d, &mut hub);
@@ -1494,7 +1476,7 @@ fn crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_an
         // Simulate old client: updates IMPORT to v1_hist while leaving expected_tag stale in 124..128.
         newt_core::reading_stats::peer::keep_larger_import(&mut sum_bytes[8..], &v1_hist);
         put32(&mut sum_bytes, 124, expected_tag);
-        seal_hub_record(&mut hub, sum_id, &sum_bytes, 102);
+        seal_history(&mut hub, sum_id, &sum_bytes, 102);
         import_record(&mut c, CROSS_INK_NAMESPACE, &encode_cross_ink_global(&v1_copy).unwrap());
         sync(&mut c, &mut hub);
         sync(&mut d, &mut hub);
@@ -1978,3 +1960,6 @@ fn optional_nwi1_refusals_cuts_and_all_zero_buckets_keep_history_working() {
         );
     }
 }
+
+#[path = "history_books.rs"]
+mod books;

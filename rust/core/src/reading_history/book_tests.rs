@@ -224,7 +224,8 @@ fn undated_reading_cannot_hide_unrelated_dated_records() {
         assert!(s.exact && s.placed);
         if view == HistoryView::AllTime {
             s.facts(&[1; 32], &BookFacts { first_day: START, last_day: START, ..BookFacts::default() });
-            assert_eq!(result(&mut s, 0).count, 1);
+            // The undated book is begun too: only its day is unknown.
+            assert_eq!(result(&mut s, 0).count, 2);
         } else if view == HistoryView::Monthly {
             for end_day in [START + 30, START + 44] {
                 s.facts(&[1; 32], &BookFacts { end_day, ..undated });

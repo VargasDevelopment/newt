@@ -63,7 +63,7 @@ fn copy(months: &[StatsMonth], sessions: u32, finished: i32) -> Vec<u8> {
         pages.push(page);
     }
     let origin = Origin::new([1; 16]).unwrap();
-    let signature = put_counts(&mut pages[0], &HUB, origin, chunks, whole, sessions, finished, &[0; IMPORT], None);
+    let signature = put_counts(&mut pages[0], &HUB, origin, chunks, whole, sessions, finished, &[0; IMPORT], None, [0; 4]);
     seal(&mut pages[0], signature);
     pages.concat()
 }
@@ -477,7 +477,7 @@ fn copy_with_import(
     let page = raw.first_chunk_mut::<PAGE>().unwrap();
     let whole = (0..chunks(page)).fold(0u32, |w, n| chain(w, u32::from(n)));
     let origin = Origin::new([1; 16]).unwrap();
-    let sig = put_counts(page, &HUB, origin, chunks(page), whole, 0, 0, &imp, buckets);
+    let sig = put_counts(page, &HUB, origin, chunks(page), whole, 0, 0, &imp, buckets, [0; 4]);
     seal(page, sig);
     raw
 }

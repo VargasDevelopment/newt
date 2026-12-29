@@ -1079,6 +1079,11 @@ def history_controls(rust):
     unread = of("history_the_card_cannot_read_is_not_reported_synced")
     directory = storage / "hub_stats_pass.rs"
     slept = of("a_synced_newt_sleeps_with_the_streak_stats_shows")
+    table = rust / "core/src/reading_stats_books.rs"
+    scan = rust / "core/src/reading_history/books.rs"
+    books = storage / "hub_books_pass.rs"
+    copy = storage / "hub_stats/books.rs"
+    unusable = of("books::a_table_that_cannot_be_used_hides_nothing_else")
     return [
         # Accept any HTTP 200, including a conflict. The directory still has
         # read-back, so a damaged reply after a real write catches that case.
@@ -1268,6 +1273,44 @@ def history_controls(rust):
          "Ok(ImportBuckets::decode(&bytes[8..], import))",
          of("crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_and_recovery"),
          "NWI1 payload with mismatched tag must fail closed"),
+        # The shared table of books.
+        (table, "} else if speaker.fresh || marks & mine != 0 {", "} else if false {",
+         of("books::a_book_marked_unread_leaves_every_newt_and_can_be_finished_again"), "after session 7"),
+        (books, "speaker.before |= u32::from(", "speaker.before |= 0 * u32::from(",
+         of("books::a_copied_card_counts_its_books_once_and_takes_back_its_own"), "a former origin's finish stayed"),
+        (exchange, "self.finished_elsewhere().unwrap_or(finished)", "finished",
+         of("books::a_book_on_two_newts_counts_once"), "a book on two Newts"),
+        (table, "elsewhere += i32::from(marks != 0 && marks & mine == 0);", "elsewhere += marks.count_ones() as i32;",
+         of("books::a_book_on_two_newts_counts_once"), "a book on two Newts"),
+        (table, "count(i).is_none_or(|all| all == *each)", "count(i).is_none_or(|_| *each >= 0)",
+         of("books::finishes_from_older_firmware_still_count"), "a count without its book"),
+        (table, "if known(day) { day } else { DAY_UNDATED }", "if known(day) { day } else { 9831 }",
+         of("books::a_newt_without_the_books_counts_what_another_started_and_finished"), "books without a day"),
+        (scan, " || facts.first_day == DAY_UNDATED)", ")",
+         of("books::a_newt_without_the_books_counts_what_another_started_and_finished"), "books without a day"),
+        (scan, "if finished { self.finished_elsewhere(); }", "",
+         of("books::a_newt_without_the_books_counts_what_another_started_and_finished"), "another Newt's books"),
+        (table, "{ marks |= IMPORTED; }", "{}",
+         of("books::a_book_finished_before_newt_stays_out_of_every_count"), "finished before Newt"),
+        (books, "if bytes[..MAGIC.len()] != MAGIC { return Ok(false); }", "", unusable, "magic: reported as synced"),
+        (books, "Err(error) if Self::optional_refused(&error) => return Ok(false),", "",
+         unusable, "sealed bytes: the counts alone"),
+        (books, "Ok(None) => return Ok(part != 0 || tag == 0),", "Ok(None) => return Ok(true),",
+         unusable, "missing: reported as synced"),
+        (books, "        self.work.used = 0;\n        self.work.whole = false;", "        self.work.used = 0;",
+         unusable, "magic: reported as synced"),
+        (books, "let mut live = held[0] != tag ||", "let mut live = true || held[0] != tag ||",
+         of("books::repeat_syncs_of_books_read_one_record_and_write_nothing"), "an idle Sync read the table"),
+        (table, "Some(u32::from(crc32(bytes) != was) << i)", "let _ = was; Some(1 << i)",
+         of("books::repeat_syncs_of_books_read_one_record_and_write_nothing"), "nothing new still read the table"),
+        (copy, "read_page(native, facts, &FILE, page, part) == Some(tag)", "read_page(native, facts, &FILE, page, part).is_some()",
+         of("books::a_damaged_copy_on_the_card_is_not_shown_and_comes_back"), "an older copy was shown"),
+        (copy, "_ => whole = false,", "_ => {}",
+         of("books::a_card_that_cannot_read_its_books_says_so_and_takes_nothing_back"),
+         "books it could not read were reported synced"),
+        (books, "Err(error) if Self::optional_refused(&error) => return Ok(self.keep_books()),",
+         "Err(error) if Self::optional_refused(&error) => {}",
+         of("books::a_table_that_changed_underneath_is_not_written_over"), "a lost race was reported synced"),
     ]
 
 

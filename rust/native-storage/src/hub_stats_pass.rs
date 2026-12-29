@@ -4,7 +4,7 @@
 //! origins without evicting old ones. Suite 2 creates and renews the
 //! directory. An explicit unsupported minimum always blocks publication.
 use super::{Card, Link, Network, Outcome, RECORD_CAS, Roster, Signer, Stored, live::Absence, read_live, row};
-use crate::{Native, hub_stats::{self, Counts, View, pack}};
+use crate::{Directory, Native, hub_stats::{self, Counts, View, pack}};
 use newt_core::{
     reading_stats_sync::{Origin, lineage::Lineage},
     wire::{get32, put32},
@@ -241,7 +241,7 @@ fn cas<L: Link, P: P256Port, R: TryCryptoRng>(
 /// After a confirmed membership change, use the same verified roster and
 /// signed record path as Sync. Setup need not have a seeded Stats ledger.
 #[inline(never)]
-pub fn maintain_directory<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
+pub fn maintain_directory<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng>(
     link: &mut L, card: &mut Card<'_, N>, credentials: &super::DeviceCredentials,
     room: &mut Network<'_>, entropy: &mut NetworkEntropy<R>,
 ) -> Result<(), Outcome<L::Failure>> {
@@ -269,7 +269,7 @@ fn ancestor<N: Native>(card: &mut Card<'_, N>, stored: &Stored, room: &mut Netwo
 /// For Sync, Ok only when the totals and the months both finished, with all
 /// that the card holds.
 #[inline(never)]
-pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
+pub(super) fn update<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng>(
     link: &mut L, card: &mut Card<'_, N>, stored: &Stored, sign: &mut Signer<'_, P, R>,
     head: &Checkpoint, room: &mut Network<'_>, purpose: Purpose,
 ) -> Result<(), Outcome<L::Failure>> {

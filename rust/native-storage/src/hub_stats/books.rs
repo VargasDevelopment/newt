@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+//! The card's copy of the books started and finished on every Newt, beside
+//! the months and as disposable. The first page of the months names it: its
+//! origin, collection and signature, so neither is used beside another.
+use super::{Directory, FIRMWARE_STATS, Mounted, Native, ReadingStateRouter, StateFacts, StatsLoad, StatsStore,
+    months::{self, Pages, local_origin, read_page}};
+use newt_core::reading_stats::{
+    BookFacts, StatsDigest, StatsLedger,
+    books::{MAGIC, PARTS, Part},
+    peer,
+};
+
+pub const FILE: Pages = Pages { name: "newt-hub.nhe", pages: PARTS };
+
+/// Every part, or false: some page is damaged or from another copy.
+#[inline(never)]
+pub(crate) fn read<N: Native>(native: &mut N, facts: &mut StateFacts, tag: u32, parts: &mut [Part]) -> bool {
+    parts.iter_mut().zip(0..).all(|(part, page)| {
+        let whole = read_page(native, facts, &FILE, page, part) == Some(tag);
+        part[..4].copy_from_slice(&MAGIC[..4]);
+        whole
+    })
+}
+
+/// Read the copy into `out`. Returns how many parts it has, and the bit of
+/// this card's own origin.
+#[inline(never)]
+pub fn load<N: Native>(
+    native: &mut N, facts: &mut StateFacts, collection: &[u8; 32], out: &mut [u8],
+) -> Option<(usize, u32)> {
+    let origin = local_origin(native, facts, out)?;
+    let parts = out.as_chunks_mut().0;
+    let first = parts.first_mut()?;
+    read_page(native, facts, &months::FILE, 0, first)?;
+    let [tag, _, mine, used] = peer::books(first, collection, origin)?;
+    let used = used as usize;
+    read(native, facts, tag, parts.get_mut(..used)?).then_some((used, mine))
+}
+
+/// Visit the facts of every book on the card, the leased one first and from
+/// the ledger. False: some could not be read.
+#[inline(never)]
+pub(crate) fn each<N: Native + Directory>(
+    native: &mut N, facts: &mut StateFacts, ledger: &StatsLedger, visit: &mut dyn FnMut(&StatsDigest, &BookFacts),
+) -> bool {
+    if ledger.leased() { visit(ledger.lease_digest(), ledger.lease_facts()); }
+    let Ok(mut dir) = native.open_dir(FIRMWARE_STATS) else { return false; };
+    let mut whole = true;
+    loop {
+        let mut name = [0; 19];
+        match native.read_dir(&mut dir, &mut name) {
+            Ok(None) => break,
+            Ok(Some(19)) if name.starts_with(b"sb") && name.ends_with(b".nrs") => {}
+            Ok(_) => continue,
+            Err(_) => { whole = false; break; }
+        }
+        let Ok(stem) = core::str::from_utf8(&name[..15]) else { whole = false; continue; };
+        let (mut digest, mut book) = ([0; 32], BookFacts::default());
+        let mut mounted = Mounted;
+        let mut router = ReadingStateRouter::new(Mounted, facts, &mut mounted, native);
+        match StatsStore::new(&mut router).load_named_book(stem, &mut digest, &mut book) {
+            StatsLoad::Loaded => if !ledger.leases(&digest) { visit(&digest, &book); },
+            _ => whole = false,
+        }
+    }
+    native.close_dir(dir).is_ok() && whole
+}

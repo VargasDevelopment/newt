@@ -86,7 +86,7 @@ fn commit(card: &mut Card, bytes: &[u8]) -> Saved {
 fn forget_removes_hub_places_and_preserves_ordinary_reading_records() {
     let mut card = Card::new();
     card.model.dirs.insert(STATE.into());
-    let stale = ["nh0123456789abc.nhb", "NH0123456789DEF.NHB", "newt-hub.nhh"];
+    let stale = ["nh0123456789abc.nhb", "NH0123456789DEF.NHB", "newt-hub.nhh", "newt-hub.nhe"];
     let keep = ["rp0000000000001.nrp", "nh0123456789xyz.nhb", "nh0123456789abcd.nhb"];
     for leaf in stale.iter().chain(&keep) {
         card.model.files.insert(format!("{STATE}/{leaf}"), model::File {

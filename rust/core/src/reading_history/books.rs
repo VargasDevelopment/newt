@@ -8,10 +8,12 @@ use super::{
 };
 use crate::{
     book_days::{BOOK_BLOCK_DAYS, BookDayBlock, BookDays, book_block},
-    reading_stats::{BookFacts, BookFinish, CROSS_INK_FINISHED, DAY_UNSET, FIRST_MONTH,
+    reading_stats::{BookFacts, BookFinish, CROSS_INK_FINISHED, DAY_UNDATED, DAY_UNSET, FIRST_MONTH,
         StatsDigest, StatsLedger, StatsMonth, book_finish, counts_finished},
     reading_stats_store::StatsLoad,
 };
+#[cfg(feature = "hub")]
+use crate::reading_stats::books::PeerBooks;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Lookup {
@@ -235,7 +237,8 @@ impl<'a> BookScan<'a> {
         let last = CivilDate::from_day(facts.last_day);
         let status = book_finish(facts);
         if self.view == HistoryView::AllTime {
-            if first.is_some_and(|d| d.day() <= self.today) && status == BookFinish::No
+            // Reading before the clock was set began the book too.
+            if (first.is_some_and(|d| d.day() <= self.today) || facts.first_day == DAY_UNDATED) && status == BookFinish::No
                 && facts.flags & CROSS_INK_FINISHED == 0 {
                 self.summary.count = self.summary.count.saturating_add(1);
             }
@@ -398,6 +401,34 @@ impl<'a> BookScan<'a> {
     pub fn unreadable(&mut self) {
         self.placed = false;
         self.exact = false;
+    }
+
+    /// [`Self::facts`] with what the other Newts say of the book.
+    #[cfg(feature = "hub")]
+    #[inline(never)]
+    pub fn shared_facts(&mut self, peers: &mut Option<PeerBooks<'_>>, digest: &StatsDigest, facts: &mut BookFacts) -> Option<BookSpan> {
+        let elsewhere = peers.as_mut().is_some_and(|peers| peers.books.join(peers.mine, digest, facts));
+        let span = self.facts(digest, facts);
+        if elsewhere { self.finished_elsewhere(); }
+        span
+    }
+
+    /// The books this card has never read. They have no title here.
+    #[cfg(feature = "hub")]
+    #[inline(never)]
+    pub fn shared_rest(&mut self, peers: &PeerBooks<'_>) {
+        peers.books.rest(peers.mine, &mut |facts, finished| {
+            self.facts(&[0; 32], facts);
+            if finished { self.finished_elsewhere(); }
+        });
+    }
+
+    /// The finish just counted is another Newt's. This card's ledger does not
+    /// have it, and nothing says whether it was automatic.
+    #[cfg(feature = "hub")]
+    fn finished_elsewhere(&mut self) {
+        self.finished = self.finished.saturating_sub(1);
+        self.eligible = false;
     }
 
     pub fn missing_days(&mut self) { self.exact = false; }

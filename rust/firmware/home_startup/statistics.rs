@@ -118,6 +118,17 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
         }
     }
 
+    /// Read what the other Newts say of books into `out`: how many parts, and
+    /// the mark of this card's own origin.
+    #[cfg(feature = "hub")]
+    #[inline(never)]
+    fn load_peer_books(&mut self, out: &mut [u8]) -> Option<(usize, u32)> {
+        if self.facts.barrier_owed() { return None; }
+        self.with_sync_stats(|port, facts, collection, _, _| {
+            newt_native_storage::hub_stats::books::load(port, facts, collection, out)
+        })
+    }
+
     #[inline(never)]
     pub(crate) fn with_history_store(&mut self, read: &mut dyn for<'s, 'io> FnMut(
         &mut ReadingStateRouter<'s, NvsBlobBackend<'s, N>, OsNative<'io>,

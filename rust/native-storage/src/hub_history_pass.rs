@@ -9,17 +9,18 @@
 //! published. Its digests change only with the months, so a Sync after
 //! ordinary page turns reads no unchanged month again. `NWI1` is an optional,
 //! tag-addressed companion record carrying validated CrossInk v3 period and
-//! weekday buckets beside `NWS2` when the winning import has them.
+//! weekday buckets beside `NWS2` when the winning import has them. `NWB1` is
+//! the shared table of books, in the `books` module.
 //!
 //! Own reading adds up. Copied cards share their `BEFORE`, so there the
 //! largest counts once, less the reading of any origin the card had held.
 //! What this card itself held comes off last: it is on screen already.
 use super::{Card, Link, Network, Outcome, P256Port, Place, Signer, Stored, TryCryptoRng, Version, Absence};
 use super::{MIN_CLIENT, ROW as DIRECTORY_ROW, FIRST as DIRECTORY_FIRST, cas, fetch, record_id};
-use crate::{Native, hub_stats::{self, months, pack}};
+use crate::{Directory, Native, hub_stats::{self, months, pack}};
 use newt_core::{
     reading_stats::{
-        CrossInkHistory, MONTH_NONE, StatsLedger, StatsMonth, empty_stats_month,
+        CrossInkHistory, MONTH_NONE, StatsLedger, StatsMonth, books::PARTS, empty_stats_month,
         peer::{self, CHUNKS, Chunk, IMPORT, IMPORT_BUCKETS, ImportBuckets, MONTH_WIRE, Since, chain, chunk_of, combine, first_month, seconds},
     },
     reading_stats_store::StatsLoad,
@@ -28,6 +29,9 @@ use newt_core::{
 };
 use newt_hub_protocol::{roster::Checkpoint, wire::RECORD_BUCKET};
 use newt_sdk_heap::{lent_size, with_lent};
+
+#[path = "hub_books_pass.rs"]
+mod books;
 
 type Bucket = [u8; RECORD_BUCKET];
 
@@ -97,6 +101,13 @@ struct Work {
     imports: CrossInkHistory,
     buckets: Option<ImportBuckets>,
     months: [Chunk; 4],
+    /// How many parts the shared table of books has, and the version on the
+    /// Hub of each when it came from there.
+    versions: [Option<Version>; PARTS],
+    used: usize,
+    fetched: bool,
+    /// What the first page on the card says, or will say, of its copy.
+    books: peer::BookCopy,
     /// Everything asked of the card so far could be read.
     whole: bool,
 }
@@ -113,6 +124,7 @@ impl Work {
             directory: *directory, summary: [0; RECORD_BUCKET], ledger: None,
             imports: CrossInkHistory::default(), buckets: None,
             months: [[StatsMonth::default(); peer::CHUNK_MONTHS]; 4],
+            versions: Default::default(), used: 0, fetched: false, books: [0; 4],
             whole: true,
         })
     }
@@ -176,7 +188,7 @@ enum Own {
 /// Runs after the directory in `room.turn.bucket` was confirmed. Ok only when
 /// all of this card's own reading could be read, and is up to date there.
 #[inline(never)]
-pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
+pub(super) fn update<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng>(
     link: &mut L, card: &mut Card<'_, N>, stored: &Stored, sign: &mut Signer<'_, P, R>,
     head: &Checkpoint, lineage: &Lineage, place: Place, room: &mut Network<'_>,
 ) -> Result<(), Outcome<L::Failure>> {
@@ -205,7 +217,7 @@ struct Pass<'p, 'c, 's, 'r, L, N: Native, P, R> {
     work: &'p mut Work,
 }
 
-impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N, P, R> {
+impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N, P, R> {
     #[inline(never)]
     fn id(&self, parts: &[&[u8]]) -> Result<[u8; 16], Outcome<L::Failure>> {
         let keys = self.sign.credentials.keys.as_ref().ok_or(Outcome::Keyless)?;
@@ -317,6 +329,12 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
         peer::keep_larger_import(&mut work.summary[8..], &work.imports);
         let import_changed = crc32(&work.summary) != was;
         self.publish_import_buckets(import_changed)?;
+        let ledger = &mut self.work.ledger;
+        let stamp = hub_stats::load_seeded_ledger(self.card.native, self.card.facts, &mut self.room.reply[..], ledger);
+        // A lease still open can hold part of what the fence counted. Its
+        // reading has no month before the next fold.
+        if ledger.as_ref().is_some_and(|ledger| ledger.total_seconds() < fence.counts[0]) { *ledger = None; }
+        self.publish_books(stamp)?;
 
         let own = match self.place.me {
             Some(me) => if self.publish_months(me, fence)? { Own::Current }
@@ -325,9 +343,7 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
             // No row: nothing counted yet. A book marked finished has no row
             // to hang from before the first reading.
             None if fence.counts == [0; 2] => {
-                let ledger = &mut self.work.ledger;
-                hub_stats::load_seeded_ledger(self.card.native, self.card.facts, &mut self.room.reply[..], ledger);
-                if ledger.as_ref().is_some_and(|ledger| ledger.books_finished() == 0) { Own::Current } else { Own::Earlier }
+                if self.work.ledger.as_ref().is_some_and(|ledger| ledger.books_finished() == 0) { Own::Current } else { Own::Earlier }
             }
             None => Own::Unknown,
         };
@@ -341,11 +357,7 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
     /// False: the ledger or an archive cannot say now. Nothing changed.
     #[inline(never)]
     fn publish_months(&mut self, me: usize, fence: pack::Fence) -> Result<bool, Outcome<L::Failure>> {
-        let ledger = &mut self.work.ledger;
-        hub_stats::load_seeded_ledger(self.card.native, self.card.facts, &mut self.room.reply[..], ledger);
-        // A lease still open can hold part of what the fence counted. Its
-        // reading has no month before the next fold.
-        let Some(ledger) = ledger.as_ref().filter(|l| l.total_seconds() >= fence.counts[0]) else { return Ok(false); };
+        let Some(ledger) = &self.work.ledger else { return Ok(false); };
         let (sessions, finished) = (ledger.total_sessions(), ledger.books_finished());
         // A wrong date past the last chunk must not hide the months before it.
         let end = match ledger.newest_month() { MONTH_NONE => 0, month => chunk_of(month).map_or(CHUNKS, |chunk| chunk + 1) };
@@ -508,7 +520,7 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
         let import = &self.work.summary[8..][..IMPORT];
         if tag == 0 || import[22] == 1 { return Ok(None); }
         if let Some(b) = self.work.buckets.filter(|b| b.tag(import) == tag) { return Ok(Some(b)); }
-        if months::read_page(self.card.native, self.card.facts, 0, self.room.roster.sector).is_some()
+        if months::read_page(self.card.native, self.card.facts, &months::FILE, 0, self.room.roster.sector).is_some()
             && let Some(b) = peer::cached_buckets(self.room.roster.sector, import, tag)
         {
             return Ok(Some(b));
@@ -546,15 +558,18 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
             let sum = &mut self.work.months[SUM];
             sum.iter_mut().for_each(peer::balance);
             peer::put_chunk(self.room.turn.bucket, sum);
-            self.store(chunk + 1, made_from)?;
+            self.store(&months::FILE, chunk + 1, made_from)?;
         }
         self.others(None)?;
         let counts = &self.work.months[SUM][0];
-        let finished = counts.bucket_seconds[0].wrapping_sub(counts.bucket_seconds[1]) as i32;
+        let (sessions, finished) = (counts.pages, counts.bucket_seconds[0].wrapping_sub(counts.bucket_seconds[1]) as i32);
+        // The counts alone cannot tell that two Newts finished one book.
+        let finished = self.finished_elsewhere().unwrap_or(finished);
+        self.store_books()?;
         let made_from = peer::put_counts(self.room.turn.bucket, &self.head.collection, self.origin, chunks, whole,
-            counts.pages, finished, &self.work.summary[8..][..IMPORT], buckets.as_ref());
+            sessions, finished, &self.work.summary[8..][..IMPORT], buckets.as_ref(), self.work.books);
         if self.holds(0, made_from) { return Ok(()); }
-        self.store(0, made_from)
+        self.store(&months::FILE, 0, made_from)
     }
 
     fn holds(&mut self, page: u8, made_from: u32) -> bool {
@@ -562,8 +577,8 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
     }
 
     #[inline(never)]
-    fn store(&mut self, page: u8, made_from: u32) -> Result<(), Outcome<L::Failure>> {
-        months::store(self.card.native, self.card.facts, page, made_from, self.room.turn.bucket, self.room.roster.sector)
+    fn store(&mut self, file: &months::Pages, page: u8, made_from: u32) -> Result<(), Outcome<L::Failure>> {
+        months::store(self.card.native, self.card.facts, file, page, made_from, self.room.turn.bucket, self.room.roster.sector)
             .ok_or(Outcome::Unconfirmed)
     }
 

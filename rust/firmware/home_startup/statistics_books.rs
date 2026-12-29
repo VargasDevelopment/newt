@@ -9,6 +9,8 @@ use newt_core::{
     reading_history::{BOOK_LOAN, BookScan},
     reading_stats::StatsLedger,
 };
+#[cfg(feature = "hub")]
+use newt_core::reading_stats::books::{Books, PeerBooks};
 use newt_input_policy::native::UiQueue;
 use newt_native_storage::{Directory, reading_state::FIRMWARE_STATS};
 
@@ -38,6 +40,11 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             visit.lookup = Lookup::Refused;
             return true;
         };
+        // A book's days stay on the card that holds them, so By book shows
+        // this card alone.
+        #[cfg(feature = "hub")]
+        let peers = matches!(visit.view, HistoryView::AllTime | HistoryView::Monthly | HistoryView::Annual)
+            .then(|| self.load_peer_books(&mut logical[BOOK_LOAN..])).flatten();
         let result = self.history_store(|store, io, mount| {
             let HomeRefresh::Stats(saved) = cache else { return None; };
             if saved.mount != mount { return None; }
@@ -51,12 +58,17 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             let mut history = CrossInkHistory::default();
             let imported = load_stats_imports(stats.store(), &mut copy, &mut history);
             if imported.revision(ledger, &history) != visit.snapshot_rev() { return None; }
-            let mut scan = BookScan::new(logical.first_chunk_mut::<BOOK_LOAN>()?);
+            #[cfg_attr(not(feature = "hub"), allow(unused_variables))]
+            let (loan, rest) = logical.split_first_chunk_mut::<BOOK_LOAN>()?;
+            #[cfg(feature = "hub")]
+            let mut peers = peers.map(|(used, mine)| PeerBooks { books: Books { parts: rest.as_chunks_mut().0, used }, mine });
+            let mut scan = BookScan::new(loan);
             // CrossPoint keeps no books, so only CrossInk's copy makes books partial.
             scan.prepare(visit, ledger, imported.cross_ink == ArchiveStatus::Absent, &mut |m, out| {
                 if pending() { ArchiveStatus::Unavailable } else { saved.months.load(&mut stats, m, out) }
             });
-            if queue.pending() || !walk(&mut scan, ledger, &mut stats, io, &mut pending) { return None; }
+            if queue.pending() || !walk(&mut scan, ledger, &mut stats, io, &mut pending,
+                #[cfg(feature = "hub")] &mut peers) { return None; }
             details.result = scan.finish(ledger);
             let targets = scan.title_digests();
             crate::reader_image::resolve_titles(io, queue, logical, &mut stats, targets, &mut details.titles);
@@ -80,6 +92,7 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
 #[inline(never)]
 fn walk<B: StatsBackend>(scan: &mut BookScan, ledger: &StatsLedger, stats: &mut StatsStore<'_, B>,
     io: &UiIo, pending: &mut dyn FnMut() -> bool,
+    #[cfg(feature = "hub")] peers: &mut Option<PeerBooks<'_>>,
 ) -> bool {
     let mut port = io.port();
     let Ok(mut dir) = port.open_dir(FIRMWARE_STATS) else { return false };
@@ -107,7 +120,11 @@ fn walk<B: StatsBackend>(scan: &mut BookScan, ledger: &StatsLedger, stats: &mut 
             }
             if ledger.leases(&digest) { continue; }
         }
-        if let Some(span) = scan.facts(&digest, &facts) {
+        #[cfg(feature = "hub")]
+        let span = scan.shared_facts(peers, &digest, &mut facts);
+        #[cfg(not(feature = "hub"))]
+        let span = scan.facts(&digest, &facts);
+        if let Some(span) = span {
             if pending() { break false; }
             let mut head = BookDays::default();
             if load_book_days(stats, &digest, &mut head) != StatsLoad::Loaded {
@@ -119,5 +136,7 @@ fn walk<B: StatsBackend>(scan: &mut BookScan, ledger: &StatsLedger, stats: &mut 
             });
         }
     };
+    #[cfg(feature = "hub")]
+    if let Some(peers) = peers { scan.shared_rest(peers); }
     port.close_dir(dir).is_ok() && complete
 }

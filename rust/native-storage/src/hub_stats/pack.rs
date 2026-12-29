@@ -72,7 +72,7 @@ pub(super) fn any(native: &mut impl Directory) -> Option<bool> {
     found
 }
 
-pub(super) fn exists(native: &mut impl Native, origin: Origin) -> Option<bool> {
+pub(crate) fn exists(native: &mut impl Native, origin: Origin) -> Option<bool> {
     match native.stat(&path(origin)?, false) {
         Ok(info) if info.kind == Kind::Regular => Some(true),
         Err(Error::Missing) => Some(false),

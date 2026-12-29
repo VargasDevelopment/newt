@@ -4,7 +4,7 @@
 //! book's record, one `Desk::turn` at a time. Each request is signed for a
 //! fresh challenge. Generic over the connection, the card and the P-256 port,
 //! so the host runs the same steps over fakes.
-use crate::Native;
+use crate::{Directory, Native};
 use crate::hub_loan::Network;
 use crate::hub_records::{CardRecords, RecordFile};
 use crate::hub_wire::{HubWire, VerifyRemoval};
@@ -222,7 +222,7 @@ pub fn classify_outcome<F>(
 /// The pass, after `ready`. `newest` is the record this boot read from the
 /// card before the radio started.
 #[inline(never)]
-pub fn run<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
+pub fn run<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng>(
     link: &mut L,
     card: &mut Card<'_, N>,
     credentials: &DeviceCredentials,
@@ -278,7 +278,7 @@ impl Drop for WipeSlice<'_> {
 /// Same pass as `run`, recording whether an upload was sent and monotonic
 /// completion timestamps for closed-set latency logs.
 #[inline(never)]
-pub fn run_reported<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
+pub fn run_reported<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng>(
     link: &mut L,
     card: &mut Card<'_, N>,
     credentials: &DeviceCredentials,
@@ -298,7 +298,7 @@ pub fn run_reported<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
 
 /// Suite-aware pass enforcing `min_suite` (host / non-TLS-constrained callers).
 #[inline(never)]
-pub fn run_reported_with_suite<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
+pub fn run_reported_with_suite<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng>(
     link: &mut L,
     card: &mut Card<'_, N>,
     credentials: &DeviceCredentials,
@@ -331,7 +331,7 @@ pub fn run_reported_with_suite<L: Link, N: Native, P: P256Port, R: TryCryptoRng>
 /// Firmware pass: defers `EpochKeys::verify_with_scratch` so ML-KEM scratch
 /// (`room.reply`) is borrowed strictly AFTER `http.hub_pass` closes TLS.
 #[inline(never)]
-pub fn run_reported_deferred<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
+pub fn run_reported_deferred<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng>(
     link: &mut L,
     card: &mut Card<'_, N>,
     credentials: &DeviceCredentials,
