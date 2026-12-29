@@ -4,13 +4,14 @@
 use super::*;
 use super::stats::{display, import_record, local, mount};
 use newt_core::{
+    crossink_stats::{CrossInkGlobalCopy, CrossInkStatus, encode_cross_ink_global},
     reading_history::ArchiveStatus,
     reading_stats::{
         CrossInkHistory, RecoveredArchives, StatsLedger, StatsMonth, StatsSeed, StatsState, empty_stats_month,
         peer::{Overlay, PAGE, first_month}, seed_ledger_with_archives,
     },
     reading_stats_service::{SleepExtras, SleepScreenChoices, read_sleep_stats},
-    reading_stats_store::{StatsLoad, StatsSave, StatsStore},
+    reading_stats_store::{CROSS_INK_NAMESPACE, StatsLoad, StatsSave, StatsStore},
     sleep_stats::ReadingHabit,
     stats_clock::StatsClock,
 };
@@ -82,6 +83,8 @@ struct Shown {
     habit: ReadingHabit,
 }
 
+const EXTRAS: SleepScreenChoices = SleepScreenChoices { week: true, habit: true };
+
 /// What the card's copy of the peers' months leaves in a display frame.
 fn peers(card: &mut boot::Card) -> Vec<u8> {
     let mut frame = vec![0xff; newt_core::frame::FRAME_BYTES];
@@ -104,8 +107,8 @@ fn shown(reader: &Newt) -> Shown {
     let mine = *state.seeded().unwrap();
     let overlay = Overlay::new(&frame, &hub, TODAY);
     let mut sleep = SleepExtras::default();
-    read_sleep_stats(&mut router, TODAY, SleepScreenChoices { week: false, habit: true }, |_| 0, &mut sleep);
-    let habit = overlay.sleep_habit(&mut router, 0).unwrap_or(sleep.habit);
+    read_sleep_stats(&mut router, TODAY, EXTRAS, |_| 0, &mut sleep);
+    overlay.sleep_extras(&mut router, EXTRAS, 0, &mut sleep);
     let ledger = overlay.ledger(&mine);
     let mut stats = StatsStore::new(&mut router);
     let mut months = Vec::new();
@@ -116,13 +119,13 @@ fn shown(reader: &Newt) -> Shown {
             if status == ArchiveStatus::Loaded { months.push(month); } else { assert_eq!(status, ArchiveStatus::Absent); }
         }
     }
-    Shown { ledger, months, habit }
+    Shown { ledger, months, habit: sleep.habit }
 }
 
-/// Without peers or a date the local habit stands, and Sleep reads no ledger
-/// again: a read can first settle a barrier that the card still owes.
+/// Without peers or a date this card's own picture stands, and Sleep reads no
+/// ledger again: a read can first settle a barrier that the card still owes.
 #[test]
-fn sleep_asks_for_the_shared_habit_only_when_peers_can_change_it() {
+fn sleep_asks_for_shared_reading_only_when_peers_can_change_it() {
     let mut hub = hub_of_two();
     let (mut main, mut other) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
     read(&mut main, &months(SEASON, NIGHT), 12, 3);
@@ -133,14 +136,65 @@ fn sleep_asks_for_the_shared_habit_only_when_peers_can_change_it() {
     sync(&mut other, &mut hub);
     let collection = main.credentials.checkpoint.collection;
     let frame = peers(&mut other.card);
-    let mut habit = |frame: &[u8], today| {
+    let mut sleep = |frame: &[u8], today| {
         let mut medium = Mounted;
         let mut router = ReadingStateRouter::new(Mounted, &mut other.card.facts, &mut medium, &mut other.card.fat);
-        Overlay::new(frame, &collection, today).sleep_habit(&mut router, 0)
+        // What no read of this card returns.
+        let mut extras = SleepExtras { habit: ReadingHabit::Morning, days: 0x40, streak: 9, ..SleepExtras::default() };
+        Overlay::new(frame, &collection, today).sleep_extras(&mut router, EXTRAS, 0, &mut extras);
+        (extras.habit, extras.days, extras.streak)
     };
-    assert_eq!(habit(&frame, TODAY), Some(ReadingHabit::Night));
-    assert_eq!(habit(&[], TODAY), None, "no peers");
-    assert_eq!(habit(&frame, StatsClock::default()), None, "no date");
+    let own = (ReadingHabit::Morning, 0x40, 9);
+    // 22 to 24 December, and the day this card alone had.
+    assert_eq!(sleep(&frame, TODAY), (ReadingHabit::Night, 0x4e, 0));
+    assert_eq!(sleep(&[], TODAY), own, "no peers");
+    assert_eq!(sleep(&frame, StatsClock::default()), own, "no date");
+}
+
+/// Forty-four days to 25 December, the last also read on the second Newt.
+#[test]
+fn a_synced_newt_sleeps_with_the_streak_stats_shows() {
+    let mut run: Vec<_> = (12..=30).map(|day| (DECEMBER - 1, day, 900)).collect();
+    run.extend((1..=24).map(|day| (DECEMBER, day, 900)));
+    run.push((DECEMBER, 25, 30));
+    let mut hub = hub_of_two();
+    let (mut main, mut other) = (Newt::new(&hub, 1), Newt::new(&hub, 2));
+    read(&mut main, &months(&run, NIGHT), 44, 3);
+    mount(&mut main, 1).unwrap();
+    read(&mut other, &[], 0, 0);
+    mount(&mut other, 2).unwrap();
+    sync(&mut main, &mut hub);
+    sync(&mut other, &mut hub);
+    let collection = other.credentials.checkpoint.collection;
+    let frame = peers(&mut other.card);
+    // What a card's own picture becomes. None: the one read here first.
+    let sleep = |other: &mut Newt, choices, unsaved, shown: Option<(bool, u8, u16)>| {
+        let mut medium = Mounted;
+        let mut router = ReadingStateRouter::new(Mounted, &mut other.card.facts, &mut medium, &mut other.card.fat);
+        let mut extras = SleepExtras::default();
+        match shown {
+            Some((week, days, streak)) => (extras.week, extras.days, extras.streak) = (week, days, streak),
+            None => read_sleep_stats(&mut router, TODAY, choices, |_| unsaved, &mut extras),
+        }
+        Overlay::new(&frame, &collection, TODAY).sleep_extras(&mut router, choices, unsaved, &mut extras);
+        (extras.habit, extras.week, extras.days, extras.streak)
+    };
+    let (week, habit) = (SleepScreenChoices { week: true, habit: false }, SleepScreenChoices { week: false, habit: true });
+    let (none, night) = (ReadingHabit::None, ReadingHabit::Night);
+    assert_eq!(sleep(&mut other, week, 30, None), (none, true, 0x7f, 44), "the week alone");
+    assert_eq!(sleep(&mut other, week, 29, None), (none, true, 0x7e, 0), "a second short today");
+    assert_eq!(sleep(&mut other, EXTRAS, 30, None), (night, true, 0x7f, 44), "with the habit");
+    assert_eq!(sleep(&mut other, habit, 30, None), (night, false, 0, 0), "the habit alone");
+    assert_eq!(sleep(&mut other, week, 30, Some((false, 0, 0))), (none, true, 0x7f, 44), "unreadable only at first");
+    // This card's own count is short of the peers' days.
+    let ledger = format!("{FIRMWARE_STATS}/newt-stats.nrs");
+    let kept = other.card.model.files.remove(&ledger).unwrap();
+    assert_eq!(sleep(&mut other, week, 30, Some((true, 0x7f, 7))), (none, true, 0x7f, 0), "a ledger lost since");
+    other.card.model.files.insert(ledger, kept);
+    // Stats hides its streaks beside a CrossInk file it could not use.
+    let newer = CrossInkGlobalCopy { status: CrossInkStatus::Newer, ..CrossInkGlobalCopy::default() };
+    import_record(&mut other, CROSS_INK_NAMESPACE, &encode_cross_ink_global(&newer).unwrap());
+    assert_eq!(sleep(&mut other, week, 30, None), (none, true, 0x7f, 0), "an unusable import");
 }
 
 fn expected(months: &[StatsMonth], sessions: u64, finished: u32, habit: ReadingHabit) -> Shown {
@@ -352,11 +406,14 @@ fn separate_histories_from_before_pairing_both_show() {
 #[test]
 fn shared_imports_count_once_and_reach_a_clean_newt() {
     use newt_core::wire::{fnv1a, put32};
-    let point = |seconds| {
+    // `days` read in a row, up to today.
+    let point = |seconds, days: u32| {
         let mut point = [0; 156];
         point[..4].copy_from_slice(b"NWTP");
         put32(&mut point, 4, 1);
         put32(&mut point, 48, seconds);
+        put32(&mut point, 56, if days == 0 { 0 } else { TODAY.day.into() });
+        put32(&mut point, 60, (1 << days) - 1);
         let sum = fnv1a(&point[..152]);
         put32(&mut point, 152, sum);
         point
@@ -367,8 +424,8 @@ fn shared_imports_count_once_and_reach_a_clean_newt() {
         read(reader, &[], 0, 0);
         mount(reader, index as u8 + 1).unwrap();
     }
-    import_record(&mut main, newt_core::crosspoint_import::NAMESPACE, &point(7200));
-    import_record(&mut other, newt_core::crosspoint_import::NAMESPACE, &point(3600));
+    import_record(&mut main, newt_core::crosspoint_import::NAMESPACE, &point(7200, 13));
+    import_record(&mut other, newt_core::crosspoint_import::NAMESPACE, &point(3600, 0));
     for _ in 0..2 {
         for reader in [&mut main, &mut other, &mut clean] { sync(reader, &mut hub); }
     }
@@ -382,6 +439,11 @@ fn shared_imports_count_once_and_reach_a_clean_newt() {
         assert!(overlay.larger_import(&mut history));
         assert_eq!(history.seconds, 7200, "imports added up");
         assert_ne!(history.sessions, 99, "each Newt shows its own import");
+        let mut medium = Mounted;
+        let mut router = ReadingStateRouter::new(Mounted, &mut reader.card.facts, &mut medium, &mut reader.card.fat);
+        let mut sleep = SleepExtras::default();
+        overlay.sleep_extras(&mut router, EXTRAS, 0, &mut sleep);
+        assert_eq!((sleep.days, sleep.streak), (0x7f, 13), "days imported on one Newt");
     }
 }
 

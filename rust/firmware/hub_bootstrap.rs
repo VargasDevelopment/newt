@@ -221,6 +221,8 @@ fn finish_stats(
 fn setup(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, status: Status,
 ) -> SetupResult<&'static [u8]> {
+    #[cfg(feature = "dev-usb")]
+    trace_card(ui, state, status);
     let mut file = Zeroizing::new([0; hub_setup::MAX_BYTES + 1]);
     let delivery = match state.setup_card(&mut ui.bus.board, &mut file) {
         Ok(setup) => Some(setup),
@@ -350,6 +352,8 @@ fn setup_first(
     } else {
         enrollment = None;
     }
+    #[cfg(feature = "dev-usb")]
+    trace_contact(ui, credentials, delivery);
     let mut claimed = Err(WIFI_FAILED);
     network(ui, state, view, frame, sdk, events, NetworkScreen::Contact(&credentials.origin), &mut |board, frame, joined, _, duty, _| {
         let req = enrollment.as_ref().zip(request_len).map(|(buf, len)| &buf.as_ref()[..len]);
@@ -373,6 +377,27 @@ fn setup_first(
         success: b"Sync is on. This is your main Newt. Only it can add or remove Newts. To sync, choose Sync in the reading menu.",
         pending: b"Sync is on. Only this main Newt can add or remove Newts. Stats couldn't be confirmed. Choose Sync in the reading menu.",
     })
+}
+
+/// What setup starts from. It reads the file itself, so that setup's own code
+/// is the same in an image without DEV USB.
+#[cfg(feature = "dev-usb")]
+#[inline(never)]
+fn trace_card(ui: &mut ModeUi<'_>, state: &mut State, status: Status) {
+    use core::fmt::Write;
+    use newt_native_storage::hub_state_probe::{card_word, status_word};
+    let mut file = Zeroizing::new([0; hub_setup::MAX_BYTES + 1]);
+    let read = state.setup_card(&mut ui.bus.board, &mut file);
+    let _ = writeln!(ui.bus.log, "Newt Hub setup: status={} card={}", status_word(status), card_word(&read));
+}
+
+/// Which Hub setup is about to reach. A saved origin wins over the file's.
+#[cfg(feature = "dev-usb")]
+fn trace_contact(ui: &mut ModeUi<'_>, credentials: &DeviceCredentials, delivery: Option<&Setup<'_>>) {
+    use core::fmt::Write;
+    let saved = credentials.origin.as_str();
+    let file = delivery.map_or("none", |file| if file.origin() == saved { "same" } else { "other" });
+    let _ = writeln!(ui.bus.log, "Newt Hub setup: contact={saved} file={file}");
 }
 
 fn confirm_write(outcome: Outcome) -> SetupResult<()> {
@@ -559,6 +584,8 @@ fn network_ui(
             JoinDuty::Started => {}
             JoinDuty::Wait => {
                 app_power::delay_ms(10);
+                #[cfg(feature = "dev-usb")]
+                { parts.joining = true; }
                 if parts.poll_ready(board, private, Some(frame), events).is_err() { app_power::stop(); }
             }
             JoinDuty::Online => {

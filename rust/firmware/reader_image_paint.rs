@@ -341,12 +341,12 @@ impl Runtime {
         ui.info.hat = newt_device_ui::HolidayHat::chosen(today, home.clock.holiday_outfits());
         let mut extras = SleepExtras { progress: choices.progress, ..SleepExtras::default() };
         if choices.week || choices.habit {
+            let choices = newt_core::reading_stats_service::SleepScreenChoices { week: choices.week, habit: choices.habit };
             let now = millis();
             #[cfg(feature = "hub")]
             let mut unsaved = 0;
             let _ = self.with_store(home, |this, store| {
-                newt_core::reading_stats_service::read_sleep_stats(store, today,
-                    newt_core::reading_stats_service::SleepScreenChoices { week: choices.week, habit: choices.habit },
+                newt_core::reading_stats_service::read_sleep_stats(store, today, choices,
                     |ledger| {
                         let Some(memory) = this.memory.external_mut() else { return 0; };
                         let verified = this.selection.active() && this.session.as_ref().is_none_or(|session|
@@ -364,13 +364,12 @@ impl Runtime {
                     }, &mut extras);
             });
             #[cfg(feature = "hub")]
-            if choices.habit && let Some(identity) = crate::hub_keys::public_identity(&mut home.nvs) {
+            if let Some(identity) = crate::hub_keys::public_identity(&mut home.nvs) {
                 let _ = self.with_store_io(home, |_, store, io, _, _| {
                     use newt_native_storage::{hub_stats::months, reading_state::StateFacts};
                     months::load(&mut io.port(), &mut StateFacts::new(), frame);
-                    // The reading habit over every Newt. The week stays this reader's own.
-                    let peers = newt_core::reading_stats::peer::Overlay::new(frame, &identity.collection, today);
-                    if let Some(habit) = peers.sleep_habit(store, unsaved) { extras.habit = habit; }
+                    newt_core::reading_stats::peer::Overlay::new(frame, &identity.collection, today)
+                        .sleep_extras(store, choices, unsaved, &mut extras);
                 });
             }
         }

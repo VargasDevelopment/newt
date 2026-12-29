@@ -16,7 +16,7 @@ from device_profiles import REGISTRY
 from bench_lease import lease_port
 from dev_usb_panel_telemetry import (
     MAX_PRESS_TELEMETRY, collect_press_telemetry, decode_panel_ring)
-from dev_usb_firmware_rows import MAX_LISTEN_SECONDS, FirmwareRows, listen
+from dev_usb_firmware_rows import HTTPS_ORIGIN, MAX_LISTEN_SECONDS, FirmwareRows, listen
 from dev_usb_put import card_target, plan, put_files
 from dev_usb_sd_maint import (
     sd_get, sd_ls, sd_rm, validate_get_path, validate_ls_dir,
@@ -28,9 +28,15 @@ RESYNC_QUIET_SECONDS = 4.1  # PUT's 3 s receive bound, 1 s statistics output, an
 # The device ends a session after 60 s without a request; say HELLO again first (#170).
 SESSION_REFRESH_SECONDS = 55
 FAILURE_TAIL_SECONDS = 1.1  # Includes the firmware's bounded best-effort PUT_STATS output.
-CAPS = ('press,status,frame', 'press,status,frame,diag', 'press,status,frame,diag2',
-        'press,status,frame,diag2,put', 'press,status,frame,diag2,put,touch',
-        'press,status,frame,diag2,put,sdmaint', 'press,status,frame,diag2,put,touch,sdmaint')
+CAPS = (
+    'press,status,frame', 'press,status,frame,diag', 'press,status,frame,diag2',
+    *('press,status,frame,diag2,put' + touch + sdmaint + hubstate
+      for touch in ('', ',touch')
+      for sdmaint in ('', ',sdmaint')
+      for hubstate in ('', ',hubstate')),
+)
+OFFICIAL_ORIGIN = 'https://hub.readnewt.com'  # hub_time.rs; Set up without a card file goes here.
+CONNECTING = ('bootstrap', 'joining', 'pending', 'active')
 BUTTONS = ('previous', 'next', 'activate', 'back', 'sleep', 'sleep-timer', 'purge-cache')
 TOUCH = {'TAP': 2, 'HOLD': 2, 'SWIPE': 4}
 GEOMETRIES = {
@@ -167,6 +173,48 @@ def decode_diagnostics(body, version=1):
     return result
 
 
+def decode_hub_state(part, body):
+    """Accept only the exact public fields, so no reply can carry a secret."""
+    words = {'hub': {'status': ('off', *CONNECTING, 'disabled', 'newer', 'unreadable')},
+             'card': {'probe': ('missing', 'invalid', 'card_error', 'ok'), 'purpose': ('none', 'first', 'join'),
+                      'stray': ('no', 'yes', 'unreadable')}}[part]
+    if body.split(' ')[0] != 'HUBSTATE':
+        raise ValueError('Malformed Hub state response kind')
+    fields = decode_fields(body, {'part', 'version'})
+    if set(fields) != {'part', 'version', 'origin', *words, *(('size',) if part == 'card' else ())}:
+        raise ValueError('Missing or unexpected Hub state fields')
+    if fields.pop('part') != part or fields.pop('version') != '1':
+        raise ValueError('Wrong Hub state part or version')
+    if any(fields[name] not in allowed for name, allowed in words.items()):
+        raise ValueError('Unknown Hub state word')
+    origin = fields['origin']
+    named = re.fullmatch(HTTPS_ORIGIN, origin.encode()) is not None
+    if part == 'hub':
+        # 'sealed': there is a saved origin, but this boot did not open it.
+        if not (named or origin == 'sealed' if fields['status'] in CONNECTING else origin == 'none'):
+            raise ValueError('Hub origin does not match its status')
+        fields['sealed'] = origin == 'sealed'
+    else:
+        valid = fields['probe'] == 'ok'
+        if named != valid or (fields['purpose'] != 'none') != valid or (not valid and origin != 'none'):
+            raise ValueError('Setup file facts do not match its probe')
+        if not re.fullmatch(r'none|0|[1-9][0-9]{0,18}', fields['size']) or (valid and fields['size'] == '0'):
+            raise ValueError('Malformed setup file size')
+        fields['size'] = None if fields['size'] == 'none' else int(fields['size'])
+        fields['purpose'] = fields['purpose'] if valid else None
+    fields['origin'] = origin if named else None
+    return fields
+
+
+def setup_contact(hub, card):
+    """The origin the next Set up or Add another Newt would contact, as
+    hub_bootstrap.rs chooses it: a saved origin always wins over the file's.
+    None when it would contact nothing, or this boot cannot tell."""
+    if hub['status'] != 'off' or card is None:
+        return hub['origin']
+    return OFFICIAL_ORIGIN if card['probe'] == 'missing' else card['origin']
+
+
 class ProtocolRejected(ValueError):
     """The current peer explicitly rejected this exact request."""
 
@@ -228,6 +276,8 @@ class ProtocolClient:
                 glued = glued_record(bytes(line) + b'\n')
                 record = decode_record(glued or bytes(line) + b'\n')
                 if record is not None:
+                    if record[3].startswith('HUBSTATE'):  # Refused here, before the audit could keep a secret.
+                        decode_hub_state('card' if ' part=card ' in record[3] else 'hub', record[3])
                     if not record[3].startswith(self.untraced):
                         self.trace('response', *record[:3], record[3].partition(' ')[0], record[3])
                     return record
@@ -321,10 +371,11 @@ class ProtocolClient:
     def request(self, command, capture_deadline=None):
         roster = (self.expected_build and self.expected_build.endswith('-adoption-cut')
                   and re.fullmatch(r'ROSTER (0|[1-9][0-9]{0,4})', command))
+        hub_state = 'hubstate' in self.capabilities and command in ('HUBSTATE hub', 'HUBSTATE card')
         kind, _, arguments = command.partition(' ')
         if kind in TOUCH:
             touch_command(kind, arguments, ' ')
-        elif not (roster or command in ('STATUS', 'FRAME', 'DIAG', 'PANEL')
+        elif not (roster or hub_state or command in ('STATUS', 'FRAME', 'DIAG', 'PANEL')
                   or kind == 'PRESS' and arguments in BUTTONS
                   or re.fullmatch(r'CHUNK [0-9]+ [0-9]+', command)):
             raise ValueError('Unsupported bounded command')
@@ -388,6 +439,18 @@ class ProtocolClient:
         if 'diag' not in self.capabilities:
             return {'available': False}
         return decode_diagnostics(self.request('DIAG')[0])
+
+    def hub_state(self):
+        if 'hubstate' not in self.capabilities:
+            return {'available': False}
+        hub = decode_hub_state('hub', self.request('HUBSTATE hub')[0])
+        try:
+            card = decode_hub_state('card', self.request('HUBSTATE card')[0])
+        except ProtocolRejected as error:
+            if str(error) != 'ERROR hubstate-unavailable':
+                raise
+            card = None  # Only a reading boot reads the setup file.
+        return {'available': True, 'hub': hub, 'card': card, 'setup_contact': setup_contact(hub, card)}
 
     def capture(self):
         deadline = time.monotonic() + 14  # Leave room under the peer's 15-second hard lease.
@@ -536,6 +599,8 @@ def run_session(client, args):
             report['status'] = client.request('STATUS')[0]
             if args.diagnostics:
                 report['diagnostics'] = client.diagnostics()
+            if getattr(args, 'hub_state', False):
+                report['hub_state'] = client.hub_state()
         if args.mode == 'live' and args.output:
             report.update(capture_file(client, args.output))
     except (ValueError, OSError, KeyboardInterrupt) as error:
@@ -585,6 +650,8 @@ def main():
                         help='capture here, in argument order (up to two captures including --output)')
     parser.add_argument('--output', type=Path, help='host capture basename')
     parser.add_argument('--diagnostics', action='store_true', help='read boot/reader diagnostics after STATUS')
+    parser.add_argument('--hub-state', action='store_true',
+                        help='read the saved Hub setup and the card setup file, without secrets (dev-usb + hub images)')
     parser.add_argument('--listen', type=float, default=0, help='after the last press, read firmware rows (0–600 s)')
     # PUT validates every destination before opening the port.
     parser.add_argument('--folder', help='put: any card-relative directory (e.g. Newt/Books; . for card root); apps/update/dev are aliases')
@@ -600,7 +667,7 @@ def main():
         parser.error('At most two captures fit the protocol audit')
     if not args.port or '://' in args.port or not args.expect_build or not args.port.startswith('/dev/'):
         parser.error('Live mode requires an explicit Linux --port and --expect-build')
-    if args.mode == 'panel-ring' and (args.actions or args.output or args.diagnostics):
+    if args.mode == 'panel-ring' and (args.actions or args.output or args.diagnostics or args.hub_state):
         parser.error('Panel ring read accepts no actions or capture')
     if (args.mode == 'put') != bool(args.folder or args.file or args.name):
         parser.error('--folder, --file and --name belong to put, which needs --folder and --file')
@@ -611,7 +678,7 @@ def main():
     if (args.mode == 'sd-rm') != bool(args.sha256):
         parser.error('--sha256 belongs to sd-rm only')
     if args.mode == 'put':
-        if not args.folder or args.actions or args.output or args.listen:
+        if not args.folder or args.actions or args.output or args.listen or args.hub_state:
             parser.error('put needs --folder and takes no presses, capture or listening')
         try:
             args.files = plan(args.file, args.name)
@@ -620,21 +687,21 @@ def main():
         except (ValueError, OSError) as error:
             parser.error(str(error))
     if args.mode == 'sd-ls':
-        if args.actions or args.output or args.diagnostics or args.listen:
+        if args.actions or args.output or args.diagnostics or args.listen or args.hub_state:
             parser.error('sd-ls takes only --port, --expect-build, --timeout and --dir')
         try:
             validate_ls_dir(args.dir)
         except ValueError as error:
             parser.error(str(error))
     if args.mode == 'sd-get':
-        if not args.output or args.actions or args.diagnostics or args.listen:
+        if not args.output or args.actions or args.diagnostics or args.listen or args.hub_state:
             parser.error('sd-get requires --path and --output and takes no presses, diagnostics or listening')
         try:
             validate_get_path(args.path)
         except ValueError as error:
             parser.error(str(error))
     if args.mode == 'sd-rm':
-        if args.actions or args.output or args.diagnostics or args.listen:
+        if args.actions or args.output or args.diagnostics or args.listen or args.hub_state:
             parser.error('sd-rm takes only --port, --expect-build, --timeout, --path and --sha256')
         try:
             validate_rm_path(args.path)
@@ -642,7 +709,7 @@ def main():
         except ValueError as error:
             parser.error(str(error))
     sleep_presses = [action for action in args.actions if action in ('PRESS sleep', 'PRESS sleep-timer')]
-    if sleep_presses and (sleep_presses != args.actions[-1:] or args.output or args.diagnostics
+    if sleep_presses and (sleep_presses != args.actions[-1:] or args.output or args.diagnostics or args.hub_state
                           or (sleep_presses == ['PRESS sleep'] and args.listen)):
         parser.error('Live sleep must be the final request and takes no capture. Only sleep-timer accepts listening.')
     serial = approved_serial()  # Refuse the interpreter before any lease or USB inspection.

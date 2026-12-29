@@ -94,7 +94,7 @@ class LeasePeer(module.ProtocolClient):
 
 
 def session(peer, files, folder='Newt/Dev'):
-    args = SimpleNamespace(mode='put', expect_build=BUILD, actions=[], diagnostics=False, output=None,
+    args = SimpleNamespace(mode='put', expect_build=BUILD, actions=[], diagnostics=False, hub_state=False, output=None,
                            listen=0, folder=folder, files=files, timeout=0.1)
     return module.run_session(peer, args)
 

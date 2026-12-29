@@ -329,10 +329,15 @@ def run_matrix(server, scratch, sync, turn, build):
                     case(path, fault, notice, cold_cut=notice == REFUSED)
                 if path != CHALLENGE:
                     case(path, "expired nonce", UNCONFIRMED)
-            case(CAS, "failed receipt", SENT)
-            clear_remote_record(db, directory)
+            # Sync writes the position first, and losing that reply ends it. The
+            # one new record is therefore the position.
             case(CAS, "lost commit reply", UNCONFIRMED, cold_cut=True)
-            clear_remote_record(db, directory)
+            [position] = record_ids(db) - {directory}
+            clear_position(db, position)
+            # This Sync goes on to Stats, which adds only the history summary.
+            case(CAS, "failed receipt", SENT)
+            assert len(record_ids(db) - {directory, position}) == 1
+            clear_position(db, position)
             case(CHALLENGE, 403, UNCONFIRMED, nth=4, cold_cut=True)
 
             with sqlite3.connect(db) as conn:
@@ -358,10 +363,15 @@ def run_matrix(server, scratch, sync, turn, build):
             print(f"PASS Hub fault matrix: {cases} cases, {len(controls)} controls")
 
 
-def clear_remote_record(db, directory):
-    # Reset only the position. Each case starts with a provisioned directory.
+def record_ids(db):
     with sqlite3.connect(db) as conn:
-        removed = conn.execute("DELETE FROM records WHERE book != ?", (directory,))
+        return {book for (book,) in conn.execute("SELECT book FROM records")}
+
+
+def clear_position(db, position):
+    """Let the next case send its place again. The Stats records stay."""
+    with sqlite3.connect(db) as conn:
+        removed = conn.execute("DELETE FROM records WHERE book = ?", (position,))
         assert removed.rowcount == 1
         conn.execute("DELETE FROM receipts")
 

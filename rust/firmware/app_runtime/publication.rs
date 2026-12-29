@@ -74,17 +74,23 @@ impl Published<'_, '_> {
         let clock = home.bus.board.monotonic_clock();
         let mut channel = home.bus.log.dev_channel(clock, self.link);
         if let Some((rx, ready)) = setup_rx { channel.route_setup(rx, ready); }
-        #[cfg(feature = "hub-adoption-bench")]
-        let mut roster = |offset, bytes: &mut [u8]| read_roster(&mut home.bus.board, offset, bytes);
+        #[cfg(feature = "hub")]
+        let mut hub = |read: crate::app_dev::HubRead<'_>| match read {
+            crate::app_dev::HubRead::State(part, out) =>
+                read_hub_state(&mut home.bus.board, &mut home.facts, part, out),
+            #[cfg(feature = "hub-adoption-bench")]
+            crate::app_dev::HubRead::Roster(offset, bytes) =>
+                matches!(put, Put::Admits(facts) if newt_core::dev_put::admit(facts).is_ok())
+                    && read_roster(&mut home.bus.board, offset, bytes),
+        };
         let mut publication = crate::app_dev::Publication { status, frame: facts.frame(self.facts.screen, logical), queue: events.queue,
             #[cfg(feature = "touch-ui")]
             touch_generation: if self.writes && self.facts.touch_enabled && !diagnostics.opening && !facts.reopen_owed {
                 self.displayed.touch.interactive_generation()
             } else { None },
             panels: self.panels, diagnostics, put,
-            #[cfg(feature = "hub-adoption-bench")]
-            roster: matches!(put, Put::Admits(facts) if newt_core::dev_put::admit(facts).is_ok())
-                .then_some(&mut roster),
+            #[cfg(feature = "hub")]
+            hub: matches!(put, Put::Admits(facts) if !facts.reader_open && !facts.opening).then_some(&mut hub),
         };
         crate::app_dev::poll(self.bridge, &mut channel, &mut publication, crate::app_dev::build_id(),
             update_confirm::image_confirmed(self.facts.first_screen));
@@ -98,6 +104,37 @@ impl Published<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// The saved Hub status and the setup file, read as setup itself reads them.
+#[cfg(feature = "hub")]
+#[inline(never)]
+fn read_hub_state(
+    board: &mut newt_c3_board::Board<'_>,
+    facts: &mut newt_native_storage::reading_state::StateFacts,
+    part: crate::dev_usb::HubPart, out: &mut dyn core::fmt::Write,
+) -> bool {
+    use crate::dev_usb::HubPart;
+    use newt_native_storage::{hub_journal::HubJournalFile, hub_state_probe::{self as probe, SavedHub, Scratch},
+        hub_store::SuiteCardJournal, reading_state::FIRMWARE_STATE};
+
+    let Some(mut scratch) = newt_sdk_heap::Fixed::try_new_with(Scratch::new) else { return false; };
+    let _ = board.ensure_sd_mounted();
+    let read = board.with_reader_io(|_, io| {
+        let mut native = io.port();
+        match part {
+            HubPart::Card => probe::write_card(&mut native, &mut scratch, out),
+            HubPart::Hub => write!(out, "{}", HubJournalFile::new(&mut native, facts, FIRMWARE_STATE)
+                .map_or(SavedHub::UNREADABLE, |file|
+                    SavedHub::read_status(&mut SuiteCardJournal::preserve(file), &mut scratch))),
+        }
+    });
+    let written = match (read, part) {
+        (Ok(written), _) => written,
+        (Err(_), HubPart::Hub) => write!(out, "{}", SavedHub::UNREADABLE),
+        (Err(_), HubPart::Card) => probe::write_unreadable_card(out),
+    };
+    written.is_ok()
 }
 
 #[cfg(feature = "hub-adoption-bench")]

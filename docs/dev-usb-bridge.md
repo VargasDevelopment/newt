@@ -98,7 +98,7 @@ Never replay an input automatically after an interrupted acknowledgement.
 
 ## Wire boundary
 
-Host lines are at most 79 printable ASCII bytes, terminated by LF: `N1 HELLO`, then `N1 BOOT SESSION REQUEST STATUS`, `DIAG`, `PRESS previous|next|activate|back|sleep|sleep-timer|purge-cache`, the touch commands above when advertised, `PANEL`, `FRAME`, `CHUNK GENERATION OFFSET`, `PUT` (the card write, whose lease lines are longer), or `SDMAINT` when compiled with the opt-in bench feature `dev-usb-sd-maint` (see below). Decimal numbers are canonical uint32 values; request IDs strictly increase within a session. Even five maximum uint32 fields in CHUNK occupy only 63 printable bytes. No other command is accepted. The parser rejects overflow, malformed numbers, extra tokens/control bytes and a partial line older than one second.
+Host lines are at most 79 printable ASCII bytes, terminated by LF: `N1 HELLO`, then `N1 BOOT SESSION REQUEST STATUS`, `DIAG`, `PRESS previous|next|activate|back|sleep|sleep-timer|purge-cache`, the touch commands above when advertised, `PANEL`, `FRAME`, `CHUNK GENERATION OFFSET`, `PUT` (the card write, whose lease lines are longer), `SDMAINT` when compiled with the opt-in bench feature `dev-usb-sd-maint` (see below), or, in an image with Hub, `HUBSTATE hub|card` ([Hub setup state](#hub-setup-state)). Decimal numbers are canonical uint32 values; request IDs strictly increase within a session. Even five maximum uint32 fields in CHUNK occupy only 63 printable bytes. No other command is accepted. The parser rejects overflow, malformed numbers, extra tokens/control bytes and a partial line older than one second.
 
 Replies begin `!N1 BOOT SESSION REQUEST`, end with ` *CRC32` and LF, and fit the 512-byte bound. Ordinary logs are outside the protocol. Damaged/interleaved replies must fail checksum and require a new handshake; neither a successful `write()` nor `flush()` proves host receipt. PRESS emits ACCEPTED only after queue insertion, CONSUMED after main accepts its ticket, then RENDER_RETURN after the actual blocking call returns or NO_VISUAL_CHANGE if no refresh happened. Disconnect observed before consumption cancels its ticket; already consumed semantic actions are not rolled back. Physical events can interleave in the ordinary batch, so completion describes the resulting batch frame.
 
@@ -121,6 +121,8 @@ Examples:
 - `PC admission:` and `PC target:` the idle producer's decision and target.
 - `Newt image ... after its first finished screen`: the fixed success or
   failure message from the attempt to mark the image valid.
+- `Newt Hub setup:` what Set up found and which Hub it is about to contact
+  ([Hub setup state](#hub-setup-state)).
 
 The report lists them under `firmware_rows`, at most 256 per session; extra rows
 are counted in `firmware_rows_dropped`. `--listen SECONDS` (0 to 600) keeps the
@@ -132,7 +134,7 @@ record while listening ends the session with an error. Listening after a final
 
 ## Read-only wake diagnostics
 
-HELLO advertises `press,status,frame,diag2,put` on X3 and appends `,touch` on touch builds. The client also accepts the earlier
+HELLO advertises `press,status,frame,diag2,put` on X3 and appends `,touch` on touch builds, `,sdmaint` on `dev-usb-sd-maint` bench builds, and `,hubstate` on `dev-usb` + `hub` bench builds. The client also accepts the earlier
 `press,status,frame,diag2`, exact `press,status,frame,diag` schema and `press,status,frame` capabilities; the latter
 reports diagnostics unavailable without sending DIAG. `live --diagnostics` requests DIAG after STATUS and performs no press
 or capture unless those options were explicitly supplied. Sleep plus diagnostics
@@ -176,6 +178,49 @@ DIAG calls only the diagnostics adapter. It does not request a framebuffer, enqu
 an event, save progress or renew the capture deadline. The dev-only snapshot has no
 normal-firmware storage/symbols. Immutable boot facts and live reader fields must
 be interpreted separately; host receipts identify the observation session.
+
+## Hub setup state
+
+Only an image built with both `dev-usb` and `hub` answers `HUBSTATE`; it is a
+bench image, never Release or Founder. `live --hub-state` asks for both parts and
+prints them with `setup_contact`, the Hub the next **Set up** will contact.
+
+- `HUBSTATE hub`: the saved `status` (`off`, `bootstrap`, `joining`, `pending`,
+  `active`, `disabled`, `newer`, or `unreadable` for a damaged record) and the
+  saved `origin`, or `none` when Newt would not connect with it. From Home a
+  saved origin reads `sealed`: a reading boot has lent the RAM that the Hub's
+  decryption uses. Ask again on **Settings → Update**, which is its own boot and
+  contacts nothing until told to. There `sealed` means the credentials did not open.
+- `HUBSTATE card`: whether `Newt/Sync/newt-sync.txt` is `missing`, `invalid`,
+  `card_error` or `ok`, its `size`, `purpose` (`first` or `join`) and `origin`.
+  `stray=yes` means there is a file at `Sync/newt-sync.txt`, which Newt ignores.
+  Answered from Home only.
+
+A saved setup always wins over the file on the card. With nothing saved and no
+file, Set up contacts Newt Hub and saves that attempt even when it fails, so a
+file added later changes nothing until **Forget**. Compare `setup_contact` with
+the Hub you mean to reach before the press. It is `null` when Set up would contact
+nothing, or when this boot cannot tell, so any `status` but `off` from Home needs
+the Update page or Forget first.
+
+The probe writes nothing and never reports the invite, the pin, a key, a grant or
+an identity. It answers `ERROR hubstate-unavailable` on Hub pages and while a book
+is open or opening.
+
+Set up also logs `Newt Hub setup: status=... card=...`, then
+`Newt Hub setup: contact=... file=none|same|other` just before it connects. A
+client that reconnects after the restart can miss these lines.
+
+### Hub pages
+
+PRESS, STATUS and FRAME work on Hub pages, but each Hub action runs in its own
+boot. The press that restarts Newt reports an unknown completion: reconnect and
+look, never repeat it. While Wi-Fi joins, STATUS answers `ready=0` and FRAME
+`no-frame`, since the frame may then hold opened credentials. Blocking Hub work
+answers nothing until it ends. Press only once `ready=1` is back. The page that
+takes the Recovery Backup code is never captured.
+
+`tools/hub-usb-bench.py HUB_SERVER` proves the whole flow on the host.
 
 ## Card write
 

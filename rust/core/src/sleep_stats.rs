@@ -68,7 +68,7 @@ pub fn decode_streak(b: &[u8]) -> Option<StatsStreak> {
     };
     read.consistent().then_some(read)
 }
-fn month_of(day: u16) -> u16 {
+pub(crate) fn month_of(day: u16) -> u16 {
     let date = stats_date(day);
     date.year * 12 + u16::from(date.month) - 1
 }

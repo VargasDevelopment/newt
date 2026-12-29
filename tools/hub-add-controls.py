@@ -34,7 +34,7 @@ proxy in front of newt-hub:
      cleanup, and Back that asks for Remove a Newt each fail their removal
      case.
 5. Five sequential adds: the roster grows from one device to six.
-6. First Sync on an unread copy offers the paired Newt's place without a write.
+6. First Sync on an unread copy offers the paired Newt's place without replacing it.
 7. Remove a Newt: a retry ends with the offline cleanup of a removal this Newt
    adopted, while a fresh Remove a Newt cleans it up, opens the list and can
    still remove another Newt. Done after "Newt removed." opens Remove a Newt
@@ -288,7 +288,7 @@ def local_hub(server, directory, faults, after_reply=None):
 
 
 @contextmanager
-def intercepting_relay(port, ca, faults, after_reply=None):
+def intercepting_relay(port, ca, faults, after_reply=None, host=HOST):
     """HTTP/1.1 <-> TLS proxy with controllable hostile-edge faults."""
     context = ssl.create_default_context(cafile=ca)
     context.maximum_version = ssl.TLSVersion.TLSv1_2
@@ -297,7 +297,7 @@ def intercepting_relay(port, ca, faults, after_reply=None):
         def handle(self):
             self.request.settimeout(5)
             with socket.create_connection(('127.0.0.1', port), timeout=5) as raw:
-                with context.wrap_socket(raw, server_hostname=HOST) as upstream:
+                with context.wrap_socket(raw, server_hostname=host) as upstream:
                     upstream.settimeout(5)
                     while True:
                         req = read_http_request(self.request)
@@ -806,12 +806,14 @@ def first_sync_offers_other_newts_chapter(binary, server, scratch):
         assert ("/v1/record/cas", 200) in faults.events, faults.events
 
         def records():
+            """In write order: Sync sends the place, the Stats directory, then
+            the history summary. The Hub replaces a row on every write."""
             with sqlite3.connect(scratch / "hub.sqlite") as conn:
-                return conn.execute("SELECT book, revision, digest, envelope FROM records ORDER BY revision").fetchall()
+                return conn.execute("SELECT book, revision, digest, envelope FROM records ORDER BY rowid").fetchall()
 
         before = records()
-        # Chapter 5 at revision 1, Stats at 3 after setup, add and reading.
-        assert [(row[0] == directory, row[1]) for row in before] == [(False, 1), (True, 3)]
+        # The Stats directory is at 3 after setup, add and reading.
+        assert [(row[0] == directory, row[1]) for row in before] == [(False, 1), (True, 3), (False, 1)]
         faults.clear_events()
         # The first selected-book save can fail before there is any progress
         # record. The explicit Sync press must settle the retry itself.
@@ -826,8 +828,12 @@ def first_sync_offers_other_newts_chapter(binary, server, scratch):
         preview_driver.write_conf(joiner, {"store.refuse": ""})
         assert rust_preview.boot(binary, joiner, (), "software") == ("restart", [])
         assert ("/v1/roster/read", 200) in faults.events and ("/v1/record/read", 200) in faults.events, faults.events
-        assert all(path != "/v1/record/cas" for path, _ in faults.events), faults.events
-        assert records() == before, "the first Sync replaced Chapter 5 with Page 1"
+        synced = records()
+        assert synced[0] == before[0], "the first Sync replaced Chapter 5 with Page 1"
+        # The joiner's earlier reading takes a row in each Stats record. It
+        # tries no other write.
+        assert [row[:2] for row in synced[1:]] == [(before[1][0], 4), (before[2][0], 2)]
+        assert [path for path, _ in faults.events].count("/v1/record/cas") == 2, faults.events
 
         # Give the reading boot time to draw the offer before choosing Go
         # (Previous from the focused Stay here, then Confirm).
@@ -836,7 +842,7 @@ def first_sync_offers_other_newts_chapter(binary, server, scratch):
         assert "Reader page: spine=0 page=0" in returned
         assert "Newt Hub prompt: Done(Some(Ask(" in returned, returned
         assert page(joiner) == target, (page(joiner), target)
-        assert records() == before
+        assert records() == synced
 
 
 # Negative control 5: adopt bytes other than the add the card staged. The

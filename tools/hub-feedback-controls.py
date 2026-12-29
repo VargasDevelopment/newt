@@ -1099,6 +1099,16 @@ LOSE_INTERRUPTED_RESULT = (
      "self.hub.finish_return_open();"),
     "code 1: the interrupted return lost its result",
 )
+PEERS_ONLY_FOR_THE_HABIT = (
+    ("reader_image_paint.rs", "if let Some(identity) = crate::hub_keys::public_identity(&mut home.nvs) {",
+     "if choices.habit && let Some(identity) = crate::hub_keys::public_identity(&mut home.nvs) {"),
+    "the other Newts' days are missing",
+)
+PEERS_WITHOUT_LIVE_READING = (
+    ("reader_image_paint.rs", ".sleep_extras(store, choices, unsaved, &mut extras);",
+     ".sleep_extras(store, choices, 0 * unsaved, &mut extras);"),
+    "a minute read here is not in the streak",
+)
 NO_HOLDING_RETIRE = (
     ("core/src/hub_rules.rs", "                Some(page) if page.start == settled.start => page.holds(&offered),",
      "                Some(_) => offered == settled.record.locator,"),
@@ -1114,6 +1124,79 @@ NO_GAP_HOLDING_RETIRE = (
      "        if !asked.gap && let Some(place) = place\n"),
     "gap inside",
 )
+
+def enroll(scratch):
+    """Make the world's reader the seed's first one: (seed, collection, device)."""
+    hub_preview.seed(scratch, None)
+    fields = dict(line.split("=", 1) for line in hub_preview.SEED.read_text().splitlines() if "=" in line)
+    collection, device = (bytes.fromhex(fields[key]) for key in ("collection", "device"))
+    nvs = scratch / "nvs/newt_hub"
+    nvs.mkdir(exist_ok=True)
+    (nvs / "public_id").write_bytes(collection + device)
+    return fields, collection, device
+
+
+def peer_december(collection, origin, last):
+    """newt-hub.nhh as peer.rs reads it, holding the other Newts' December
+    2026: half an hour on each night to the `last`."""
+    def sealed(signature, body):
+        page = struct.pack("<I", signature) + body.ljust(504, b"\0")
+        return page + struct.pack("<I", binascii.crc32(page))
+
+    def chain(digest, value):
+        return binascii.crc32(struct.pack("<II", digest, value))
+
+    first, days = 2026 * 12, [1800] * last + [0] * (31 - last)
+    pages, whole = [], 0
+    for chunk in range(3):
+        months = b""
+        for month in range(first + 5 * chunk, first + 5 * chunk + 5):
+            read = days if month == first + 11 else [0] * 31
+            months += struct.pack("<H5I31H", month, sum(read) // 60, 0, 0, 0, sum(read), *read)
+        pages.append(sealed(chunk + 1, months))
+        whole = chain(whole, chunk + 1)
+    counts = (b"NHH1" + struct.pack("<II", len(pages), last) + collection + bytes(116) + origin).ljust(504, b"\0")
+    # The firmware opens only a file of its full size: 48 chunks and two more pages.
+    return (sealed(chain(whole, binascii.crc32(counts)), counts) + b"".join(pages)).ljust(50 * 512, b"\0")
+
+
+def the_week_alone_sleeps_with_the_other_newts_days(firmware, read, book, scratch):
+    """Last 7 days is on and When you read is off: only the rings can change.
+    Then a minute read here today, not yet saved, makes the streak a day longer."""
+    base = scratch / "base"
+    preview_driver.world(firmware, base, preview_driver.parse(["--library-fixture", "empty"]))
+    folder = base / "card/Newt/Books"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "book-s.epub").write_bytes(book)
+    _, collection, _ = enroll(base)
+
+    def frame(world, *keys):
+        preview_driver.fresh(world)
+        preview_driver.set_clock(world, False, (2026, 12, 25, 21, 0))
+        preview_driver.play(firmware, world, keys)
+        return (world / "frame.pbm").read_bytes()
+
+    if frame(base, *preview_driver.SETTINGS, RIGHT, RIGHT, CONFIRM) == frame(
+            base, *preview_driver.SETTINGS, RIGHT, RIGHT, CONFIRM, RIGHT, CONFIRM):
+        return "Last 7 days did not switch on"
+    pack, = (base / "card/Newt/Stats").glob("sy*.bin")
+    origin = pack.read_bytes()[8:24]
+
+    def asleep(last, *keys):
+        with tempfile.TemporaryDirectory(dir=scratch) as world:
+            shutil.copytree(base, world, dirs_exist_ok=True)
+            if last:
+                (Path(world) / "card/Newt/State/newt-hub.nhh").write_bytes(peer_december(collection, origin, last))
+            return frame(Path(world), *keys, POWER)
+
+    if asleep(25) == asleep(0):
+        return "the other Newts' days are missing"
+    if asleep(24, *READ) != asleep(25, *READ):
+        return "a minute read here is not in the streak"
+    if asleep(24, *READ) == asleep(23, *READ):
+        return "the streak does not show"
+    return None
+
 
 def stats_cache_is_only_a_view(firmware, read, book, scratch):
     """A real cold boot seeds the fence. Removing the journal or damaging
@@ -1131,12 +1214,7 @@ def stats_cache_is_only_a_view(firmware, read, book, scratch):
     original = frame()
     if list(stats.glob("sy*")) or (stats / "newt-stats-sy.nrs").exists():
         return "unenrolled reader seeded Stats"
-    hub_preview.seed(scratch, None)
-    fields = dict(line.split("=", 1) for line in hub_preview.SEED.read_text().splitlines() if "=" in line)
-    collection, device = (bytes.fromhex(fields[key]) for key in ("collection", "device"))
-    nvs = scratch / "nvs/newt_hub"
-    nvs.mkdir(exist_ok=True)
-    (nvs / "public_id").write_bytes(collection + device)
+    fields, collection, device = enroll(scratch)
     if frame() != original:
         return "enrollment changed local Stats"
     pack, = stats.glob("sy*.bin")
@@ -1168,6 +1246,7 @@ def stats_cache_is_only_a_view(firmware, read, book, scratch):
 
 
 CASES = [
+    (the_week_alone_sleeps_with_the_other_newts_days, [PEERS_ONLY_FOR_THE_HABIT, PEERS_WITHOUT_LIVE_READING]),
     (stats_cache_is_only_a_view, []),
     (reader_heap_open_stages, []),
     (first_sync_retries_owed_selection_and_saves_shown_page, [STALE_SELECTION_NOTICE]),

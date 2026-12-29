@@ -1078,6 +1078,7 @@ def history_controls(rust):
     told = of("history_is_reported_synced_only_when_every_part_finished")
     unread = of("history_the_card_cannot_read_is_not_reported_synced")
     directory = storage / "hub_stats_pass.rs"
+    slept = of("a_synced_newt_sleeps_with_the_streak_stats_shows")
     return [
         # Sync says that the reading is synced only from these.
         (storage / "hub_one_book.rs", "room, stats::Purpose::Sync).is_ok();", "room, stats::Purpose::Sync).is_ok() || true;",
@@ -1143,8 +1144,16 @@ def history_controls(rust):
         (overlay, "if status.is_error() || !self.month(number, &mut month) { return status; }", "return status;",
          clean, "clean Newt after one Sync"),
         (overlay, "let all = self.ledger(local);", "let all = *local;", clean, "clean Newt after one Sync"),
-        (overlay, "if !self.present() || !self.today.trusted() { return None; }", "",
-         of("sleep_asks_for_the_shared_habit_only_when_peers_can_change_it"), "no peers"),
+        (overlay, "if !self.present() || !self.today.trusted() { return; }", "",
+         of("sleep_asks_for_shared_reading_only_when_peers_can_change_it"), "no peers"),
+        (overlay, "(extras.days, extras.streak) = (week.days, week.streak);", "let _ = week;", slept, "the week alone"),
+        (overlay, "if choices.week {", "if choices.week && choices.habit {", slept, "the week alone"),
+        (overlay, "let known = !status.is_error();", "let known = true;", slept, "an unusable import"),
+        (overlay, "if known { self.larger_import(&mut import); }", "",
+         of("shared_imports_count_once_and_reach_a_clean_newt"), "days imported on one Newt"),
+        (overlay, "            extras.week = true;\n", "", slept, "unreadable only at first"),
+        (overlay, "            extras.streak = 0;\n", "", slept, "a ledger lost since"),
+        (overlay, "if back == 0 { seconds = seconds.saturating_add(unsaved_today); }", "", slept, "the week alone"),
         (overlay, "if took > 0 && self.month != MONTH_NONE && month.month == self.month {", "if false {",
          of("copied_cards_reading_in_another_bucket_before_first_sync_keep_exact_buckets_and_habit"),
          "baseline morning and both night sessions preserved"),

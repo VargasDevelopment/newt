@@ -14,6 +14,8 @@ SIGNED = rb'(0|-?[1-9][0-9]{0,9})'
 FLAG = rb'([01])'
 HUB_FAILURE = (rb'(?:Kept|Deadline|Url|Client|Connect|Unverified|Closed|Transport|Oversize|Status\([0-9]{3}\)|'
                rb'Trust\((?:Origin|Pin|Ca|Hostname|UntrustedTime)\))')
+# An https origin only: a lower-case host or IPv6 address and an optional port, never a path or query.
+HTTPS_ORIGIN = (rb'https://(?:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?|\[[0-9a-f:.]{2,45}\])(?::[1-9][0-9]{0,4})?')
 FIRMWARE_ROWS = {
     'sleep_tail_us': re.compile(rb'Sleep tail us: (?P<visible_to_request>%s) (?P<request_to_pre_rails>%s)'
                                 % (NUMBER, NUMBER)),
@@ -98,6 +100,9 @@ FIRMWARE_ROWS = {
                           rb'stack=(?P<stack>%s)' % ((NUMBER,) * 9)),
     # The private Hub bench image's rows. Every word comes from a closed list.
     'hub_status': re.compile(rb'Newt Hub boot: status (?P<status>off|pending|active|disabled|newer)'),
+    'hub_setup': re.compile(rb'Newt Hub setup: status=(?P<status>off|bootstrap|joining|pending|active|disabled|newer) '
+                            rb'card=(?P<card>missing|invalid|card_error|ok)'),
+    'hub_contact': re.compile(rb'Newt Hub setup: contact=(?P<contact>%s) file=(?P<file>none|same|other)' % HTTPS_ORIGIN),
     'hub_stop': re.compile(rb'Newt Hub boot: no (?P<stop>saved Wi-Fi network|credentials \([A-Za-z()]{1,40}\))'),
     'hub_call': re.compile(rb'Newt Hub boot: join (?P<join>%s), reason (?P<reason>%s), error (?P<error>%s), '
                            rb'stop-ms (?P<stop_ms>%s), sessions (?P<sessions>%s), kept (?P<kept>%s), '

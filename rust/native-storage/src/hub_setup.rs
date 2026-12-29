@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use crate::{Error, Kind, Native, Open};
 
 pub const MAX_BYTES: usize = 512;
-const CARD_PATH: &core::ffi::CStr = c"/newt-sd/Newt/Sync/newt-sync.txt";
+pub(crate) const CARD_PATH: &core::ffi::CStr = c"/newt-sd/Newt/Sync/newt-sync.txt";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReadError {

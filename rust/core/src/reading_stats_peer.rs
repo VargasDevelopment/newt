@@ -11,15 +11,18 @@
 //! and a CRC. The first signature also covers all the others, so a copy that
 //! was only partly brought up to date counts as none.
 use super::{
-    CrossInkHistory, FIRST_MONTH, ImportOrigin, MONTH_NONE, StatsLedger, StatsMonth, StatsState,
+    CrossInkHistory, FIRST_DAY, FIRST_MONTH, ImportOrigin, MONTH_NONE, STREAK_SECONDS, StatsLedger, StatsMonth, StatsState,
     empty_stats_month, get16, get_month_body, put16, put_month_body,
 };
 use crate::{
+    crosspoint_import::load_stats_imports,
+    crossink_stats::CrossInkGlobalCopy,
     reading_history::ArchiveStatus,
+    reading_stats_service::{SleepExtras, SleepScreenChoices},
     reading_stats_store::{StatsBackend, StatsLoad, StatsStore},
     reading_stats_sync::Origin,
-    sleep_stats::{ReadingHabit, reading_habit, sleep_archive_month, sleep_today_archived},
-    stats_clock::StatsClock,
+    sleep_stats::{ReadingHabit, SleepWeek, month_of, reading_habit, sleep_archive_month, sleep_today_archived},
+    stats_clock::{StatsClock, stats_date},
     wire::{crc32, get32, put32},
 };
 
@@ -371,16 +374,76 @@ impl<'a> Overlay<'a> {
         Some(reading_habit(&all, read, self.today, unsaved_today))
     }
 
-    /// The Sleep screen's reading habit over every Newt. None: the local one
-    /// stands, as peers have nothing to add or the card cannot supply its part.
+    /// The month as far as it can be read. False: this card's part is missing.
+    fn readable(&self, local: &StatsLedger, number: u16, out: &mut StatsMonth, archive: Load<'_>) -> bool {
+        let mut whole = true;
+        let status = self.load(local, number, out, &mut |number, out| {
+            let status = archive(number, out);
+            whole = status == ArchiveStatus::Loaded;
+            status
+        });
+        if status != ArchiveStatus::Loaded {
+            *out = empty_stats_month(number);
+            self.month(number, out);
+        }
+        whole
+    }
+
+    /// The last seven days, and once all were read, how long the streak is.
+    /// The count is Stats' own or none: it leaves out `local_days`, which this
+    /// card already shows but Stats may not count, and is hidden where a month
+    /// it needs cannot be read, or not all of the import (`known`).
     #[inline(never)]
-    pub fn sleep_habit<B: StatsBackend>(&self, store: &mut B, unsaved_today: u32) -> Option<ReadingHabit> {
-        if !self.present() || !self.today.trusted() { return None; }
+    fn week(
+        &self, local: &StatsLedger, import: &CrossInkHistory, mut known: bool, local_days: u8, unsaved_today: u32,
+        archive: Load<'_>,
+    ) -> SleepWeek {
+        let mut month = StatsMonth::default();
+        let (mut days, mut streak) = (local_days, 0u16);
+        for (back, day) in (0u16..).zip((FIRST_DAY..=self.today.day).rev()) {
+            if back >= 7 && streak < back { break; }
+            let number = month_of(day);
+            if month.month != number { known &= self.readable(local, number, &mut month, archive); }
+            let mut seconds = u32::from(month.day_seconds[usize::from(stats_date(day).day - 1)]);
+            if back == 0 { seconds = seconds.saturating_add(unsaved_today); }
+            if seconds < STREAK_SECONDS.into() && !import.read(day.into()) { continue; }
+            if back < 7 { days |= 1 << back; }
+            if streak == back { streak += 1; }
+        }
+        SleepWeek { days, streak: if known && streak >= 7 { streak } else { 0 } }
+    }
+
+    /// Bring what the Sleep screen shows of this card up to every Newt.
+    /// `extras` stays as it is where peers have nothing to add, or the card
+    /// cannot supply its part.
+    #[inline(never)]
+    pub fn sleep_extras<B: StatsBackend>(
+        &self, store: &mut B, choices: SleepScreenChoices, unsaved_today: u32, extras: &mut SleepExtras,
+    ) {
+        if !self.present() || !self.today.trusted() { return; }
         let mut stats = StatsStore::new(store);
         let mut state = StatsState::default();
-        if stats.load_ledger(&mut state) != StatsLoad::Loaded { return None; }
-        let ledger = state.seeded().filter(|l| !sleep_today_archived(l, self.today))?;
-        self.habit(ledger, unsaved_today, &mut |month, out| stats.load_month(month, out).into())
+        if stats.load_ledger(&mut state) != StatsLoad::Loaded {
+            // This card's own count would be short of the peers' days.
+            extras.streak = 0;
+            return;
+        }
+        let Some(ledger) = state.seeded().filter(|l| !sleep_today_archived(l, self.today)) else { return; };
+        if choices.habit && let Some(habit) =
+            self.habit(ledger, unsaved_today, &mut |month, out| stats.load_month(month, out).into())
+        {
+            extras.habit = habit;
+        }
+        if choices.week {
+            let mut import = CrossInkHistory::default();
+            let status = load_stats_imports(stats.store(), &mut CrossInkGlobalCopy::default(), &mut import).status;
+            let known = !status.is_error();
+            if known { self.larger_import(&mut import); }
+            let week = self.week(ledger, &import, known, extras.days, unsaved_today,
+                &mut |month, out| stats.load_month(month, out).into());
+            extras.week = true;
+            (extras.days, extras.streak) = (week.days, week.streak);
+        }
     }
 }
 

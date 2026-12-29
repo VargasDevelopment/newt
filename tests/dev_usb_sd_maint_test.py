@@ -106,7 +106,7 @@ class MaintPeer(module.ProtocolClient):
 
 def run_mode(peer, mode, **extra):
     args = SimpleNamespace(
-        mode=mode, expect_build=BUILD, actions=[], diagnostics=False, output=extra.get('output'),
+        mode=mode, expect_build=BUILD, actions=[], diagnostics=False, hub_state=False, output=extra.get('output'),
         listen=0, timeout=0.1, dir=extra.get('dir'), path=extra.get('path'), sha256=extra.get('sha256'),
     )
     return module.run_session(peer, args)
@@ -259,6 +259,9 @@ def cli_preflight_refusals():
             (['live', *base, '--dir', '.'], '--dir belongs to sd-ls only'),
             (['live', *base, '--path', 'Newt/State/newt-hub.nhr'], '--path belongs to sd-get and sd-rm only'),
             (['live', *base, '--sha256', digest], '--sha256 belongs to sd-rm only'),
+            (['sd-ls', *base, '--dir', 'Newt/State', '--hub-state'], 'sd-ls takes only'),
+            (['sd-get', *base, '--path', 'Newt/State/newt-hub.nhr', '--output', out, '--hub-state'], 'sd-get requires'),
+            (['sd-rm', *base, '--path', 'Newt/State/newt-hub.nhr', '--sha256', digest, '--hub-state'], 'sd-rm takes only'),
         ]
         for argv, expected in bad_invocations:
             res = subprocess.run([sys.executable, str(script), *argv], capture_output=True, text=True)
@@ -294,10 +297,13 @@ def negative_controls():
     else:
         raise AssertionError('newt-net.nrs accepted by validate_get_path')
 
-    # Control 3: Touching A4 sdmaint capability works too.
-    peer = MaintPeer({'Newt/State/newt-hub.nhr': b'ok'}, caps='press,status,frame,diag2,put,touch,sdmaint')
-    rep = run_mode(peer, 'sd-ls', dir='Newt/State')
-    assert 'error' not in rep and rep['sd_ls']['count'] == 1
+    # Control 3: Touching A4 sdmaint and combined hubstate capability strings work too.
+    for caps in ('press,status,frame,diag2,put,touch,sdmaint',
+                 'press,status,frame,diag2,put,sdmaint,hubstate',
+                 'press,status,frame,diag2,put,touch,sdmaint,hubstate'):
+        peer = MaintPeer({'Newt/State/newt-hub.nhr': b'ok'}, caps=caps)
+        rep = run_mode(peer, 'sd-ls', dir='Newt/State')
+        assert 'error' not in rep and rep['sd_ls']['count'] == 1, (caps, rep)
 
 
 def main():
