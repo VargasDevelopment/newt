@@ -53,7 +53,7 @@ pub(super) fn run(
     };
     let screen = match source {
         Source::Setup(_) => NetworkScreen::FinishJoin(&ready.credentials.origin),
-        Source::Code => NetworkScreen::Cancellable(FINISHING),
+        Source::Code => NetworkScreen::Cancellable(WAITING_MAIN_FINISH),
     };
     finish(ui, state, view, frame, sdk, events, &ready, delivery, screen)
 }
@@ -119,7 +119,7 @@ pub(super) fn run_with_code(
     credentials.grant = redeemed.grant;
     let attempt = exchange::Attempt { id: redeemed.attempt, began };
     let ready = finish_comparison(ui, state, view, frame, sdk, events, credentials, redeemed.collection, Some(attempt))?;
-    finish(ui, state, view, frame, sdk, events, &ready, None, NetworkScreen::Cancellable(FINISHING))
+    finish(ui, state, view, frame, sdk, events, &ready, None, NetworkScreen::Cancellable(WAITING_MAIN_FINISH))
 }
 
 #[inline(never)]
@@ -221,7 +221,8 @@ fn begin(
         }
     };
     if !newt_core::frame::INPUT_CAPS.touch_first() {
-        paint(ui, frame, WAITING_FOR_MAIN, false);
+        ui.with_hub_parts(events.control, |board, parts| parts.paint_hub_wait(board, frame, WAITING_FOR_MAIN, None))
+            .map_err(|_| NOT_READY)?;
     }
     finish_comparison(ui, state, view, frame, sdk, events, credentials, collection, None)
 }

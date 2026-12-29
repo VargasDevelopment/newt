@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import hub_preview
 from host_common import png_from_pbm
-from hub_loopback_fixture import JOIN, SETUP, request_boot
+from hub_loopback_fixture import JOIN, SETUP, STATS_WRITE, SYNC, request_boot
 from preview_driver import BACK, CONFIRM, DOWN, LEFT, RIGHT, UP, write_conf
 import rust_preview
 
@@ -41,6 +41,34 @@ FOOTERS = [
                 same.map_or([true, false, false, false], |same| [true, true, !same, same]));
             first
         })'''),
+    ('update_ui_hub.rs',
+     '        let buttons = if cancellable { SystemButtons::back_only(b"Back") } else { SystemButtons::none() };\n'
+     '        self.paint_hub_notice(board, logical, message, buttons, true, false, false, origin)',
+     '''        let buttons = if cancellable { SystemButtons::back_only(b"Back") } else { SystemButtons::none() };
+        let res = self.paint_hub_notice(board, logical, message, buttons, true, false, false, origin);
+        if res.is_ok() {
+            use core::fmt::Write;
+            use newt_system_ui::system_footer_shows;
+            assert_eq!([0, 1, 2, 3].map(|slot| system_footer_shows(Some(logical), slot)),
+                [cancellable, false, false, false]);
+            let _ = writeln!(self.log, "Hub online: back={cancellable} msg={}",
+                core::str::from_utf8(message).unwrap_or("invalid"));
+        }
+        res'''),
+    ('update_ui_hub.rs',
+     '        let buttons = SystemButtons::back_only(b"Back");\n'
+     '        self.paint_hub_notice(board, logical, message, buttons, false, false, true, origin)',
+     '''        let buttons = SystemButtons::back_only(b"Back");
+        let res = self.paint_hub_notice(board, logical, message, buttons, false, false, true, origin);
+        if res.is_ok() {
+            use core::fmt::Write;
+            use newt_system_ui::system_footer_shows;
+            assert_eq!([0, 1, 2, 3].map(|slot| system_footer_shows(Some(logical), slot)),
+                [true, false, false, false]);
+            let _ = writeln!(self.log, "Hub wait: back=true msg={}",
+                core::str::from_utf8(message).unwrap_or("invalid"));
+        }
+        res'''),
 ]
 
 EDITOR = [
@@ -250,10 +278,152 @@ def back_after_proof(server, fixed, world):
             join_log, requests = joined.result()
         assert add.CONNECTED in main_log, main_log
         assert "Setup couldn't be confirmed." in join_log and '/v1/pairing/cancel' not in requests, join_log
+        assert 'Hub wait: back=true msg=Now choose Add another Newt on your main Newt.' in join_log, join_log
+        assert 'Hub online: back=true msg=Waiting for your main Newt...' in join_log, join_log
+        assert 'msg=Finishing setup...' not in join_log, join_log
         # Choosing Same painted the confirmed comparison before the result.
         confirmed = join_log.find('Hub compare: confirmed true')
         assert -1 < confirmed < join_log.find("Hub Setup: Setup couldn't be confirmed."), join_log
-    print('PASS Back after possession proof reports unconfirmed setup')
+    print('PASS Back after possession proof reports unconfirmed setup (with X3 Back footer on Waiting for your main Newt...)')
+
+
+def reconnect_recovery(binary, server, scratch):
+    """Transient Wi-Fi timeouts/rejects and pre-request TLS connect failures
+    recover within bounded retries; exhausted retries report honest pending."""
+    faults = add.EdgeFaults()
+    faults.relay_pace = 0.05
+    with add.local_hub(server, scratch, faults) as (port, invite, _, device_grants):
+        main = scratch / 'main'
+        invite(add.setup_world(binary, main, port, 0x5a))
+        # setup_first: join 1=PREPARING, 2=claim, 3=finish_stats (20s DHCP no-address timeout -> retry recovers).
+        write_conf(main, {'wifi.join.fail_from': 3, 'wifi.join.fail_count': 1, 'wifi.join.fail_kind': 'no-address'})
+        log, reqs = add.hub_boot(binary, main, SETUP)
+        assert reqs == ['/v1/setup/first', *STATS_WRITE] and 'Hub Setup: Sync is on. This is your main Newt.' in log, (
+            'setup timeout retry failed', reqs, log)
+
+        def pair_with_fault(name, seed, conf):
+            joiner = scratch / name
+            invite(add.setup_world(binary, joiner, port, seed))
+            write_conf(main, conf)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pending = pool.submit(add.hub_boot, binary, joiner, SETUP, add.SAME)
+                add.wait_for_relay(joiner, pending)
+                m_log, m_reqs = add.hub_boot(binary, main, SETUP, add.SAME)
+                j_log, _ = pending.result()
+            return m_log, m_reqs, j_log
+
+        # Add 1: join 4=commit(stage+publish), 5=finish_stats (fail 2x -> recover on 3rd).
+        m1, r1, j1 = pair_with_fault('joiner1', 0xcd, {'wifi.join.fail_from': 5, 'wifi.join.fail_count': 2, 'wifi.join.fail_kind': 'failed'})
+        assert add.CONNECTED in m1 and add.CONNECTED in j1 and r1[-len(STATS_WRITE):] == STATS_WRITE, (r1, m1, j1)
+        # Add 2 (Role::Kept -> +1 ensure_kept): join 6=finish_stats fails all 3 -> honest pending, 0 stats HTTP.
+        m2, r2, j2 = pair_with_fault('joiner2', 0xac, {'wifi.join.fail_from': 6, 'wifi.join.fail_count': 3})
+        assert "Hub Setup: Your Newts are connected. Stats couldn't be confirmed." in m2, (r2, m2)
+        assert '/v1/record/read' not in r2 and '/v1/record/cas' not in r2 and add.CONNECTED in j2 and device_grants() == 3, (r2, j2)
+        # Add 3: transient drop on commit itself (join 5 after ensure_kept) recovers with 1 commit + stats.
+        m3, r3, j3 = pair_with_fault('joiner3', 0x83, {'wifi.join.fail_from': 5, 'wifi.join.fail_count': 1})
+        assert add.CONNECTED in m3 and add.CONNECTED in j3 and r3.count('/v1/roster/commit') == 1 and r3[-len(STATS_WRITE):] == STATS_WRITE, (
+            'commit retry failed', r3, m3)
+        write_conf(main, {'wifi.join.fail_from': 0, 'wifi.join.fail_count': 0})
+        assert 'Newt Hub sync: Ok(Desk(Done(Current)))' in add.hub_boot(binary, main, SYNC)[0]
+
+    # Pre-request TLS connect failure in finish_stats (connect #1=/v1/setup/first, #2=finish_stats) recovers.
+    tls_dir = scratch / 'tls-connect'
+    tls_dir.mkdir()
+    with add.local_hub(server, tls_dir, add.EdgeFaults()) as (port2, invite2, _, _):
+        main2 = tls_dir / 'main'
+        invite2(add.setup_world(binary, main2, port2, 0x33))
+        write_conf(main2, {'hub.connect.fail_from': 2, 'hub.connect.fail_count': 1})
+        log2, reqs2 = add.hub_boot(binary, main2, SETUP)
+        assert reqs2 == ['/v1/setup/first', *STATS_WRITE] and 'Hub Setup: Sync is on. This is your main Newt.' in log2, (
+            'pre-request TLS connect retry failed', reqs2, log2)
+
+
+def reconnect_controls(server, fixed, scratch):
+    world = scratch / 'reconnect-pass'
+    world.mkdir()
+    reconnect_recovery(fixed, server, world)
+    print('PASS back-to-back Wi-Fi timeout/reject and pre-request TLS connect recovery')
+    controls = [
+        ('setup timeout retry failed',
+         [('hub_bootstrap.rs', 'const RECONNECT_ATTEMPTS: usize = 3;', 'const RECONNECT_ATTEMPTS: usize = 1;')]),
+        ('commit retry failed', [
+            ('hub_add.rs',
+             'let pass = network_reconnect(ui, state, view, frame, sdk, events, &mut |board, frame, joined, _, duty, facts| {',
+             'let pass = network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, duty, facts| {'),
+            ('hub_add.rs', 'Err(err) => { committed = Err(err); return err != NO_ENTROPY; }', 'Err(err) => { committed = Err(err); return; }'),
+            ('hub_add.rs', 'Err(err) if err == NO_ENTROPY => { committed = Err(err); return false; }', 'Err(err) if err == NO_ENTROPY => Err(err),'),
+            ('hub_add.rs', '        true\n    });', '    });'),
+        ]),
+        ('pre-request TLS connect retry failed', [(
+            'hub_bootstrap.rs',
+            'Err(HubFailure::Connect | HubFailure::Closed | HubFailure::Deadline | HubFailure::Transport)\n                if !offered => false,',
+            'Err(HubFailure::Connect | HubFailure::Closed | HubFailure::Deadline | HubFailure::Transport)\n                if false => false,',
+        )]),
+    ]
+    for index, (witness, edits) in enumerate(controls):
+        control_bin = rust_preview.control([*add.OBSERVERS, *edits], optimize=False)
+        cworld = scratch / f'reconnect-control-{index}'
+        cworld.mkdir()
+        try:
+            reconnect_recovery(control_bin, server, cworld)
+        except AssertionError as error:
+            assert witness in str(error), f'unexpected failure for reconnect control {index}: {error}'
+            print(f'PASS reconnect control ({witness})')
+        else:
+            raise AssertionError(f'reconnect control ({witness}) was not caught')
+    mid_commit_drop_control(server, scratch)
+
+
+def mid_commit_drop_control(server, scratch):
+    """A link drop (NO_ENTROPY) between build_and_stage and publish retries
+    only publish on a fresh Wi-Fi join without re-staging."""
+    inject = [
+        *add.OBSERVERS,
+        ('hub_add.rs',
+         'let mut staged: Option<(Hash, Hash)> = None;',
+         'let mut staged: Option<(Hash, Hash)> = None;\n    let mut builds = 0u32;\n    let mut drop_once = true;'),
+        ('hub_add.rs',
+         'Ok(built) => { staged = Some(built); built }',
+         'Ok(built) => { builds += 1; staged = Some(built); built }'),
+        ('hub_add.rs',
+         'committed = match exchange::publish(board, frame, joined, duty, facts, identity, publication) {',
+         'let res = if core::mem::take(&mut drop_once) { Err(NO_ENTROPY) } else { exchange::publish(board, frame, joined, duty, facts, identity, publication) };\n'
+         '        committed = match res {'),
+        ('hub_add.rs',
+         'let head = committed.map_err(map_err)?;',
+         '{ use core::fmt::Write; let _ = writeln!(ui.bus.log, "Hub commit builds={builds}"); }\n'
+         '    let head = committed.map_err(map_err)?;'),
+    ]
+
+    def run_once(binary, directory):
+        directory.mkdir()
+        faults = add.EdgeFaults()
+        faults.relay_pace = 0.05
+        with add.local_hub(server, directory, faults) as (port, invite, _, _):
+            main, joiner = seed_peers(binary, directory, port, invite)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pending = pool.submit(add.hub_boot, binary, joiner, SETUP, add.SAME)
+                add.wait_for_relay(joiner, pending)
+                m_log, m_reqs = add.hub_boot(binary, main, SETUP, add.SAME)
+                j_log, _ = pending.result()
+        assert add.CONNECTED in m_log and add.CONNECTED in j_log, ('mid-commit drop retry failed', m_log, j_log)
+        assert 'Hub commit builds=1' in m_log and m_reqs.count('/v1/roster/commit') == 1, (m_log, m_reqs)
+
+    run_once(rust_preview.control(inject, optimize=False), scratch / 'mid-commit-pass')
+    print('PASS mid-commit link drop retries publish once without re-staging')
+    broken = rust_preview.control([
+        *inject,
+        ('hub_add.rs',
+         'Err(err) if err == NO_ENTROPY => { committed = Err(err); return false; }',
+         'Err(err) if err == NO_ENTROPY => Err(err),'),
+    ], optimize=False)
+    try:
+        run_once(broken, scratch / 'mid-commit-control')
+    except AssertionError as error:
+        assert 'mid-commit drop retry failed' in str(error), error
+        print('PASS reconnect control (mid-commit drop retry failed)')
+    else:
+        raise AssertionError('mid-commit drop control was not caught')
 
 
 SYNC_SETTINGS = ('update_ui_hub.rs', '    pub(crate) fn paint_hub_setup',
@@ -352,6 +522,7 @@ def main():
         for step in (10, 11):
             enrollment_write(server, fixed, scratch / f'lost-step-{step}-reply', step)
         back_after_proof(server, fixed, scratch / 'back-after-proof')
+        reconnect_controls(server, fixed, scratch)
     print('PASS Hub pairing controls')
 
 

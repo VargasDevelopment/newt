@@ -15,7 +15,7 @@
 #include <string.h>
 
 static uint8_t fenced, logs_silenced, wifi_started;
-static unsigned scans, ps_off_calls;
+static unsigned scans, ps_off_calls, joins;
 static struct { char name[33]; int32_t rssi; uint8_t open; } heard[16];
 static unsigned heard_count, heard_next;
 
@@ -134,11 +134,19 @@ void newt_wifi_join_wipe_config(void *scope) { (void)scope; }
  * (wrong password), 201 NO_AP_FOUND, 2 AUTH_EXPIRE (other failure). A timeout
  * never addresses, so the firmware waits out its own 20 s on the host clock. */
 int32_t newt_wifi_connect(void) {
+    joins++;
     if (preview_conf_is("wifi.trace_ps", "1")) {
         FILE *f = fopen(preview_path("wifi-ps.txt"), "w");
         if (f) { fprintf(f, "ps_off_before_connect=%u\n", ps_off_calls); fclose(f); }
     }
     preview_freeze_at("wifi.join");
+    long fail_from = preview_conf_long("wifi.join.fail_from", 0);
+    long fail_count = preview_conf_long("wifi.join.fail_count", 0);
+    if (fail_from > 0 && fail_count > 0 && (long)joins >= fail_from && (long)joins < fail_from + fail_count) {
+        if (preview_conf_is("wifi.join.fail_kind", "no-address")) join.connected = 1;
+        else join.reason = 2;
+        return 0;
+    }
     const char *outcome = preview_conf("wifi.join");
     if (!outcome || strcmp(outcome, "connected") == 0) { join.connected = join.addressed = 1; }
     else if (strcmp(outcome, "wrong-password") == 0) join.reason = 15;

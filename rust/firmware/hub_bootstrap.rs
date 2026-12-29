@@ -46,6 +46,8 @@ const CONNECTING_WIFI: &[u8] = b"Connecting to Wi-Fi...";
 const CONTACTING_HUB: &[u8] = b"Contacting Newt Hub...";
 const CONNECTING_MAIN: &[u8] = b"Connecting to your main Newt...";
 const WAITING_FOR_MAIN: &[u8] = b"Now choose Add another Newt on your main Newt.";
+const WAITING_MAIN_FINISH: &[u8] = b"Waiting for your main Newt...";
+const WAITING_OTHER_FINISH: &[u8] = b"Waiting for the other Newt...";
 const FINISHING: &[u8] = b"Finishing setup...";
 const DIFFERENT: &[u8] = b"The numbers didn't match. Try pairing again.";
 const CANCELLING: &[u8] = b"Cancelling pairing...";
@@ -203,8 +205,10 @@ fn finish_stats(
     let (credentials, suite) = saved_credentials_with_suite(state, &mut ui.bus.board, pending)?;
     if suite < Suite::V2 { return Ok(success); }
     let mut confirmed = false;
-    network(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, frame, joined, _, duty, facts| {
+    network_reconnect(ui, state, view, frame, sdk, events, &mut |board, frame, joined, _, duty, facts| {
+        let mut offered = false;
         let result = cutover::online(board, frame, joined, duty, &credentials, |link, io, room, _, entropy| {
+            offered = true;
             let mut native = io.port();
             let mut card = Card {
                 native: &mut native, facts, state: FIRMWARE_STATE, lost: newt_native_io::close_lost,
@@ -212,7 +216,14 @@ fn finish_stats(
             };
             maintain_directory::<_, _, SdkP256, _>(link, &mut card, &credentials, room, entropy).ok()
         });
-        confirmed = matches!(result, Ok(Some(())));
+        match result {
+            Ok(Some(())) => { confirmed = true; true }
+            // Retry only if entropy or TCP/TLS connect failed before any HTTP request was offered.
+            Ok(None) if !offered => false,
+            Err(HubFailure::Connect | HubFailure::Closed | HubFailure::Deadline | HubFailure::Transport)
+                if !offered => false,
+            _ => true,
+        }
     }).map_err(|_| pending)?;
     if confirmed { Ok(success) } else { Err(pending) }
 }
@@ -468,7 +479,7 @@ fn compare_pair(
     };
     let mut proofs = Err(WIFI_FAILED);
     // The confirmed comparison stays up while this waits on the other reader.
-    network(ui, state, view, frame, sdk, events, NetworkScreen::KeepCancellable(FINISHING), &mut |board, frame, joined, cancelled, duty, _| {
+    network(ui, state, view, frame, sdk, events, NetworkScreen::KeepCancellable(WAITING_OTHER_FINISH), &mut |board, frame, joined, cancelled, duty, _| {
         proofs = (|| {
             let proofs = exchange::confirm(board, frame, joined, duty, identity, &mut compared, role, cancelled)?;
             let mut entropy = hub_entropy::open(joined).map_err(|_| NO_ENTROPY)?;
@@ -537,6 +548,39 @@ enum NetworkScreen<'a> {
     KeepCancellable(&'a [u8]),
 }
 
+const RECONNECT_ATTEMPTS: usize = 3;
+const RECONNECT_BACKOFF_MS: u32 = 500;
+// Exceeds one 20 s `JOIN_TIMEOUT_MS` so a single DHCP/join timeout still gets
+// one retry, while two consecutive timeouts stop cleanly.
+const RECONNECT_BUDGET_MS: u32 = 25_000;
+
+/// Bounded retry for a non-cancellable Wi-Fi join immediately after another
+/// join tore down. Holds the current screen (`NetworkScreen::Keep`) and retries
+/// only while `work` has not marked the pass done (either `JoinDuty::Online`
+/// never ran or `work` returned `false` before offering any HTTP request) and
+/// `network_ui` left the radio cleanly off.
+#[inline(never)]
+fn network_reconnect(
+    ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
+    sdk: &mut Sdk, events: &mut Events<'_, '_>,
+    work: &mut dyn FnMut(&mut Board<'_>, &mut Frame, &mut dyn OnlinePorts, &dyn Fn() -> Option<Interruption>, &HubDuty<'_>, &mut newt_native_storage::reading_state::StateFacts) -> bool,
+) -> SetupResult<()> {
+    let began = ui.bus.board.millis();
+    for attempt in 0..RECONNECT_ATTEMPTS {
+        if attempt > 0 {
+            app_power::delay_ms(RECONNECT_BACKOFF_MS << (attempt - 1));
+        }
+        let mut done = false;
+        network_ui(ui, state, view, frame, sdk, events, NetworkScreen::Keep, &mut |board, _, frame, joined, cancelled, duty, facts| {
+            done = work(board, frame, joined, cancelled, duty, facts);
+        })?;
+        if done || ui.bus.board.millis().wrapping_sub(began) >= RECONNECT_BUDGET_MS {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 #[inline(never)]
 fn network(
     ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, frame: &mut Frame,
@@ -565,8 +609,8 @@ fn network_ui(
         NetworkScreen::KeepCancellable(message) if touch_first && !ui.publishes_hub_back() => (Some(message), None, None),
         NetworkScreen::Status(message) | NetworkScreen::Cancellable(message) => (None, Some(message), None),
         NetworkScreen::Contact(origin) => (None, Some(CONTACTING_HUB), Some(origin)),
-        NetworkScreen::FinishJoin(origin) if touch_first => (Some(FINISHING), None, Some(origin)),
-        NetworkScreen::FinishJoin(origin) => (None, Some(FINISHING), Some(origin)),
+        NetworkScreen::FinishJoin(origin) if touch_first => (Some(WAITING_MAIN_FINISH), None, Some(origin)),
+        NetworkScreen::FinishJoin(origin) => (None, Some(WAITING_MAIN_FINISH), Some(origin)),
         NetworkScreen::Keep | NetworkScreen::KeepCancellable(_) => (None, None, None),
     };
     if progress.is_some() {
@@ -578,6 +622,7 @@ fn network_ui(
     }
     let floor = state.hub_floor();
     let hub_duty = HubDuty::new(floor.as_ref());
+    let cancellable = matches!(screen, NetworkScreen::Cancellable(_) | NetworkScreen::FinishJoin(_));
     let private = newt_device_ui::update::update_frame_private(view);
     let report = ui.with_parts(|board, parts| sdk.with_join(|ports| {
         hub_entropy::join(&network, &mut view.password, ports, &mut |joined, duty| match duty {
@@ -591,7 +636,7 @@ fn network_ui(
             JoinDuty::Online => {
                 // This paint finishes before online work can lend the frame to TLS.
                 if let Some(message) = progress
-                    && parts.paint_hub_online(board, frame, message, origin).is_err()
+                    && parts.paint_hub_online(board, frame, message, origin, cancellable).is_err()
                 {
                     app_power::stop();
                 }

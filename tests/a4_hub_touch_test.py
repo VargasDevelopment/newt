@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Raw A4 touch through the firmware's Hub screens and disposable loopback."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import re
 import shutil
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -523,6 +526,22 @@ def cancel_waits(world, *, negative_controls):
         assert "Fixture wait: Pairing cancelled." in serial, serial
     print("PASS A4 Hub address on contact and enrollment, with Back and Home during enrollment", flush=True)
 
+    # Main's non-cancellable commit screen publishes no Back target.
+    main_finish = rust_preview.control([(
+        COMPARE_ENTRY[0], COMPARE_ENTRY[1],
+        '''    if ui.generation() < u32::MAX {
+        use core::fmt::Write;
+        paint(ui, frame, FINISHING, false);
+        let back = ui.publishes_hub_back();
+        let _ = writeln!(ui.bus.log, "Fixture parity: main back={back}");
+        update_mode::leave(ui, view, Some(frame), sdk, events, "Newt");
+    }
+    let status = state.hub_status(&mut ui.bus.board);
+    let main''',
+    )], a4=True)
+    assert "Fixture parity: main back=false" in tap_wait(main_finish, JOIN, BACK)
+    print("PASS A4 Main Finishing setup publishes no Back target", flush=True)
+
     if negative_controls:
         inert = rust_preview.control([WAIT_ENTRY, (
             "update_ui_hub.rs", '        let buttons = SystemButtons::back_only(b"Back");',
@@ -552,6 +571,155 @@ def cancel_waits(world, *, negative_controls):
         serial = tap_wait(stale, SETUP, BACK)
         assert "Fixture wait: Pairing timed out." in serial, serial
         print("PASS A4 stale pairing-wait generation negative control", flush=True)
+
+
+PAIRING_OBSERVERS = [
+    ("update_ui_hub.rs",
+     "    pub(crate) fn paint_hub_setup(&mut self, board: &mut Board<'_>, logical: &mut Frame, message: &[u8], done: bool) -> Result<(), Error> {\n",
+     """    pub(crate) fn paint_hub_setup(&mut self, board: &mut Board<'_>, logical: &mut Frame, message: &[u8], done: bool) -> Result<(), Error> {
+        {
+            use core::fmt::Write;
+            let _ = writeln!(self.log, "Fixture screen: setup back={} msg={}", done, core::str::from_utf8(message).unwrap_or("invalid"));
+        }
+"""),
+    ("update_ui_hub.rs",
+     "    pub(crate) fn paint_hub_wait(&mut self, board: &mut Board<'_>, logical: &mut Frame,\n        message: &[u8], origin: Option<&Origin>,\n    ) -> Result<(), Error> {\n",
+     """    pub(crate) fn paint_hub_wait(&mut self, board: &mut Board<'_>, logical: &mut Frame,
+        message: &[u8], origin: Option<&Origin>,
+    ) -> Result<(), Error> {
+        {
+            use core::fmt::Write;
+            let _ = writeln!(self.log, "Fixture screen: wait back=true origin={} msg={}",
+                origin.is_some(), core::str::from_utf8(message).unwrap_or("invalid"));
+        }
+"""),
+    ("hub_pair_code.rs",
+     "pub(super) fn show(ui: &mut ModeUi<'_>, frame: &mut Frame, control: &newt_input_policy::UiControl<'_>, code: u32) -> SetupResult<()> {\n",
+     """pub(super) fn show(ui: &mut ModeUi<'_>, frame: &mut Frame, control: &newt_input_policy::UiControl<'_>, code: u32) -> SetupResult<()> {
+    {
+        use core::fmt::Write;
+        let _ = writeln!(ui.bus.log, "Fixture code: {code:06}");
+    }
+"""),
+]
+
+
+def pairing_role_reversal_parity(hub_server, scratch, *, negative_controls):
+    """Verify A4 touch-first pairing copy and < Back parity across both roles
+    (Peer A main + Peer B joiner, and reversed Peer B main + Peer A joiner)
+    for file-based Join and code-pairing over a disposable loopback Hub."""
+
+    def pair_once(binary, pair_dir, *, use_code, seeds=(0x5a, 0xcd)):
+        pair_dir.mkdir(parents=True, exist_ok=True)
+        with local_hub(hub_server, pair_dir) as (upstream, invite, db):
+            with relay(upstream, pair_dir / "ca.pem", db) as (port, _, _, _):
+                peer_main = pair_dir / "main"
+                peer_join = pair_dir / "joiner"
+                for peer, seed in ((peer_main, seeds[0]), (peer_join, seeds[1])):
+                    peer.mkdir()
+                    write_a4_world(peer, binary=binary, with_network=True)
+                    preview_driver.write_conf(peer, {
+                        "hub.reply": "accepted", "hub.port": port, "hub.radio_seed": seed,
+                        "idle.settle_ms": 610_001, "press.settle_ms": 120_000,
+                        "script.next-press-after": 1, "script.next-press-ms": 4_000,
+                    })
+                setup_main = peer_main / "card/Newt/Sync/newt-sync.txt"
+                setup_main.parent.mkdir(exist_ok=True)
+                invite(setup_main)
+                request_boot(peer_main, SETUP, a4=True)
+                reason, _ = rust_preview.boot(binary, peer_main, [], "software")
+                init_log = (peer_main / "serial.log").read_text()
+                assert reason == "restart" and "Sync is on." in init_log, (reason, init_log)
+
+                same_tap = panel_tap(*COMPARE_SAME)
+                if not use_code:
+                    setup_join = peer_join / "card/Newt/Sync/newt-sync.txt"
+                    setup_join.parent.mkdir(exist_ok=True)
+                    invite(setup_join)
+
+                def run_peer(world, request, touches):
+                    for name in ("serial.log", "hub-requests.txt"):
+                        (world / name).unlink(missing_ok=True)
+                    (world / "touch.txt").write_text("".join(f"{x} {y} {ms}\n" for x, y, ms in touches))
+                    request_boot(world, request, a4=True)
+                    reason, rest = rust_preview.boot(binary, world, list(range(10, 10 + len(touches))), "software")
+                    assert reason == "restart" and not rest, (reason, rest, (world / "serial.log").read_text())
+                    return (world / "serial.log").read_text()
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    if use_code:
+                        main_future = pool.submit(run_peer, peer_main, SETUP, [same_tap])
+                        limit = time.monotonic() + 15
+                        code = None
+                        while time.monotonic() < limit:
+                            log_path = peer_main / "serial.log"
+                            if log_path.exists():
+                                m = re.search(r"Fixture code: (\d{6})", log_path.read_text())
+                                if m:
+                                    code = m.group(1)
+                                    break
+                            assert not main_future.done(), (peer_main / "serial.log").read_text()
+                            time.sleep(0.01)
+                        assert code is not None, "main did not emit pairing code"
+                        preview_driver.write_conf(peer_join, {
+                            "press.settle_ms": 50, "script.next-press-after": 7, "script.next-press-ms": 120_000,
+                        })
+                        join_taps = [*(KEY_TAP[int(d)] for d in code), KEY_TAP["done"], same_tap]
+                        join_log = run_peer(peer_join, JOIN, join_taps)
+                        main_log = main_future.result()
+                    else:
+                        join_future = pool.submit(run_peer, peer_join, SETUP, [same_tap])
+                        limit = time.monotonic() + 15
+                        while not (peer_join / "hub-requests.txt").exists() or "/v1/pairing/relay" not in (peer_join / "hub-requests.txt").read_text():
+                            assert time.monotonic() < limit and not join_future.done(), (peer_join / "serial.log").read_text()
+                            time.sleep(0.01)
+                        main_log = run_peer(peer_main, SETUP, [same_tap])
+                        join_log = join_future.result()
+
+                assert "Your Newts are connected." in main_log and "Your Newts are connected." in join_log, (main_log, join_log)
+                assert "Fixture screen: setup back=false msg=Finishing setup..." in main_log, (
+                    "missing main Finishing setup without Back", main_log)
+                assert not any("back=true" in line and "Finishing setup..." in line for line in main_log.splitlines()), (
+                    "unexpected Back on main Finishing setup", main_log)
+                expected_origin = "false" if use_code else "true"
+                assert f"Fixture screen: wait back=true origin={expected_origin} msg=Waiting for your main Newt..." in join_log, (
+                    "missing joiner Waiting for your main Newt copy", join_log)
+                assert "msg=Finishing setup..." not in join_log, (
+                    "unexpected Finishing setup copy on joiner", join_log)
+
+    observed = rust_preview.control(PAIRING_OBSERVERS, a4=True)
+    # Verify both file-based Join and code-pairing across role-reversed A4 peers.
+    for label, use_code, seeds in (
+        ("file-a-main-b-join", False, (0x5a, 0xcd)),
+        ("file-b-main-a-join", False, (0xcd, 0x5a)),
+        ("code-a-main-b-join", True, (0x5a, 0xcd)),
+        ("code-b-main-a-join", True, (0xcd, 0x5a)),
+    ):
+        pair_once(observed, scratch / label, use_code=use_code, seeds=seeds)
+    print("PASS A4 role-reversed file and code pairing keep Finishing (no Back) on main and Waiting (with Back) on joiner", flush=True)
+
+    if negative_controls:
+        for label, use_code, edit in (
+            ("FinishJoin", False, (
+                "hub_bootstrap.rs",
+                "NetworkScreen::FinishJoin(origin) if touch_first => (Some(WAITING_MAIN_FINISH), None, Some(origin)),",
+                "NetworkScreen::FinishJoin(origin) if touch_first => (Some(FINISHING), None, Some(origin)),",
+            )),
+            ("code-join", True, (
+                "hub_join_setup.rs",
+                "finish(ui, state, view, frame, sdk, events, &ready, None, NetworkScreen::Cancellable(WAITING_MAIN_FINISH))",
+                "finish(ui, state, view, frame, sdk, events, &ready, None, NetworkScreen::Cancellable(FINISHING))",
+            )),
+        ):
+            reverted = rust_preview.control([*PAIRING_OBSERVERS, edit], a4=True)
+            try:
+                pair_once(reverted, scratch / f"control-{label}", use_code=use_code)
+            except AssertionError as error:
+                assert "missing joiner Waiting for your main Newt copy" in str(error), (
+                    f"negative control {label} failed for unexpected reason: {error}")
+                print(f"PASS A4 pairing parity negative control: reverting {label} copy to Finishing setup is caught", flush=True)
+            else:
+                raise AssertionError(f"negative control reverting {label} copy was not caught")
 
 
 def main():
@@ -599,6 +767,8 @@ def main():
                         assert "Newt Hub boot: status active" not in serial, "restore control missed"
                         print("PASS A4 cold restore removal control", flush=True)
                     guarded_cold_boot(firmware, loopback, options, routes)
+            pairing_role_reversal_parity(args.hub_server.resolve(strict=True), scratch / "role-parity",
+                                         negative_controls=args.negative_controls)
 
 
 if __name__ == "__main__":
