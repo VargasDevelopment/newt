@@ -264,7 +264,8 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
     }
 
     /// Read one chunk of the card's own archives into `SUM`. A damaged or
-    /// missing month has nothing to publish. False: the card cannot say now.
+    /// missing month has nothing to publish. Any month between the first and
+    /// the last may have had no reading. False: the card cannot say now.
     #[inline(never)]
     fn local(&mut self, chunk: u8) -> bool {
         let Work { ledger, months, whole, .. } = &mut *self.work;
@@ -274,11 +275,14 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
             let number = month.month;
             if number == ledger.month().month {
                 *month = *ledger.month();
-            } else if (ledger.oldest_month()..=ledger.newest_month()).contains(&number) {
+                continue;
+            }
+            let (oldest, newest) = (ledger.oldest_month(), ledger.newest_month());
+            if (oldest..=newest).contains(&number) {
                 match hub_stats::load_month(self.card.native, self.card.facts, number, &mut self.room.reply[..], month) {
                     StatsLoad::Loaded => {}
                     load @ (StatsLoad::Absent | StatsLoad::Corrupt) => {
-                        *whole &= load == StatsLoad::Absent;
+                        *whole &= load == StatsLoad::Absent && number != oldest && number != newest;
                         *month = empty_stats_month(number);
                     }
                     StatsLoad::Unsupported | StatsLoad::Unavailable => return false,

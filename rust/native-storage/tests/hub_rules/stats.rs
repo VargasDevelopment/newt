@@ -477,7 +477,9 @@ fn peer_reading_survives_eviction_and_repeat_sync() {
     assert_eq!(peer.pass(&mut hub, None), UNSENT);
     assert_eq!(display(&mut peer), Some([126_580, 5354]), "changed the shared directory");
     for _ in 0..2 {
-        assert_eq!(main.pass(&mut hub, None), UNSENT);
+        let mut report = hub_one_book::PassReport::default();
+        assert_eq!(main.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT);
+        assert!(!report.history, "another Newt's reading hid reading that never reached the Hub");
         main.boot();
         assert_eq!(display(&mut main), Some([126_898, 5360]), "peer reading lost to eviction");
     }

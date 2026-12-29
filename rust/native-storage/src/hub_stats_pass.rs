@@ -73,11 +73,11 @@ fn validate(bytes: &Bucket) -> Option<()> {
     Some(())
 }
 
-/// Raise the shared totals to the card's own. False: the card holds counts
-/// that could not be read, and the rest is there.
+/// Raise the shared totals to the card's own. False: the card holds an
+/// import that could not be read, and the rest is there.
 fn merge<N: Native>(card: &mut Card<'_, N>, lineage: &Lineage, bytes: &mut Bucket, history: bool) -> Option<bool> {
     let local = hub_stats::local(card.native, card.facts)?;
-    let (imported, mut whole) = hub_stats::imports(card.native, card.facts);
+    let (imported, whole) = hub_stats::imports(card.native, card.facts);
     if card.facts.barrier_owed() { return None; }
     absorb(&mut bytes[40..48], pack::read(card.native, lineage.legacy())?);
     absorb(&mut bytes[48..56], imported);
@@ -90,8 +90,6 @@ fn merge<N: Native>(card: &mut Card<'_, N>, lineage: &Lineage, bytes: &mut Bucke
             && let Some(end) = pack::read(card.native, &handoff.to)
         {
             publish(bytes, handoff.from.origin(), start, end, false)?;
-        } else {
-            whole = false;
         }
     }
     let fence = pack::read(card.native, lineage.fence())?;
@@ -106,6 +104,8 @@ struct Place {
     me: Option<usize>,
     /// The other rows whose reading this card may already hold, one bit each.
     inside: u32,
+    /// The directory lacks some of this card's reading.
+    short: bool,
 }
 
 // Membership and Sync project the same confirmed directory. A card's fence
@@ -133,6 +133,7 @@ fn project(bytes: &Bucket, origin: Origin, fence: Counts, mut overlap: impl FnMu
             if id == origin { through[i] = fence[i].saturating_add(value); }
         }
     }
+    place.short = (0..2).any(|i| own[i] < through[i]);
     // Without peer reading, leave an incomplete directory for load_view
     // to reject so All time keeps its local label.
     let native = if peers == [0; 2] { own } else {
@@ -301,7 +302,7 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
         let (view, place) = project(room.turn.bucket, lineage.origin(), fence.counts, |id| {
             hub_stats::overlap(card.native, lineage, id, fence, &mut whole)
         });
-        whole &= view.complete();
+        whole &= !place.short;
         hub_stats::cache(card.native, card.facts, &head.head, lineage, view, room.roster.sector)
             .ok_or(Outcome::Unconfirmed)?;
         if history { history::update(link, card, stored, sign, head, lineage, place, room)?; }

@@ -439,7 +439,7 @@ impl Newt {
             native: &mut self.card.fat,
             facts: &mut self.card.facts,
             state: STATE,
-            lost: || false,
+            lost: card::close_lost,
             #[cfg(feature = "hub-adoption-bench")] after_rotation_sector: &mut || {},
         };
         let mut frame = vec![0xff; newt_core::frame::FRAME_BYTES];

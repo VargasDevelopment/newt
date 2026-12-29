@@ -408,9 +408,9 @@ pub fn run_reported_deferred<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
                 Turn::Done(Ended::Current | Ended::Unsent | Ended::Waiting | Ended::WaitingOld) => {
                     // Its directory cannot authorize a position, so a failed
                     // Stats update leaves the place settled. The report says
-                    // so, and the next Sync tries again.
+                    // so, also for a card lost there, and the next Sync tries
+                    // again.
                     report.history = stats::update(link, card, stored, &mut sign, &head, room, stats::Purpose::Sync).is_ok();
-                    if (card.lost)() { return Outcome::CardLost; }
                     return Outcome::Desk(turn);
                 }
                 turn => return Outcome::Desk(turn),

@@ -548,11 +548,16 @@ fn history_the_card_cannot_read_is_not_reported_synced() {
     let import = |reader: &mut Newt, namespace: &str| import_record(reader, namespace, b"bad");
     let flip = |reader: &mut Newt, name: String| reader.card.model.files.get_mut(&name).expect(&name).durable[20] ^= 1;
     type Damage<'a> = &'a dyn Fn(&mut Newt);
-    let cases: [(&str, Damage<'_>); 4] = [
+    let cases: [(&str, Damage<'_>); 5] = [
         ("CrossPoint import", &|reader| import(reader, crosspoint_import::NAMESPACE)),
         ("CrossInk import", &|reader| import(reader, CROSS_INK_NAMESPACE)),
         ("hand-off", &|reader| flip(reader, format!("{FIRMWARE_STATS}/sy0202020202020.bin"))),
         ("month", &|reader| flip(reader, format!("{FIRMWARE_STATS}/{}.nrs", month.as_str()))),
+        // Its reading is in the totals, so it is no month without reading.
+        ("missing first month", &|reader| {
+            let first = format!("{FIRMWARE_STATS}/{}.nrs", stats_month_namespace(DECEMBER - 11).as_str());
+            reader.card.model.files.remove(&first).expect(&first);
+        }),
     ];
     for (name, damage) in cases {
         let mut hub = hub_of_two();
@@ -628,6 +633,27 @@ fn fail_each_read(beside: bool, lane: usize, lanes: usize) {
             }
         }
     }
+}
+
+/// The place is settled before the reading history starts.
+#[test]
+fn a_card_lost_during_history_keeps_the_place_confirmed() {
+    use model::{Effect, Fault, Op};
+    let mut hub = hub_of_two();
+    let mut main = Newt::new(&hub, 1);
+    read(&mut main, &months(SEASON, NIGHT), 12, 3);
+    mount(&mut main, 1).unwrap();
+    let (mut last, mut lost) = (Newt::new(&hub, 1), Newt::new(&hub, 1));
+    for reader in [&mut last, &mut lost] { copy_card(&main, reader); }
+    let before = (hub.stats.clone(), hub.history.clone());
+    sync(&mut last, &mut hub);
+    (hub.stats, hub.history) = before;
+    let closes = last.card.model.trace.iter().filter(|line| line.starts_with("close ")).count() as u32;
+    lost.card.model.faults.push(Fault::new(Op::Close, closes, 1, Effect::Errno("EIO"), 0));
+    let mut report = PassReport::default();
+    assert_eq!(lost.pass_reported(&mut hub, None, &mut || 0, &mut report), UNSENT, "the settled place was dropped");
+    assert!(card::close_lost(), "the lost close came after the pass");
+    assert!(!report.history);
 }
 
 /// A book marked finished before any reading is counted has no row yet.

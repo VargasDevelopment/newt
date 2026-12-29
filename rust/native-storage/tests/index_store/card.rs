@@ -3,7 +3,12 @@
 use super::{model, ROOT};
 use model::Model;
 use newt_native_storage::*;
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap};
+
+thread_local!(static CLOSE_LOST: Cell<bool> = const { Cell::new(false) });
+/// As the firmware's latch: a close failed since this thread's last boot.
+#[allow(dead_code)]
+pub(super) fn close_lost() -> bool { CLOSE_LOST.get() }
 
 /// The FAT model plus what it lacks: file times for eviction order, a count
 /// of open files for the card's small descriptor budget, the most files the
@@ -42,6 +47,7 @@ impl Card {
     /// Boot again on what was durable at the cut.
     pub(super) fn boot(&mut self) {
         (self.armed, self.off, self.open) = (false, false, 0);
+        CLOSE_LOST.set(false);
         self.model.power();
     }
 }
@@ -64,7 +70,7 @@ impl Native for Card {
         Ok(fd)
     }
     fn close(&mut self, fd: i32) -> Result<()> {
-        self.live(|m| m.close(fd))?;
+        self.live(|m| m.close(fd)).inspect_err(|_| CLOSE_LOST.set(true))?;
         self.open -= 1;
         Ok(())
     }
