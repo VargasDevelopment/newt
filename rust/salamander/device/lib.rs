@@ -28,6 +28,20 @@ pub struct Display {
     pub native_height: usize,
 }
 
+/// Eligibility alone does not establish that a network session ended cleanly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetworkIsolation {
+    SeparateBootOnly,
+    InProcessEligible,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WifiMemoryPolicy {
+    /// Reading takes the SDK's static Wi-Fi range for the rest of the boot.
+    pub lends_static_ram: bool,
+    pub isolation: NetworkIsolation,
+}
+
 /// A half-open virtual address window (`start..end`) mapped directly from flash.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AddressRange {
@@ -69,15 +83,44 @@ impl AppImage {
     }
 }
 
-const fn validate(display: Display, screen: Screen, input: InputCaps, image: AppImage) {
+const fn validate(profile: TargetProfile) {
+    let TargetProfile { display, screen, input, app_image, wifi_memory, .. } = profile;
     assert!(display.native_height == screen.width as usize);
     assert!(display.native_width == screen.height as usize);
     assert!(display.native_width % 8 == 0);
     assert!(input.is_valid_for(screen));
-    assert!(image.is_valid());
+    assert!(app_image.is_valid());
+    assert!(
+        !wifi_memory.lends_static_ram || matches!(wifi_memory.isolation, NetworkIsolation::SeparateBootOnly),
+        "lending Wi-Fi RAM requires a separate boot",
+    );
 }
 
 const _: () = {
-    validate(x3::DISPLAY, x3::SCREEN, x3::INPUT_CAPS, x3::APP_IMAGE);
-    validate(a4::DISPLAY, a4::SCREEN, a4::INPUT_CAPS, a4::APP_IMAGE);
+    validate(Target::X3.profile());
+    validate(Target::A4.profile());
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wifi_memory_matches_each_target() {
+        assert_eq!(Target::X3.profile().wifi_memory, WifiMemoryPolicy {
+            lends_static_ram: true, isolation: NetworkIsolation::SeparateBootOnly,
+        });
+        assert_eq!(Target::A4.profile().wifi_memory, WifiMemoryPolicy {
+            lends_static_ram: false, isolation: NetworkIsolation::InProcessEligible,
+        });
+        assert_eq!(CURRENT.wifi_memory, WIFI_MEMORY);
+    }
+
+    #[test]
+    #[should_panic(expected = "lending Wi-Fi RAM requires a separate boot")]
+    fn lending_rejects_in_process_wifi() {
+        let mut profile = Target::X3.profile();
+        profile.wifi_memory.isolation = NetworkIsolation::InProcessEligible;
+        validate(profile);
+    }
+}

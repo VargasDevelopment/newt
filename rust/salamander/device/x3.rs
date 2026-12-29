@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Xteink X3 device facts.
-use crate::{AddressRange, AppImage, ButtonSet, Display, FooterPolicy, HintPlacement, InputCaps, Insets, Screen};
+use crate::{
+    AddressRange, AppImage, ButtonSet, Display, FooterPolicy, HintPlacement, InputCaps, Insets,
+    NetworkIsolation, Screen, WifiMemoryPolicy,
+};
+
+pub const WIFI_MEMORY: WifiMemoryPolicy = WifiMemoryPolicy {
+    lends_static_ram: true,
+    isolation: NetworkIsolation::SeparateBootOnly,
+};
 
 /// The Xteink X3 panel. Newt draws it portrait, a quarter turn from native.
 pub const POWER_WAKE_CAUSE: u32 = 7;
