@@ -277,11 +277,11 @@ fn a_turn_reads_again_after_the_cipher() {
     for (name, then, ended) in [
         ("the same", sealing, send()),
         ("another place", moved, Turn::Unsealed),
-        ("another record", later, Turn::Done(Ended::Current)),
-        ("no place", Parts::EMPTY, Turn::Done(Ended::Current)),
+        ("another record", later, Turn::Done(Ended::Unsent)),
+        ("no place", Parts::EMPTY, Turn::Done(Ended::Unsent)),
         ("another upload", uploading(&other), Turn::Unsealed),
         ("the same upload, not sealed by this turn", uploading(&first), Turn::Unsealed),
-        ("an offer", waiting(), Turn::Done(Ended::Waiting)),
+        ("an offer", waiting(), Turn::Done(Ended::WaitingOld)),
     ] {
         let (mut reader, mut second) = (Reader::new(sealing), Reader::new(then));
         let (mut sector, mut spare) = ([0; SECTOR], [0; SECTOR]);
@@ -753,7 +753,7 @@ fn a_press_saves_the_shown_place_once() {
     assert!(captured.is_none(), "unbound non-zero record must capture nothing");
     assert_eq!(reader.reading(|desk, room| desk.press(&s, captured, room)), SAVED);
     assert_eq!(reader.parts(), Parts::EMPTY, "unbound press clears prior passage");
-    assert_eq!(reader.turn(&mut super::pass(&trust, newest(unbound)), None), Turn::Done(Ended::Current));
+    assert_eq!(reader.turn(&mut super::pass(&trust, newest(unbound)), None), Turn::Done(Ended::Unsent), "never told as synced");
 }
 
 #[test]

@@ -11,7 +11,7 @@ use crate::hub_wire::{HubWire, VerifyRemoval};
 use crate::reading_state::StateFacts;
 use newt_core::hub_book_state;
 use newt_core::hub_desk::{BUCKET, Cipher, Desk, Records, Turn};
-use newt_core::hub_pass::{Pass, Plan};
+use newt_core::hub_pass::{Ended, Pass, Plan};
 use newt_core::hub_roster_state::{self as roster, Change, Chain, Piece, Roster, Stored, Work};
 use newt_core::hub_rules::{Book, Gate, Newest};
 use newt_core::hub_scope::{self, Checkpoint, Successor, Trust, Trusted};
@@ -159,7 +159,8 @@ pub struct PassReport {
 /// code carried back to the reading boot.
 ///
 /// - `Synced` only when `Done(Ended::Current)` held with confirmed saves and
-///   the reading history finished too, whether or not anything was sent.
+///   the reading history finished too, whether or not anything was sent. With
+///   one of them unconfirmed, the result names it.
 /// - An offer is not a result yet: the reading boot asks, or reports for it.
 /// - `Unreachable` only when nothing could have reached the Hub (no Wi-Fi join
 ///   or TCP/TLS failure before any request).
@@ -170,7 +171,6 @@ pub fn classify_outcome<F>(
     outcome: Option<&Outcome<F>>,
     &PassReport { sent, contacted, history, .. }: &PassReport,
 ) -> newt_core::update_mode_request::HubSyncResult {
-    use newt_core::hub_pass::Ended;
     use newt_core::hub_rules::Verdict;
     use newt_core::update_mode_request::HubSyncResult as R;
     match outcome {
@@ -178,8 +178,14 @@ pub fn classify_outcome<F>(
         Some(Outcome::Desk(Turn::Done(Ended::Current))) => {
             if history { R::Synced } else { R::HistoryUnconfirmed }
         }
+        Some(Outcome::Desk(Turn::Done(Ended::Unsent))) => {
+            if history { R::PlaceUnconfirmed } else { R::SyncUnconfirmed }
+        }
         Some(Outcome::Desk(Turn::Done(Ended::Waiting))) => {
             if history { R::OfferWaiting } else { R::OfferHistoryUnconfirmed }
+        }
+        Some(Outcome::Desk(Turn::Done(Ended::WaitingOld))) => {
+            if history { R::OldOfferWaiting } else { R::OldOfferHistoryUnconfirmed }
         }
         Some(Outcome::Desk(Turn::Done(Ended::Stopped(Verdict::Absent)))) => R::Absent,
         Some(Outcome::Desk(Turn::Done(Ended::Stopped(_)))) => R::Stopped,
@@ -399,7 +405,7 @@ pub fn run_reported_deferred<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
                     }
                 }
                 Turn::Again => {}
-                Turn::Done(newt_core::hub_pass::Ended::Current | newt_core::hub_pass::Ended::Waiting) => {
+                Turn::Done(Ended::Current | Ended::Unsent | Ended::Waiting | Ended::WaitingOld) => {
                     // Its directory cannot authorize a position, so a failed
                     // Stats update leaves the place settled. The report says
                     // so, and the next Sync tries again.

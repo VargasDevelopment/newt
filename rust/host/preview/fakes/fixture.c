@@ -63,6 +63,7 @@ void preview_freeze_at(const char *point) {
  * hold a substring of `what`: refuse fails the call (nothing moved, so "not
  * saved"); drop lets the bytes land but fails the sync or commit (an
  * unconfirmed commit). The .once options limit each fault to its first match.
+ * store.refuse.skip=N lets the first N matches through.
  * 0 ok, 1 refuse, 2 drop. */
 static int fault_matches(const char *what, const char *pattern) {
     if (!pattern || !*pattern) return 0;
@@ -75,11 +76,13 @@ static int fault_matches(const char *what, const char *pattern) {
 }
 int preview_store_fault_at(const char *what, size_t step) {
     static int refused_once;
+    static long skipped;
     static int dropped_once;
     long after = preview_conf_long("store.refuse.after", 0);
     const int once = preview_conf_long("store.refuse.once", 0) != 0;
     if ((!once || !refused_once) && (long)step >= after
-        && fault_matches(what, preview_conf("store.refuse"))) {
+        && fault_matches(what, preview_conf("store.refuse"))
+        && skipped++ >= preview_conf_long("store.refuse.skip", 0)) {
         refused_once = 1;
         return 1;
     }

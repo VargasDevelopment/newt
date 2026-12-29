@@ -456,7 +456,7 @@ fn joined_pair(hub: &Hub) -> (Newt, Removal) {
 fn kept_enrollment_can_stage_removal_after_sync() {
     let mut hub = Hub::new(&["first-add"]);
     let (mut reader, plan) = joined_pair(&hub);
-    assert_eq!(reader.pass(&mut hub, None), CURRENT);
+    assert_eq!(reader.pass(&mut hub, None), UNSENT);
     assert_eq!(adopted(reader.roster()).2, Role::Kept);
     let mut link = RemovalHub::new(&mut hub, false, plan.intent, vec![]);
     let _ = try_stage(&mut reader, &mut link, &plan, true);

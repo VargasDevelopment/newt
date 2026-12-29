@@ -832,15 +832,21 @@ def rule_controls(rust):
         (rules, "Some(0) if record.digest == seen.digest =>", "Some(0) =>", observe, "same revision"),
         (rules, "Some(1) if predecessor == Some(&seen.digest) =>", "Some(1) =>", observe,
          "right: Done(Stopped(Conflict))"),
-        (one_pass, "Pending::Rival { .. } => Next::Done(Ended::Waiting),",
+        (one_pass, "Pending::Rival { offer, .. } => Next::Done(waits(offer, live)),",
          "Pending::Rival { upload, .. } => match self.version(wire, &upload, |_| None) {\n"
          "                Some((own, base)) => self.settle(book, &upload, own, base, live),\n"
          "                None => Next::Done(Ended::Unsettled),\n            },", waiting,
-         "right: Done(Waiting)"),
+         "right: Done(WaitingOld)"),
+        # Sync calls the place synced only from these.
+        (one_pass, "if live.is_some_and(|live| live.version.digest == offer.version.digest)", "if true", waiting,
+         "right: Done(WaitingOld)"),
+        (one_pass, "return Next::Done(Ended::Unsent);", "return Next::Done(Ended::Current);", seal, "no record"),
+        (one_pass, "if sends(record, mark) { Ended::Unsent } else { Ended::Current }", "Ended::Current", seal,
+         "an unnamed record"),
         (one_pass, "verdict == Verdict::Gap || waiting.is_some_and(|offer| offer.gap)", "verdict == Verdict::Gap",
          waiting, "only an answer ends a gap"),
         (one_pass, "let gap = verdict == Verdict::Gap || ", "let gap = ", waiting, "a gap"),
-        (one_pass, "        if waiting.is_some() {", "        if false {", waiting, "right: Done(Waiting)"),
+        (one_pass, "        if let Some(offer) = waiting {", "        if let Some(offer) = waiting.filter(|_| false) {", waiting, "right: Done(Waiting)"),
         # What it sends.
         (one_pass, "passage.record == *record && *named", "*named", seal, "another record's passage"),
         (one_pass, "record == *record && *named && sends", "record == *record && sends", seal, "an unnamed record"),
@@ -1070,6 +1076,7 @@ def history_controls(rust):
     cuts = of("every_card_cut_shows_whole_history_or_local_and_recovers")
     repeat = of("repeat_syncs_fetch_no_month_and_write_nothing")
     told = of("history_is_reported_synced_only_when_every_part_finished")
+    unread = of("history_the_card_cannot_read_is_not_reported_synced")
     directory = storage / "hub_stats_pass.rs"
     return [
         # Sync says that the reading is synced only from these.
@@ -1077,9 +1084,14 @@ def history_controls(rust):
          told, "cut after"),
         (directory, "if sync && lineage.is_none() { return Err(Outcome::Unsaved); }",
          "if sync && lineage.is_none() { return Ok(()); }", told, "no shared history on this card"),
-        (exchange, "if own == Own::Current { Ok(()) } else { Err(Outcome::Unsaved) }", "Ok(())", told, "the ledger went back"),
-        (directory, "if sync && !history { return Err(Outcome::Unsaved); }", "",
+        (exchange, "if own == Own::Current && pass.work.whole", "if pass.work.whole", told, "the ledger went back"),
+        (directory, "if sync && !(history && whole)", "if sync && !whole",
          ("hub_rules", "one_book::stats::x3_and_a4_merge_offline_once_without_writeback"), "Suite 1 totals without the months"),
+        ([(directory, "if sync && !(history && whole)", "if sync && !history"),
+          (exchange, "work.whole &= hub_stats::load_imports(", "let _ = hub_stats::load_imports(")],
+         None, None, unread, "an unreadable CrossPoint import"),
+        (directory, "            whole = false;\n", "", unread, "an unreadable hand-off"),
+        (exchange, "*whole &= load == StatsLoad::Absent;", "let _ = whole;", unread, "an unreadable month"),
         ([(exchange, "if me && !kept { continue; }", ""), (exchange, "if any && !me {", "if any {")],
          None, None, clean, "read-return delta"),
         (exchange, "self.work.apply(SHARED, REST, u32::max);", "self.work.apply(SHARED, REST, u32::saturating_add);",

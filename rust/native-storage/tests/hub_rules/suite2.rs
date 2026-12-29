@@ -430,7 +430,7 @@ fn paginated_roster_read_walks_multi_successor_suite2_chain_over_24kib_inside_re
         )
     })
     .unwrap();
-    assert_eq!(outcome, PassOutcome::Desk(newt_core::hub_desk::Turn::Done(Ended::Current)));
+    assert_eq!(outcome, PassOutcome::Desk(newt_core::hub_desk::Turn::Done(Ended::Unsent)));
     assert!(pending.is_none());
     assert_eq!(mock.roster_pages, 6, "6 successors must be fetched 1 per page");
     assert!(mock.max_reply_len <= hub_loan::REPLY);
@@ -555,7 +555,7 @@ fn suite2_min_suite_refuses_suite1_roster_and_suite1_wrap_while_v1_keeps_compati
             )
         })
         .unwrap();
-        assert_eq!(outcome, PassOutcome::Desk(newt_core::hub_desk::Turn::Done(Ended::Current)));
+        assert_eq!(outcome, PassOutcome::Desk(newt_core::hub_desk::Turn::Done(Ended::Unsent)));
     }
 
     // Deferred open_epoch succeeds for a genuine Suite 1 rotation wrap under min_suite == Suite::V1
@@ -1487,7 +1487,7 @@ fn suite1_to_suite2_upgraded_collection_adopts_upgrade_and_freezes_fork() {
         )
     })
     .unwrap();
-    assert_eq!(res_after, PassOutcome::Desk(newt_core::hub_desk::Turn::Done(Ended::Current)));
+    assert_eq!(res_after, PassOutcome::Desk(newt_core::hub_desk::Turn::Done(Ended::Unsent)));
 
     // (c1) Hostile Hub serves a competing Suite 1 `v1'` signed by the equivocating
     // v0 authority at exact upgrade version `saved.epoch_start() == 1`: `whole_chain`

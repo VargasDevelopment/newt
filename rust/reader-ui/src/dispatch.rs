@@ -100,9 +100,11 @@ pub fn notice_for_hub_result(result: newt_core::update_mode_request::HubSyncResu
     use newt_core::update_mode_request::HubSyncResult as R;
     match result {
         // The offer check ends with the offer, or with `notice_for_quiet_offer`.
-        R::None | R::OfferWaiting | R::OfferHistoryUnconfirmed => ReaderUiNotice::None,
+        R::None | R::OfferWaiting | R::OfferHistoryUnconfirmed
+        | R::OldOfferWaiting | R::OldOfferHistoryUnconfirmed => ReaderUiNotice::None,
         R::Synced => ReaderUiNotice::HubSyncComplete,
         R::HistoryUnconfirmed => ReaderUiNotice::HubSyncHistoryUnconfirmed,
+        R::PlaceUnconfirmed => ReaderUiNotice::HubSyncPlaceUnconfirmed,
         R::EpochUpdated => ReaderUiNotice::HubSyncEpochUpdated,
         R::Unreachable => ReaderUiNotice::HubSyncUnreachable,
         R::Absent => ReaderUiNotice::HubSyncAbsent,
@@ -119,7 +121,7 @@ pub fn notice_for_hub_result(result: newt_core::update_mode_request::HubSyncResu
 }
 
 /// A Sync that left an offer the reader is not asked about. `place`: the
-/// shown page holds it, and its end is on the card.
+/// shown page holds it, its end is on the card, and the Hub has it as well.
 #[cfg(feature = "hub-demo")]
 pub fn notice_for_quiet_offer(place: bool, history: bool) -> ReaderUiNotice {
     match (place, history) {

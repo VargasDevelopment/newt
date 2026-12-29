@@ -105,6 +105,10 @@ fn hub_sync_result_notices_map_render_and_clear_on_input() {
         // The offer check answers these: Go/Stay, or `notice_for_quiet_offer`.
         (R::OfferWaiting, N::None, None),
         (R::OfferHistoryUnconfirmed, N::None, None),
+        (R::OldOfferWaiting, N::None, None),
+        (R::OldOfferHistoryUnconfirmed, N::None, None),
+        (R::PlaceUnconfirmed, N::HubSyncPlaceUnconfirmed,
+            Some(b"Reading history is synced. Your place couldn't be confirmed. Try again.".as_slice())),
         (R::Unreachable, N::HubSyncUnreachable, Some(b"Sync didn't finish. Couldn't reach Newt Hub.".as_slice())),
         (R::Absent, N::HubSyncAbsent, Some(b"Sync stopped. Newt Hub doesn't have this book's place.".as_slice())),
         (R::Stopped, N::HubSyncStopped, Some(b"Sync stopped.".as_slice())),

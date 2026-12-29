@@ -41,8 +41,10 @@ SD_RESUME_WORDS = 35
 WIFI_MAGIC = 0x5744_574E
 HUB_SYNC_MAGIC = 0x4844_574E
 HUB_RETURN_MAGIC = 0x5244_574E
-# HubSyncResult: an offer waits, after a history that synced or did not.
-SYNC_OFFER, SYNC_OFFER_HISTORY = 16, 17
+# HubSyncResult: an offer waits, after a history that synced or did not. The
+# old ones are not the Hub's newest place.
+SYNC_OFFER, SYNC_OFFER_HISTORY, SYNC_OLD_OFFER, SYNC_OLD_OFFER_HISTORY = 16, 17, 18, 19
+SYNC_PLACE = 20
 
 ASKED = "Newt Hub prompt: Done(Some(Ask("
 RETIRED = "Newt Hub prompt: Done(Some(Retired(Saved(()))))"
@@ -55,6 +57,10 @@ RECORD_CLOSE = "card-close:/newt-sd/Newt/State/nh"
 # The save that ends an offer is unconfirmed, or the card is lost there.
 RETIRE_REFUSED = {"store.refuse": "card-write:/newt-sd/Newt/State/nh", "store.refuse.after": "0"}
 RETIRE_LOST = {"store.refuse": RECORD_CLOSE, "store.refuse.after": "0"}
+# The offer is read once, then not again after its page was found.
+SECOND_LOOKUP_FAILS = {"store.refuse": "card-read:/newt-sd/Newt/State/nh", "store.refuse.skip": "12"}
+# Back stops the return's open before anything is drawn.
+INTERRUPTED_OPEN = {"card.back": "/Pages/", "card.after_refresh": "0", "card.button": str(BACK)}
 RESUME_WRITE = "card-write:/newt-sd/Newt/State/newt-resume"
 SELECTION_WRITE = "card-write:/newt-sd/Newt/State/newt-selected"
 PAGE = re.compile(r"Reader page: spine=(\d+) page=(\d+) count=(\d+) character=(\d+)")
@@ -891,7 +897,8 @@ def sync_that_left_an_offer_asks_or_tells_its_result(firmware, read, book, scrat
     never in silence:
       - the shown page already holds the place: the same notice as without an
         offer, by whether the reading history synced;
-      - the end of that offer is not confirmed: never a synced place;
+      - that place is not the Hub's newest, or the end of the offer is not
+        confirmed: never a synced place, and never Go/Stay for the shown page;
       - another place: Go/Stay, the same as before, whatever the history did."""
     def ended(tag, code, offered=None, conf=None):
         world, reason, left, log = boot_hub_return(
@@ -900,11 +907,14 @@ def sync_that_left_an_offer_asks_or_tells_its_result(firmware, read, book, scrat
         assert reason == "idle" and not left, f"{tag} ended {reason!r}, left {left}"
         return (world / "frame.pbm").read_bytes(), log
 
-    bare, synced, history, neither = (ended(f"plain-{code}", code)[0] for code in (0, 1, 2, 8))
-    if len({bare, synced, history, neither}) != 4:
+    bare, synced, history, place, neither = (ended(f"plain-{code}", code)[0] for code in (0, 1, 2, SYNC_PLACE, 8))
+    if len({bare, synced, history, place, neither}) != 5:
         return "two different results drew the same frame"
     shown = _shown_place(firmware, read, book, scratch / "shown")
-    for code, expected in ((SYNC_OFFER, synced), (SYNC_OFFER_HISTORY, history)):
+    for code, expected, unconfirmed in (
+        (SYNC_OFFER, synced, place), (SYNC_OFFER_HISTORY, history, neither),
+        (SYNC_OLD_OFFER, place, place), (SYNC_OLD_OFFER_HISTORY, neither, neither),
+    ):
         frame, log = ended(f"held-{code}", code, shown)
         if RETIRED not in log or ASKED in log:
             return f"code {code}: the shown place was not retired: {log[-600:]}"
@@ -914,20 +924,46 @@ def sync_that_left_an_offer_asks_or_tells_its_result(firmware, read, book, scrat
             return f"code {code}: the result is not the one shown without an offer"
 
         # The same Sync, but the card does not confirm the end of the offer.
-        for tag, conf, outcome in (("unsaved", RETIRE_REFUSED, UNCONFIRMED_RETIRE), ("lost", RETIRE_LOST, CARD_LOST)):
-            frame, log = ended(f"{tag}-{code}", code, shown, conf)
+        inside = (shown[0], shown[1] + 1)
+        for tag, conf, outcome, at in (("unsaved", RETIRE_REFUSED, UNCONFIRMED_RETIRE, shown),
+                                       ("lost", RETIRE_LOST, CARD_LOST, shown),
+                                       ("unread", SECOND_LOOKUP_FAILS, NOTHING, inside)):
+            frame, log = ended(f"{tag}-{code}", code, at, conf)
+            if ASKED in log:
+                return f"code {code} {tag}: asked about a place the page already shows"
             if outcome not in log:
                 return f"code {code} {tag}: the refused save did not reach the offer: {log[-600:]}"
             if frame in (bare, synced, history):
                 return f"code {code} {tag}: an unconfirmed place was reported as synced, or not at all"
-            if (frame == neither) != (code == SYNC_OFFER_HISTORY):
+            if frame != unconfirmed:
                 return f"code {code} {tag}: the unconfirmed part is not named"
 
     asked, _ = ended("asked", 0, OFFERED)
-    for code in (SYNC_OFFER, SYNC_OFFER_HISTORY):
+    for code in (SYNC_OFFER, SYNC_OFFER_HISTORY, SYNC_OLD_OFFER, SYNC_OLD_OFFER_HISTORY):
         frame, log = ended(f"asked-{code}", code, OFFERED)
         if ASKED not in log or frame != asked:
             return f"code {code}: Go/Stay changed"
+    return None
+
+
+def interrupted_return_still_tells_its_result(firmware, read, book, scratch):
+    """A press that stops the return's open does not cost the reader its
+    result: the owed reopen shows it, with or without an offer."""
+    shown = _shown_place(firmware, read, book, scratch / "shown")
+    for code, offered in ((1, None), (SYNC_OFFER, shown)):
+        frames = []
+        for tag, conf in (("whole", {}), ("interrupted", INTERRUPTED_OPEN)):
+            world, reason, left, _ = boot_hub_return(
+                firmware, read, book, scratch / f"{tag}-{code}", code, conf={"idle.settle_ms": "1000", **conf},
+                with_offer=offered is not None, offered=offered or OFFERED)
+            if reason != "idle" or left:
+                return f"code {code} {tag} ended {reason!r}, left {left}"
+            opens = [line for line in (world / "serial.log").read_text(errors="replace").splitlines() if PAGE.search(line)]
+            if not opens:
+                return f"code {code} {tag}: the book did not reopen"
+            frames.append((world / "frame.pbm").read_bytes())
+        if frames[0] != frames[1]:
+            return f"code {code}: the interrupted return lost its result"
     return None
 
 
@@ -999,14 +1035,9 @@ KEEP_NOTICE_ON_PRESS = (
 )
 KEEP_RETURN_NOTICE_ON_REOPEN = (
     ("reader_image_hub_demo.rs",
-     "    pub(super) fn take_return_notice(&mut self) -> ReaderUiNotice {\n"
-     "        core::mem::replace(&mut self.return_notice, ReaderUiNotice::None)\n"
-     "    }\n\n"
-     "    pub(super) fn clear_return_notice(&mut self) {\n"
-     "        self.return_notice = ReaderUiNotice::None;\n"
-     "    }",
-     "    pub(super) fn take_return_notice(&mut self) -> ReaderUiNotice { self.return_notice }\n"
-     "    pub(super) fn clear_return_notice(&mut self) {}"),
+     "        self.returning_open = false;\n"
+     "        self.return_notice = ReaderUiNotice::None;\n",
+     ""),
     "notice reappeared after Home -> Read",
 )
 
@@ -1041,7 +1072,7 @@ NO_FAST_RETURN_OFFER = (
     "offer did not appear",
 )
 SILENT_HELD_OFFER = (
-    ("reader_image_hub_demo.rs", "newt_reader_ui::notice_for_quiet_offer(place, history);", "ReaderUiNotice::None;"),
+    ("reader_image_hub_demo.rs", "newt_reader_ui::notice_for_quiet_offer(place && newest, history);", "ReaderUiNotice::None;"),
     "Sync was silent about a place the page already shows",
 )
 UNCONFIRMED_PLACE_SYNCED = (
@@ -1049,9 +1080,24 @@ UNCONFIRMED_PLACE_SYNCED = (
     "an unconfirmed place was reported as synced",
 )
 UNCONFIRMED_HISTORY_SYNCED = (
-    ("reader_image_hub_demo.rs", "HubSyncResult::OfferHistoryUnconfirmed => Some(false),",
-     "HubSyncResult::OfferHistoryUnconfirmed => Some(true),"),
+    ("reader_image_hub_demo.rs", "HubSyncResult::OfferHistoryUnconfirmed => Some((true, false)),",
+     "HubSyncResult::OfferHistoryUnconfirmed => Some((true, true)),"),
     "code 17: the result is not the one shown without an offer",
+)
+OLD_OFFER_SYNCED = (
+    ("reader_image_hub_demo.rs", "HubSyncResult::OldOfferWaiting => Some((false, true)),",
+     "HubSyncResult::OldOfferWaiting => Some((true, true)),"),
+    "code 18: the result is not the one shown without an offer",
+)
+ASK_ABOUT_THE_SHOWN_PAGE = (
+    ("reader_image_hub_demo.rs", "if !matches!(retired, Sat::Done(Some(Prompted::Ask(_)))) {",
+     "if matches!(retired, Sat::Done(Some(Prompted::Retired(_))) | Sat::Lost) {"),
+    "code 16 unread: asked about a place the page already shows",
+)
+LOSE_INTERRUPTED_RESULT = (
+    ("reader_image_open.rs", "if !matches!(self.memory, ReaderBacking::Interrupted) { self.hub.finish_return_open(); }",
+     "self.hub.finish_return_open();"),
+    "code 1: the interrupted return lost its result",
 )
 NO_HOLDING_RETIRE = (
     ("core/src/hub_rules.rs", "                Some(page) if page.start == settled.start => page.holds(&offered),",
@@ -1144,7 +1190,9 @@ CASES = [
     (hub_sync_notices_fit_portrait_and_landscape_text_sizes, []),
     (holding_check_survives_card_button_interrupt, []),
     (sync_that_left_an_offer_asks_or_tells_its_result,
-     [SILENT_HELD_OFFER, UNCONFIRMED_PLACE_SYNCED, UNCONFIRMED_HISTORY_SYNCED]),
+     [SILENT_HELD_OFFER, UNCONFIRMED_PLACE_SYNCED, UNCONFIRMED_HISTORY_SYNCED, OLD_OFFER_SYNCED,
+      ASK_ABOUT_THE_SHOWN_PAGE]),
+    (interrupted_return_still_tells_its_result, [LOSE_INTERRUPTED_RESULT]),
     (offer_on_shown_page_retires_silently_across_layouts,
      [NO_HOLDING_RETIRE, NO_RIVAL_HOLDING_RETIRE, NO_GAP_HOLDING_RETIRE]),
 ]
@@ -1186,6 +1234,8 @@ def render_all(firmware: Path, read: Path, book: bytes, out_dir: Path, scratch: 
         (1, "notice-synced.png", "Your reading is synced."),
         (2, "notice-history-unconfirmed.png",
          "Your place is synced. Reading history couldn't be confirmed. Try again."),
+        (SYNC_PLACE, "notice-place-unconfirmed.png",
+         "Reading history is synced. Your place couldn't be confirmed. Try again."),
         (3, "notice-unreachable.png", "Sync didn't finish. Couldn't reach Newt Hub."),
         (4, "notice-absent.png", "Sync stopped. Newt Hub doesn't have this book's place."),
         (5, "notice-stopped.png", "Sync stopped."),

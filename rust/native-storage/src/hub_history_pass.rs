@@ -91,6 +91,8 @@ struct Work {
     ledger: Option<StatsLedger>,
     imports: CrossInkHistory,
     months: [Chunk; 4],
+    /// Everything asked of the card so far could be read.
+    whole: bool,
 }
 
 // Both displays leave this much of the lent frame free beside `Network`.
@@ -104,6 +106,7 @@ impl Work {
         slot.insert(Self {
             directory: *directory, summary: [0; RECORD_BUCKET], ledger: None,
             imports: CrossInkHistory::default(), months: [[StatsMonth::default(); peer::CHUNK_MONTHS]; 4],
+            whole: true,
         })
     }
 
@@ -164,7 +167,7 @@ enum Own {
 }
 
 /// Runs after the directory in `room.turn.bucket` was confirmed. Ok only when
-/// this card's own reading is up to date there as well.
+/// all of this card's own reading could be read, and is up to date there.
 #[inline(never)]
 pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     link: &mut L, card: &mut Card<'_, N>, stored: &Stored, sign: &mut Signer<'_, P, R>,
@@ -177,7 +180,7 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
         let mut pass = Pass { link, card, stored, sign, head, origin: lineage.origin(), place, room, work };
         let own = pass.publish(fence)?;
         if own != Own::Unknown { pass.refresh()?; }
-        if own == Own::Current { Ok(()) } else { Err(Outcome::Unsaved) }
+        if own == Own::Current && pass.work.whole { Ok(()) } else { Err(Outcome::Unsaved) }
     });
     room.spare = spare;
     done.unwrap_or(Err(Outcome::Unavailable))
@@ -264,7 +267,7 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
     /// missing month has nothing to publish. False: the card cannot say now.
     #[inline(never)]
     fn local(&mut self, chunk: u8) -> bool {
-        let Work { ledger, months, .. } = &mut *self.work;
+        let Work { ledger, months, whole, .. } = &mut *self.work;
         let Some(ledger) = ledger else { return false; };
         peer::clear(&mut months[SUM], chunk);
         for month in &mut months[SUM] {
@@ -274,7 +277,10 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
             } else if (ledger.oldest_month()..=ledger.newest_month()).contains(&number) {
                 match hub_stats::load_month(self.card.native, self.card.facts, number, &mut self.room.reply[..], month) {
                     StatsLoad::Loaded => {}
-                    StatsLoad::Absent | StatsLoad::Corrupt => *month = empty_stats_month(number),
+                    load @ (StatsLoad::Absent | StatsLoad::Corrupt) => {
+                        *whole &= load == StatsLoad::Absent;
+                        *month = empty_stats_month(number);
+                    }
                     StatsLoad::Unsupported | StatsLoad::Unavailable => return false,
                 }
             }
@@ -297,7 +303,7 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
         let work = &mut *self.work;
         work.summary = *bytes;
         let was = crc32(bytes);
-        hub_stats::load_imports(self.card.native, self.card.facts, &mut work.imports);
+        work.whole &= hub_stats::load_imports(self.card.native, self.card.facts, &mut work.imports);
         peer::keep_larger_import(&mut work.summary[8..], &work.imports);
 
         let own = match self.place.me {

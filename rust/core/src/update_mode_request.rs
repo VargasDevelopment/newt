@@ -58,6 +58,12 @@ pub enum HubSyncResult {
     OfferWaiting = 16,
     /// As `OfferWaiting`, but the history could not be confirmed.
     OfferHistoryUnconfirmed = 17,
+    /// As `OfferWaiting`, but the place is not the Hub's newest.
+    OldOfferWaiting = 18,
+    /// Neither of them is confirmed.
+    OldOfferHistoryUnconfirmed = 19,
+    /// The history synced. The place could not be confirmed.
+    PlaceUnconfirmed = 20,
 }
 
 #[cfg(feature = "hub")]
@@ -82,6 +88,9 @@ impl HubSyncResult {
             15 => Some(Self::EpochUpdated),
             16 => Some(Self::OfferWaiting),
             17 => Some(Self::OfferHistoryUnconfirmed),
+            18 => Some(Self::OldOfferWaiting),
+            19 => Some(Self::OldOfferHistoryUnconfirmed),
+            20 => Some(Self::PlaceUnconfirmed),
             _ => None,
         }
     }
@@ -260,6 +269,9 @@ mod hub_result_tests {
             HubSyncResult::EpochUpdated,
             HubSyncResult::OfferWaiting,
             HubSyncResult::OfferHistoryUnconfirmed,
+            HubSyncResult::OldOfferWaiting,
+            HubSyncResult::OldOfferHistoryUnconfirmed,
+            HubSyncResult::PlaceUnconfirmed,
         ] {
             let (mut magic, mut version, mut checksum) = (0x1234, 0, 0);
             request(&mut magic, &mut version, &mut checksum, UpdateModeRequest::HubReturn(result));
@@ -274,7 +286,7 @@ mod hub_result_tests {
         }
 
         // Unknown result code past the closed set is rejected untouched.
-        const UNKNOWN_RETURN: u32 = HUB_RETURN_MAGIC + HubSyncResult::OfferHistoryUnconfirmed as u32 + 1;
+        const UNKNOWN_RETURN: u32 = HUB_RETURN_MAGIC + HubSyncResult::PlaceUnconfirmed as u32 + 1;
         let (mut magic, mut version, mut checksum) = (0, UNKNOWN_RETURN, !UNKNOWN_RETURN);
         assert_eq!(take(&mut magic, &mut version, &mut checksum, true), UpdateModeRequest::None);
         assert_eq!(version, UNKNOWN_RETURN);

@@ -152,7 +152,7 @@ fn sync(reader: &mut Newt, hub: &mut Hub) {
 fn sync_reported(reader: &mut Newt, hub: &mut Hub) -> bool {
     reader.boot();
     let mut report = PassReport::default();
-    assert_eq!(reader.pass_reported(hub, None, &mut || 0, &mut report), CURRENT);
+    assert_eq!(reader.pass_reported(hub, None, &mut || 0, &mut report), UNSENT);
     report.history
 }
 
@@ -436,7 +436,7 @@ fn every_card_cut_shows_whole_history_or_local_and_recovers() {
     let mut frame = vec![0xff; newt_core::frame::FRAME_BYTES];
     assert!(hub_loan::network(&mut frame, |room| hub_one_book::ready(&mut card, &collection, &DIGEST, room).is_some()).unwrap());
     let ready = probe.card.model.steps - start;
-    assert_eq!(probe.pass(&mut hub, None), CURRENT);
+    assert_eq!(probe.pass(&mut hub, None), UNSENT);
     assert_eq!(shown(&probe), new);
     let steps = probe.card.model.steps - start - ready;
     let mut partial = 0;
@@ -508,7 +508,7 @@ fn history_is_reported_synced_only_when_every_part_finished() {
         let whole = link.calls <= calls;
         assert_eq!(report.history, whole, "cut after {calls} requests");
         if whole { break; }
-        place_only += usize::from(outcome == CURRENT);
+        place_only += usize::from(outcome == UNSENT);
     }
     assert!(place_only > 3, "no cut fell inside the history");
 
@@ -532,6 +532,35 @@ fn history_is_reported_synced_only_when_every_part_finished() {
         let mut report = PassReport::default();
         assert_eq!(other.pass_reported(&mut hub, newest(at(30)), &mut || 0, &mut report), WAITING);
         assert_eq!(report.history, mounted, "beside an offer");
+    }
+}
+
+/// Sync shares what it can read, and never calls the rest synced.
+#[test]
+fn history_the_card_cannot_read_is_not_reported_synced() {
+    use newt_core::{crosspoint_import, reading_stats_store::{CROSS_INK_NAMESPACE, stats_month_namespace}};
+    let month = stats_month_namespace(DECEMBER - 5);
+    let import = |reader: &mut Newt, namespace: &str| import_record(reader, namespace, b"bad");
+    let flip = |reader: &mut Newt, name: String| reader.card.model.files.get_mut(&name).expect(&name).durable[20] ^= 1;
+    type Damage<'a> = &'a dyn Fn(&mut Newt);
+    let cases: [(&str, Damage<'_>); 4] = [
+        ("CrossPoint import", &|reader| import(reader, crosspoint_import::NAMESPACE)),
+        ("CrossInk import", &|reader| import(reader, CROSS_INK_NAMESPACE)),
+        ("hand-off", &|reader| flip(reader, format!("{FIRMWARE_STATS}/sy0202020202020.bin"))),
+        ("month", &|reader| flip(reader, format!("{FIRMWARE_STATS}/{}.nrs", month.as_str()))),
+    ];
+    for (name, damage) in cases {
+        let mut hub = hub_of_two();
+        let mut main = Newt::new(&hub, 1);
+        // Two earlier histories of this card, so that a hand-off has a middle.
+        for (device, origin, known) in [(1, 1, 2), (3, 2, 4), (1, 3, SEASON.len())] {
+            read(&mut main, &months(&SEASON[..known], NIGHT), 12, 3);
+            main.credentials.device = [device; 16];
+            mount(&mut main, origin).unwrap();
+        }
+        sync(&mut main, &mut hub);
+        damage(&mut main);
+        assert!(!sync_reported(&mut main, &mut hub), "an unreadable {name} was reported as synced");
     }
 }
 

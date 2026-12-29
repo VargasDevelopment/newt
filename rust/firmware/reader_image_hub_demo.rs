@@ -42,9 +42,9 @@ pub(super) struct Demo {
     landing: Option<(Asked, Locator, Page)>,
     /// One-shot Sync result notice carried across HubReturn.
     return_notice: ReaderUiNotice,
-    /// This Sync left an offer, so its result waits for the offer check. The
-    /// value says whether the reading history synced.
-    offer_history: Option<bool>,
+    /// This Sync left an offer, so its result waits for the offer check:
+    /// whether the offer is the Hub's newest place, and the history synced.
+    offer_synced: Option<(bool, bool)>,
     /// Monotonic time (`millis`) when the currently shown Hub sync result notice
     /// was first drawn on the reading page.
     notice_shown_at: Option<u32>,
@@ -64,14 +64,16 @@ impl Demo {
         self.asked = None;
         self.landing = None;
         // The result is this Sync's book's, never a later open's.
-        if !self.returning_open { self.offer_history = None; }
+        if !self.returning_open { self.offer_synced = None; }
     }
 
     pub(super) fn returning(&mut self, result: HubSyncResult) {
         self.return_notice = newt_reader_ui::notice_for_hub_result(result);
-        self.offer_history = match result {
-            HubSyncResult::OfferWaiting => Some(true),
-            HubSyncResult::OfferHistoryUnconfirmed => Some(false),
+        self.offer_synced = match result {
+            HubSyncResult::OfferWaiting => Some((true, true)),
+            HubSyncResult::OfferHistoryUnconfirmed => Some((true, false)),
+            HubSyncResult::OldOfferWaiting => Some((false, true)),
+            HubSyncResult::OldOfferHistoryUnconfirmed => Some((false, false)),
             _ => None,
         };
         self.timing_return_page = true;
@@ -84,20 +86,18 @@ impl Demo {
         self.returning_open
     }
 
+    /// The return ends: its result is on the page, or for no later open.
     pub(super) fn finish_return_open(&mut self) {
         self.returning_open = false;
+        self.return_notice = ReaderUiNotice::None;
     }
 
     pub(super) fn clear_return_offer_fast(&mut self) {
         self.return_offer_fast = false;
     }
 
-    pub(super) fn take_return_notice(&mut self) -> ReaderUiNotice {
-        core::mem::replace(&mut self.return_notice, ReaderUiNotice::None)
-    }
-
-    pub(super) fn clear_return_notice(&mut self) {
-        self.return_notice = ReaderUiNotice::None;
+    pub(super) fn return_notice(&self) -> ReaderUiNotice {
+        self.return_notice
     }
 
     pub(super) fn note_page_painted(&mut self, showing_notice: bool, now: u32) {
@@ -228,10 +228,10 @@ impl Runtime {
         let mut repaint = matches!(checked, Checked::Changed);
         // A Sync is never silent: without a question, its result shows here.
         // A notice this open already shows about the book stays, as for every result.
-        if let (Some(history), Checked::Quiet { place }) = (self.hub.offer_history.take(), checked)
+        if let (Some((newest, history)), Checked::Quiet { place }) = (self.hub.offer_synced.take(), checked)
             && self.opened() && self.reader_ui.notice == ReaderUiNotice::None
         {
-            self.reader_ui.notice = newt_reader_ui::notice_for_quiet_offer(place, history);
+            self.reader_ui.notice = newt_reader_ui::notice_for_quiet_offer(place && newest, history);
             repaint = true;
         }
         if core::mem::replace(&mut self.hub.timing_return_offer, false) {
@@ -528,7 +528,8 @@ impl Runtime {
             let retired = self.with_hub_room(home, &ui.displayed, logical, |native, facts, room|
                 hub_reading::sit(native, facts, FIRMWARE_STATE, &digest, room,
                     |desk, room| desk.prompt(settled, TEXT_MODEL, Some(&page), room)));
-            if matches!(retired, Sat::Done(Some(Prompted::Retired(_))) | Sat::Lost) {
+            // Whatever its end came to, a place on the shown page is no question.
+            if !matches!(retired, Sat::Done(Some(Prompted::Ask(_)))) {
                 #[cfg(feature = "hub-demo")]
                 let _ = writeln!(home.bus.log, "Newt Hub prompt: {retired:?}");
                 return Checked::quiet(&retired);

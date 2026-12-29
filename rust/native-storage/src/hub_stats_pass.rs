@@ -73,9 +73,11 @@ fn validate(bytes: &Bucket) -> Option<()> {
     Some(())
 }
 
-fn merge<N: Native>(card: &mut Card<'_, N>, lineage: &Lineage, bytes: &mut Bucket, history: bool) -> Option<()> {
+/// Raise the shared totals to the card's own. False: the card holds counts
+/// that could not be read, and the rest is there.
+fn merge<N: Native>(card: &mut Card<'_, N>, lineage: &Lineage, bytes: &mut Bucket, history: bool) -> Option<bool> {
     let local = hub_stats::local(card.native, card.facts)?;
-    let imported = hub_stats::imports(card.native, card.facts);
+    let (imported, mut whole) = hub_stats::imports(card.native, card.facts);
     if card.facts.barrier_owed() { return None; }
     absorb(&mut bytes[40..48], pack::read(card.native, lineage.legacy())?);
     absorb(&mut bytes[48..56], imported);
@@ -88,11 +90,14 @@ fn merge<N: Native>(card: &mut Card<'_, N>, lineage: &Lineage, bytes: &mut Bucke
             && let Some(end) = pack::read(card.native, &handoff.to)
         {
             publish(bytes, handoff.from.origin(), start, end, false)?;
+        } else {
+            whole = false;
         }
     }
     let fence = pack::read(card.native, lineage.fence())?;
     // Months from before the fence need a row to hang from as well.
-    publish(bytes, lineage.origin(), fence, local, history && fence != [0; 2])
+    publish(bytes, lineage.origin(), fence, local, history && fence != [0; 2])?;
+    Some(whole)
 }
 
 /// Where this card stands among the directory's rows.
@@ -247,7 +252,8 @@ fn ancestor<N: Native>(card: &mut Card<'_, N>, stored: &Stored, room: &mut Netwo
         .then(|| heads.iter().any(|hash| *hash != [0; 32] && hash[..] == room.turn.bucket[8..40]))
 }
 
-/// For Sync, Ok only when the totals and the months both finished.
+/// For Sync, Ok only when the totals and the months both finished, with all
+/// that the card holds.
 #[inline(never)]
 pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     link: &mut L, card: &mut Card<'_, N>, stored: &Stored, sign: &mut Signer<'_, P, R>,
@@ -280,9 +286,10 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
     room.turn.bucket[8..40].copy_from_slice(&head.head);
     // Suite 2 also carries the months behind the totals.
     let history = sync && suite2(room);
-    if sync && let Some(lineage) = &lineage {
-        merge(card, lineage, room.turn.bucket, history).ok_or(Outcome::Unsaved)?;
-    }
+    let whole = match &lineage {
+        Some(lineage) if sync => merge(card, lineage, room.turn.bucket, history).ok_or(Outcome::Unsaved)?,
+        _ => true,
+    };
     if (card.lost)() { return Err(Outcome::CardLost); }
     if Some(sha256(room.turn.bucket)) != before {
         let expected = cas(link, sign, head, &id, base.as_ref(), room)?;
@@ -299,7 +306,7 @@ pub(super) fn update<L: Link, N: Native, P: P256Port, R: TryCryptoRng>(
         if history { history::update(link, card, stored, sign, head, lineage, place, room)?; }
     }
     if (card.lost)() { return Err(Outcome::CardLost); }
-    if sync && !history { return Err(Outcome::Unsaved); }
+    if sync && !(history && whole) { return Err(Outcome::Unsaved); }
     Ok(())
 }
 
