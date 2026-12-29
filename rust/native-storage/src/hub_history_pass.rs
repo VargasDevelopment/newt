@@ -316,7 +316,8 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
         let was = crc32(bytes);
         work.whole &= hub_stats::load_imports(self.card.native, self.card.facts, &mut work.imports, Some(&mut work.buckets));
         peer::keep_larger_import(&mut work.summary[8..], &work.imports);
-        self.publish_import_buckets()?;
+        let import_changed = crc32(&work.summary) != was;
+        self.publish_import_buckets(import_changed)?;
 
         let own = match self.place.me {
             Some(me) => if self.publish_months(me, fence)? { Own::Current }
@@ -457,14 +458,16 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
     }
 
     /// Publish optional CrossInk v3 buckets beside `NWS2` when this card holds
-    /// the winning import; clear the tag when the winning import has no
-    /// CrossInk buckets (including a stale tag left by an older client).
+    /// the winning import; clear the tag when the winning import changed or an
+    /// existing tag does not validate against the unchanged import.
     #[inline(never)]
-    fn publish_import_buckets(&mut self) -> Result<(), Outcome<L::Failure>> {
+    fn publish_import_buckets(&mut self, import_changed: bool) -> Result<(), Outcome<L::Failure>> {
         let import = &self.work.summary[8..][..IMPORT];
         if !peer::import_matches(import, &self.work.imports) { return Ok(()); }
         let Some(buckets) = self.work.buckets else {
-            put32(&mut self.work.summary, IMPORT_TAG, 0);
+            if import_changed || self.resolve_import_buckets()?.is_none() {
+                put32(&mut self.work.summary, IMPORT_TAG, 0);
+            }
             return Ok(());
         };
         let tag = buckets.tag(import);

@@ -1928,4 +1928,37 @@ fn optional_nwi1_refusals_cuts_and_all_zero_buckets_keep_history_working() {
         let frame = peers(&mut fresh.card);
         assert_eq!(Overlay::new(&frame, &fresh.credentials.checkpoint.collection, TODAY).import_buckets(), None);
     }
+
+    // 7. Identical 116-byte import without local buckets preserves a valid peer NWI1 companion
+    //    instead of clearing IMPORT_TAG and ping-ponging NWS2 across alternating syncs.
+    {
+        let mut hub = hub_of_two();
+        let (mut populated, mut bucketless, mut clean) = (Newt::new(&hub, 1), Newt::new(&hub, 2), Newt::new(&hub, 3));
+        for (i, r) in [&mut populated, &mut bucketless, &mut clean].into_iter().enumerate() {
+            read(r, &[], 0, 0);
+            mount(r, i as u8 + 1).unwrap();
+        }
+        let (_, zero_v3_bytes) = make_v3(7_200, 40, [0; 4], [0; 7]);
+        import_record(&mut populated, CROSS_INK_NAMESPACE, &v3_bytes);
+        import_record(&mut bucketless, CROSS_INK_NAMESPACE, &zero_v3_bytes);
+        sync(&mut populated, &mut hub);
+
+        let writes_before = hub.sent(HISTORY_CAS);
+        sync(&mut bucketless, &mut hub);
+        assert_eq!(
+            hub.sent(HISTORY_CAS) - writes_before,
+            0,
+            "identical bucketless import must preserve valid peer NWI1 tag without rewriting NWS2"
+        );
+        // Alternating syncs stay idle and clean peers keep preserved CrossInk buckets.
+        sync(&mut populated, &mut hub);
+        assert_eq!(hub.sent(HISTORY_CAS) - writes_before, 0, "alternating syncs must not ping-pong NWS2");
+        sync(&mut clean, &mut hub);
+        let frame = peers(&mut clean.card);
+        assert_eq!(
+            Overlay::new(&frame, &clean.credentials.checkpoint.collection, TODAY).import_buckets(),
+            Some(ImportBuckets::from_parts(7_200, periods, weekdays)),
+            "clean reader must keep peer buckets after bucketless peer synced"
+        );
+    }
 }
