@@ -631,7 +631,8 @@ def check_session_teardown(binary):
             join = "timeout" if fault == "disconnect" else "connected"
             preview_driver.write_conf(world, {"wifi.fail": fault, "wifi.join": join, "update.trace": 1})
             preview_driver.fresh(world)
-            result = rust_preview.boot(binary, world, [*CHECK_ONLINE, BACK, BACK], "power-on")
+            wait = [preview_driver.WAIT_MINUTE] if join == "timeout" else []
+            result = rust_preview.boot(binary, world, [*CHECK_ONLINE, *wait, BACK, BACK], "power-on")
             trace = (world / "update-trace.txt").read_text().splitlines()
             if [line for line in trace if line.startswith("console ")] != ["console withhold"]:
                 return "A4 Wi-Fi boot did not keep the console closed"

@@ -241,7 +241,7 @@ unsafe fn run_update<'sdk, O: Online>(board: Board<'sdk>, pending: PendingInput<
                     crate::hub_bootstrap::upgrade::run(&mut ui, &mut state, view, logical, &mut sdk, &mut events, attempt),
                 _ => {}
             }
-            crate::update_mode::run_started(&mut ui, &mut state, view, logical,
+            crate::update_mode::run_boot(&mut ui, &mut state, view, logical,
                 &mut sdk, &mut events, request, card_ready, online)
         });
         stop(&mut ui.bus.log, Some((&mut ui.bus.board, logical)), reason(&failure))

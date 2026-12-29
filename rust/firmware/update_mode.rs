@@ -28,16 +28,16 @@ pub enum Destination { Caller, Home }
 /// A separate boot has no caller to repaint. Only a clean session may
 /// hand the input queue, frame and clock back to the reading loop.
 #[cfg_attr(not(feature = "a4"), inline(always))]
-pub fn run_started(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
+pub fn run_boot(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, request: UpdateModeRequest, card_ready: bool,
     online: &mut impl Online,
 ) -> ! {
-    pages(ui, state, view, logical, sdk, events, request, card_ready, online);
+    run_started(ui, state, view, logical, sdk, events, request, card_ready, online);
     // A retained request has no suspended reading loop to resume.
     leave(ui, view, Some(logical), sdk, events, "Newt")
 }
 
-pub(crate) fn pages(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
+pub(crate) fn run_started(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>, request: UpdateModeRequest, card_ready: bool,
     online: &mut impl Online,
 ) -> Destination {

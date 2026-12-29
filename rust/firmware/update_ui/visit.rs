@@ -32,7 +32,7 @@ impl<'io, 'sdk> NetworkUi<'io, 'sdk> {
         // Only empty secret fields move. The filled view stays in one allocation.
         let mut view = Fixed::try_new_with(|| update_runtime::empty_view(newt_c3_board::image::running_image_version()))
             .ok_or(newt_c3_board::Error::Mode)?;
-        let destination = update_mode::pages(&mut ui, &mut state, &mut view, logical, &mut sdk,
+        let destination = update_mode::run_started(&mut ui, &mut state, &mut view, logical, &mut sdk,
             events, request, card_ready, &mut crate::update_online_runtime::Online);
         ui.displayed.invalidate_touch(events.control);
         // A private network frame must never become the reader's last good frame.
