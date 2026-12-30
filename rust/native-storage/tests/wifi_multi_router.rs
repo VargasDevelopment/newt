@@ -395,7 +395,7 @@ fn cold_boot_eight_networks_legacy_rollback_and_hint_over_fat_router() {
 }
 
 #[test]
-fn card_removal_blocks_forget_all_and_damaged_sd_files_are_never_recycled() {
+fn card_removal_blocks_forget_and_reinsert_recovers_empty_created_file() {
     let mut bench = Bench::new();
     let mut rng = Rng(150);
     let mut cipher = AuthCipher;
@@ -413,7 +413,7 @@ fn card_removal_blocks_forget_all_and_damaged_sd_files_are_never_recycled() {
         inv.entries[1].unwrap()
     });
 
-    // 1) Remove card -> Forget All MUST NOT erase either NVS key, and Forget One MUST NOT report Saved!
+    // Remove card -> Forget All MUST NOT erase either NVS key, and Forget One MUST NOT report Saved.
     bench.card.remove();
     bench.with_stores(|router, keys| {
         let fa = with_work(|w| forget_all_wifi_networks(router, keys, &Scopes, &Wipe, w));
@@ -423,22 +423,38 @@ fn card_removal_blocks_forget_all_and_damaged_sd_files_are_never_recycled() {
     assert!(bench.key_nvs.spaces.get(KEY_NAMESPACE).and_then(|m| m.get(KEY_NAME)).is_some());
     assert!(bench.key_nvs.spaces.get(KEY_NAMESPACE).and_then(|m| m.get(EXTRA_KEY_NAME)).is_some());
 
-    // 2) Re-insert card with an interrupted first-save file (valid NRS2 header + zero copies on newt-net3.nrs):
-    //    must be treated as clean Empty after cold boot (NEVER permanently wedging management!).
+    // Re-insert card with an interrupted first-save file (valid NRS2 header + zero copies on newt-net3.nrs):
+    // must be treated as clean Empty after cold boot, while stale pre-removal entry1 is refused.
     bench.card.insert();
     bench.with_stores(|router, _| {
         assert_eq!(router.begin("newt_net3", false), StorageOpen::Opened);
-        router.end(); // Power cut right after Record::create rename, before any payload commit!
+        router.end();
     });
     bench.cold_boot();
     bench.with_stores(|router, keys| {
         let inv = with_work(|w| scan_wifi_inventory(router, keys, &mut cipher, &Scopes, &Wipe, w));
         assert_eq!(inv.states[3], WifiSlotState::Empty, "post-create empty file wedged inventory");
-        // Re-inserted card has a new session: stale pre-removal entry1 MUST be refused by Forget One!
         assert_eq!(forget_wifi_slot(router, &entry1).record, WifiCommit::NotSaved);
     });
+}
 
-    // 3) Plant a damaged header on newt-net2.nrs -> MUST be classified Corrupt (never Empty/recycled!).
+#[test]
+fn damaged_sd_header_fails_closed_without_side_file_or_key_erase() {
+    let mut bench = Bench::new();
+    let mut rng = Rng(151);
+    let mut cipher = AuthCipher;
+
+    bench.with_stores(|router, keys| {
+        let pw = BufSecret::<PASSWORD_BYTES>::new(b"keep-me-safe-00");
+        let mut st = None;
+        with_work(|w| stage_wifi_network(router, keys, &mut cipher, &mut rng, &Scopes, &Wipe, b"Keep0", &pw, w, &mut st)).unwrap();
+        let c0 = st.take().unwrap();
+        assert_eq!(with_work(|w| commit_staged_wifi_network(router, keys, &mut cipher, &Scopes, &Wipe, &c0, w)), WifiCommit::Saved);
+        with_work(|w| stage_wifi_network(router, keys, &mut cipher, &mut rng, &Scopes, &Wipe, b"Keep1", &pw, w, &mut st)).unwrap();
+        let c1 = st.take().unwrap();
+        assert_eq!(with_work(|w| commit_staged_wifi_network(router, keys, &mut cipher, &Scopes, &Wipe, &c1, w)), WifiCommit::Saved);
+    });
+
     let damaged_path = alloc::format!("{STATE}/newt-net2.nrs");
     let damaged_bytes = vec![0xdd; FILE_BYTES];
     bench.model.files.insert(
@@ -458,10 +474,8 @@ fn card_removal_blocks_forget_all_and_damaged_sd_files_are_never_recycled() {
             with_work(|w| stage_wifi_network(router, keys, &mut cipher, &mut rng, &Scopes, &Wipe, b"RecycleAttempt", &pw, w, &mut st)),
             Err(StageError::Refused(UpsertRefusal::IncompleteInventory))
         );
-        // Forget All also refuses to clobber or erase keys when a damaged-header file makes inventory unreadable!
         let fa = with_work(|w| forget_all_wifi_networks(router, keys, &Scopes, &Wipe, w));
         assert_eq!(fa.status, ForgetAllStatus::UnreadableInventory);
-        // Direct RW begin on a damaged Wi-Fi file returns StorageOpen::Damaged and NEVER creates `.bad`!
         assert_eq!(router.begin("newt_net2", false), StorageOpen::Damaged);
     });
     assert_eq!(bench.model.files[&damaged_path].durable, damaged_bytes);
@@ -471,11 +485,14 @@ fn card_removal_blocks_forget_all_and_damaged_sd_files_are_never_recycled() {
     );
     assert!(bench.key_nvs.spaces.get(KEY_NAMESPACE).and_then(|m| m.get(KEY_NAME)).is_some());
     assert!(bench.key_nvs.spaces.get(KEY_NAMESPACE).and_then(|m| m.get(EXTRA_KEY_NAME)).is_some());
+}
 
-    // Torn non-zero outer NRSK copy in a valid-header Wi-Fi file (valid header, non-zero garbage
-    // in slot0 copy 0): stage a candidate while slot 2 is clean, then plant a torn file at slot 2
-    // and verify commit_staged_wifi_network refuses without overwriting!
+#[test]
+fn torn_outer_nrsk_copy_is_classified_corrupt_and_never_overwritten() {
     let mut bench_torn = Bench::new();
+    let mut rng = Rng(152);
+    let mut cipher = AuthCipher;
+
     let cand_torn = bench_torn.with_stores(|router, keys| {
         let p0 = BufSecret::<PASSWORD_BYTES>::new(b"keep-zero-00");
         let mut st0 = None;

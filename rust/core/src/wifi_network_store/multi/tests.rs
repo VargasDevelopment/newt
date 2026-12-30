@@ -527,7 +527,7 @@ fn buffered_unconfirmed_readback_is_never_reported_as_saved() {
 }
 
 #[test]
-fn upsert_stage_revalidation_capacity_duplicates_and_incomplete_inventory_guards() {
+fn upsert_stage_enforces_case_sensitivity_downgrade_and_commit_revalidation() {
     let mut card = MemStore::default();
     let mut nvs = MemStore::default();
     let mut rng = TestRandom(29);
@@ -548,7 +548,7 @@ fn upsert_stage_revalidation_capacity_duplicates_and_incomplete_inventory_guards
     );
 
     // Stage addition on card A (target slot 2 empty), then swap to card B where slot 2 is ALSO empty
-    // but slot 1 holds a different network (or same SSID!): commit must refuse before writing card B!
+    // but slot 1 holds a different network: commit must refuse before writing card B.
     let cand_pw = TestSecret::<PASSWORD_BYTES>::new(b"staged-cand-pw");
     let cw0 = card.writes;
     wb.run(|w| stage_wifi_network(&mut card, &mut MultiKeyPort(&mut nvs), &mut cipher, &mut rng, &TestScopes, &TestWipe, b"Cafe", &cand_pw, w, &mut staged)).unwrap();
@@ -567,7 +567,7 @@ fn upsert_stage_revalidation_capacity_duplicates_and_incomplete_inventory_guards
     );
     assert_eq!(card_b.writes, cb_writes, "commit wrote to swapped card B");
 
-    // Key changed between stage and commit: refused BEFORE writing card A!
+    // Key changed between stage and commit: refused BEFORE writing card A.
     let orig_extra = nvs.get_durable(KEY_NAMESPACE, EXTRA_KEY_NAME).unwrap().clone();
     let mut rotated = orig_extra.clone();
     rotated[0] ^= 0xff;
@@ -578,17 +578,30 @@ fn upsert_stage_revalidation_capacity_duplicates_and_incomplete_inventory_guards
         "commit wrote card after key changed"
     );
     assert_eq!(card.writes, cw0);
-    nvs.insert_durable(KEY_NAMESPACE, EXTRA_KEY_NAME, &orig_extra);
+}
 
-    // Transient read failure hiding secured slot 1 while slot 0 is empty must refuse open add of "home"!
+#[test]
+fn upsert_stage_blocks_incomplete_inventory_and_at_capacity() {
+    let mut card = MemStore::default();
+    let mut nvs = MemStore::default();
+    let mut rng = TestRandom(30);
+    let mut cipher = AuthCipher;
+    let mut wb = WorkBuf::new();
+
+    add_network(&mut card, &mut nvs, &mut rng, b"Home", b"upper-secret");
+    add_network(&mut card, &mut nvs, &mut rng, b"home", b"lower-secret");
+
+    // Transient read failure hiding secured slot 1 while slot 0 is empty must refuse open add of "home".
     let inv_pre = wb.run(|w| scan_wifi_inventory(&mut card, &mut MultiKeyPort(&mut nvs), &mut cipher, &TestScopes, &TestWipe, w));
     assert_eq!(forget_wifi_slot(&mut card, &inv_pre.entries[0].unwrap()).record, WifiCommit::Saved);
+    let mut staged = None;
+    let open_pw = TestSecret::<PASSWORD_BYTES>::empty();
     card.fail_open_ns = Some("newt_net1".to_string());
     assert_eq!(
         wb.run(|w| stage_wifi_network(&mut card, &mut MultiKeyPort(&mut nvs), &mut cipher, &mut rng, &TestScopes, &TestWipe, b"home", &open_pw, w, &mut staged)),
         Err(StageError::Refused(UpsertRefusal::IncompleteInventory))
     );
-    // Forget by SSID reports unreadable slot 1 in unresolved_mask!
+    // Forget by SSID reports unreadable slot 1 in unresolved_mask.
     let f_unres = wb.run(|w| forget_wifi_ssid(&mut card, &mut MultiKeyPort(&mut nvs), &mut cipher, &TestScopes, &TestWipe, b"home", w));
     assert_eq!(f_unres.unresolved_mask, 1 << 1);
     card.fail_open_ns = None;
@@ -604,6 +617,20 @@ fn upsert_stage_revalidation_capacity_duplicates_and_incomplete_inventory_guards
         wb.run(|w| stage_wifi_network(&mut card, &mut MultiKeyPort(&mut nvs), &mut cipher, &mut rng, &TestScopes, &TestWipe, b"Ninth", &ninth_pw, w, &mut staged)),
         Err(StageError::Refused(UpsertRefusal::AtCapacity))
     );
+}
+
+#[test]
+fn rollback_duplicate_ssid_prefers_index_zero_and_forgets_both() {
+    let mut card = MemStore::default();
+    let mut nvs = MemStore::default();
+    let mut rng = TestRandom(31);
+    let mut cipher = AuthCipher;
+    let mut wb = WorkBuf::new();
+
+    for i in 0..3u8 {
+        let name = alloc::format!("Net{i}");
+        add_network(&mut card, &mut nvs, &mut rng, name.as_bytes(), b"password-1234");
+    }
 
     // Rollback edit creates duplicate SSID at slot 0 matching slot 2 ("Net2"):
     let dup_name = CString::new("Net2").unwrap();
@@ -614,7 +641,7 @@ fn upsert_stage_revalidation_capacity_duplicates_and_incomplete_inventory_guards
     let inv = wb.run(|w| enumerate_wifi_networks(&mut card, &mut MultiKeyPort(&mut nvs), &mut cipher, &TestScopes, &TestWipe, w, |e| emitted.push(e)));
     assert!(!inv.entries[0].unwrap().duplicate_conflict() && inv.entries[2].unwrap().duplicate_conflict());
 
-    // Hint pointing to duplicate slot 2 is rejected in favor of index 0; Forget by SSID removes BOTH!
+    // Hint pointing to duplicate slot 2 is rejected in favor of index 0; Forget by SSID removes BOTH.
     assert_eq!(save_wifi_hint(&mut card, WifiHintTarget { index: WifiSlotIndex::new(2).unwrap(), nonce: *inv.entries[2].unwrap().nonce() }), WifiCommit::Saved);
     let pref = wb.run(|w| restore_preferred_wifi_network(&mut card, &mut MultiKeyPort(&mut nvs), &mut cipher, &TestScopes, &TestWipe, &mut c, None, w));
     assert_eq!((pref.selected, pref.used_hint), (Some(WifiSlotIndex::FIRST), false));
@@ -658,7 +685,7 @@ fn malformed_key_in_empty_group_is_refused_without_regeneration() {
 }
 
 #[test]
-fn hint_validation_mid_restore_swap_and_forget_all_fault_recovery() {
+fn hint_validation_and_mid_restore_card_swap_rejection() {
     let mut card = MemStore::default();
     let mut nvs = MemStore::default();
     let mut rng = TestRandom(41);
@@ -678,7 +705,7 @@ fn hint_validation_mid_restore_swap_and_forget_all_fault_recovery() {
     let pref = wb.run(|w| restore_preferred_wifi_network(&mut card, &mut MultiKeyPort(&mut nvs), &mut cipher, &TestScopes, &TestWipe, &mut c, None, w));
     assert_eq!((pref.selected, pref.used_hint), (Some(s1.index()), true));
 
-    // Stale/forged nonce grants zero authority and falls back to index 0!
+    // Stale/forged nonce grants zero authority and falls back to index 0.
     let mut forged = *s1.nonce();
     forged[0] ^= 0xff;
     assert_eq!(save_wifi_hint(&mut card, WifiHintTarget { index: s1.index(), nonce: forged }), WifiCommit::Saved);
@@ -686,7 +713,7 @@ fn hint_validation_mid_restore_swap_and_forget_all_fault_recovery() {
     assert_eq!((pref.selected, pref.used_hint), (Some(s0.index()), false));
 
     // Card swap between inventory and final restore inside restore_preferred_wifi_network
-    // must reject mismatched credential and wipe choice + password!
+    // must reject mismatched credential and wipe choice + password.
     let mut swap_target = MemStore::default();
     let _other = add_network(&mut swap_target, &mut nvs, &mut rng, b"EvilSwap", b"evil-swap-pass");
     struct SwapOnFinalRead { first: MemStore, second: MemStore, slot0_opens: u32 }
@@ -713,16 +740,27 @@ fn hint_validation_mid_restore_swap_and_forget_all_fault_recovery() {
     let swap_rep = wb.run(|w| restore_preferred_wifi_network(&mut swap_card, &mut MultiKeyPort(&mut nvs), &mut cipher, &TestScopes, &TestWipe, &mut c, Some(&mut swap_pw), w));
     assert_eq!((swap_rep.selected, swap_rep.used_hint), (None, false));
     assert!(!c.saved && swap_pw.size() == 0 && swap_pw.bytes() == &[0; PASSWORD_BYTES]);
-    card = swap_card.first;
+}
 
-    // Forget All: unmounted card refuses without erasing either key!
+#[test]
+fn forget_all_unmounted_partial_cut_and_key_erase_recovery() {
+    let mut card = MemStore::default();
+    let mut nvs = MemStore::default();
+    let mut rng = TestRandom(42);
+    let mut wb = WorkBuf::new();
+
+    add_network(&mut card, &mut nvs, &mut rng, b"Alpha", b"alpha-pass-123");
+    let s1 = add_network(&mut card, &mut nvs, &mut rng, b"Beta", b"beta-pass-456");
+    assert_eq!(save_wifi_hint(&mut card, WifiHintTarget { index: s1.index(), nonce: *s1.nonce() }), WifiCommit::Saved);
+
+    // Unmounted card refuses without erasing either key.
     card.mounted = false;
     let unmounted = wb.run(|w| forget_all_wifi_networks(&mut card, &mut MultiKeyPort(&mut nvs), &TestScopes, &TestWipe, w));
     assert_eq!(unmounted.status, ForgetAllStatus::UnreadableInventory);
     assert!(nvs.get_durable(KEY_NAMESPACE, KEY_NAME).is_some() && nvs.get_durable(KEY_NAMESPACE, EXTRA_KEY_NAME).is_some());
     card.mounted = true;
 
-    // Partial cut mid-Forget-All -> Incomplete, keys preserved; key erase fail -> Incomplete; retry -> Completed!
+    // Partial cut mid-Forget-All -> Incomplete, keys preserved; key erase fail -> Incomplete; retry -> Completed.
     card.put_calls = 0;
     card.fail_put_at = Some(3);
     let cut = wb.run(|w| forget_all_wifi_networks(&mut card, &mut MultiKeyPort(&mut nvs), &TestScopes, &TestWipe, w));
@@ -805,7 +843,7 @@ fn damaged_unknown_ambiguous_and_unauthenticated_slots_are_never_recycled() {
 }
 
 #[test]
-fn boundary_lengths_open_to_secured_upgrade_and_key_write_faults() {
+fn key_write_fault_aborts_staging_without_touching_card() {
     let mut card = MemStore::default();
     let mut nvs = MemStore::default();
     let mut rng = TestRandom(71);
@@ -820,7 +858,17 @@ fn boundary_lengths_open_to_secured_upgrade_and_key_write_faults() {
         Err(StageError::KeyCommit(WifiCommit::NotSaved))
     ));
     assert!(staged.is_none() && card.writes == 0);
-    nvs.fail_put_at = None;
+}
+
+#[test]
+fn boundary_lengths_open_to_secured_upgrade_and_invalid_ssids() {
+    let mut card = MemStore::default();
+    let mut nvs = MemStore::default();
+    let mut rng = TestRandom(72);
+    let mut cipher = AuthCipher;
+    let mut wb = WorkBuf::new();
+    let mut staged = None;
+    let pw = TestSecret::<PASSWORD_BYTES>::new(b"secret-12345");
 
     let open = add_network(&mut card, &mut nvs, &mut rng, b"X", b"");
     assert_eq!((open.index().as_u8(), open.security()), (0, WifiSecurity::Open));
@@ -845,7 +893,7 @@ fn boundary_lengths_open_to_secured_upgrade_and_key_write_faults() {
 }
 
 #[test]
-fn mid_operation_card_swaps_are_blocked_in_write_transactions_and_key_erases() {
+fn forget_ssid_and_commit_staged_block_card_swap_on_rw_open() {
     let mut card_a = MemStore::default();
     let mut card_b = MemStore::default();
     let mut nvs = MemStore::default();
@@ -856,7 +904,6 @@ fn mid_operation_card_swaps_are_blocked_in_write_transactions_and_key_erases() {
     add_network(&mut card_a, &mut nvs, &mut rng, b"TargetNet", b"target-secret");
     add_network(&mut card_b, &mut nvs, &mut rng, b"InnocentNet", b"innocent-secret");
 
-    // 1) Card swap between forget_wifi_ssid inventory and RW write transaction MUST NOT delete InnocentNet!
     struct SwapOnRwOpen { a: MemStore, b: MemStore, swapped: bool }
     impl Backend for SwapOnRwOpen {
         fn begin(&mut self, ns: &str, ro: bool) -> StorageOpen {
@@ -873,7 +920,7 @@ fn mid_operation_card_swaps_are_blocked_in_write_transactions_and_key_erases() {
         fn readback_durable(&self) -> bool { if self.swapped { self.b.readback_durable() } else { self.a.readback_durable() } }
     }
     impl WifiCardBackend for SwapOnRwOpen {
-        // Even if session token hadn't incremented yet, the RW transaction checks the exact expected nonce!
+        // Even if session token hadn't incremented yet, the RW transaction checks the exact expected nonce.
         fn card_session(&mut self) -> Option<u64> { Some(1) }
         fn namespace_absent(&mut self, ns: &str) -> bool { if self.swapped { self.b.namespace_absent(ns) } else { self.a.namespace_absent(ns) } }
         fn namespace_initialized_empty(&mut self, ns: &str) -> bool { if self.swapped { self.b.namespace_initialized_empty(ns) } else { self.a.namespace_initialized_empty(ns) } }
@@ -885,7 +932,6 @@ fn mid_operation_card_swaps_are_blocked_in_write_transactions_and_key_erases() {
     assert_eq!((f.removed_mask, f.unresolved_mask), (0, 1 << 0), "swapped target must be unresolved, not deleted");
     assert_eq!(swap.b.writes, b_writes_before, "unrelated network on swapped card B was overwritten");
 
-    // 2) Card swap between commit_staged_wifi_network inventory and RW write transaction MUST NOT overwrite InnocentNet!
     let mut staged = None;
     let new_pw = TestSecret::<PASSWORD_BYTES>::new(b"updated-target");
     wb.run(|w| stage_wifi_network(&mut swap.a, &mut MultiKeyPort(&mut nvs), &mut cipher, &mut rng, &TestScopes, &TestWipe, b"TargetNet", &new_pw, w, &mut staged)).unwrap();
@@ -894,9 +940,16 @@ fn mid_operation_card_swaps_are_blocked_in_write_transactions_and_key_erases() {
     let c = wb.run(|w| commit_staged_wifi_network(&mut swap, &mut MultiKeyPort(&mut nvs), &mut cipher, &TestScopes, &TestWipe, &cand, w));
     assert_eq!(c, WifiCommit::NotSaved, "staged commit overwrote swapped card B inside RW transaction");
     assert_eq!(swap.b.writes, b_writes_before);
+}
 
-    // 3) Forget All: replacing card with an empty replacement right after tombstones
-    //    (at pre-key-erase barrier) stops with Incomplete and erases NEITHER key!
+#[test]
+fn forget_all_preserves_keys_on_card_swap_or_removal_before_key_erase() {
+    let mut nvs = MemStore::default();
+    let mut rng = TestRandom(90);
+    let mut wb = WorkBuf::new();
+
+    // Replacing card with an empty replacement right after tombstones
+    // (at pre-key-erase barrier) stops with Incomplete and erases NEITHER key.
     let mut card_c = MemStore::default();
     add_network(&mut card_c, &mut nvs, &mut rng, b"Slot0", b"slot0-pw");
     add_network(&mut card_c, &mut nvs, &mut rng, b"Slot1", b"slot1-pw");
@@ -911,7 +964,6 @@ fn mid_operation_card_swaps_are_blocked_in_write_transactions_and_key_erases() {
         }
         fn put_bytes(&mut self, p: DurableWrite, k: &str, b: &[u8]) -> usize {
             let n = self.inner.put_bytes(p, k, b);
-            // After 4 writes (slot0 mirrored + slot1 mirrored), swap to a fresh empty card!
             if self.inner.put_calls >= 4 { self.swapped = true; }
             n
         }
@@ -930,7 +982,7 @@ fn mid_operation_card_swaps_are_blocked_in_write_transactions_and_key_erases() {
     assert!(nvs.get_durable(KEY_NAMESPACE, KEY_NAME).is_some(), "primary key erased after card swap");
     assert!(nvs.get_durable(KEY_NAMESPACE, EXTRA_KEY_NAME).is_some(), "extra key erased after card swap");
 
-    // 4) Forget All: card removed between Primary key erase and Extra key erase MUST stop and preserve Extra key!
+    // Card removed between Primary key erase and Extra key erase MUST stop and preserve Extra key.
     let mut card_d = MemStore::default();
     add_network(&mut card_d, &mut nvs, &mut rng, b"KeepExtra0", b"k0-pw");
     add_network(&mut card_d, &mut nvs, &mut rng, b"KeepExtra1", b"k1-pw");
