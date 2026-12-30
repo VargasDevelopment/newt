@@ -141,7 +141,9 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         });
         let said = whole && room;
         // A finish whose book is lost is only in the ledger's count. That one
-        // then goes on to speak, also for the origins whose marks went.
+        // then goes on to speak, also for the origins whose marks went. An
+        // origin that had said them all stays with its rows: it misses that
+        // one finish, but its count would add again all that others share.
         let all = said && finished >= ledger.books_finished().into();
         let mut spoken = table.spoken();
         if !all { spoken &= !speaker.before; } else if changed == 0 { spoken |= 1 << me; }
