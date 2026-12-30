@@ -84,6 +84,27 @@ def browse(r):
         assert 'Wi-Fi scan:' not in log and 'Wi-Fi join:' not in log
         assert before == r.records(), 'browse or cancel mutated saved networks'
 
+def legacy_forget(r, legacy):
+    def old_run(*actions):
+        preview_driver.fresh(r.world)
+        (r.world / 'retained.bin').unlink(missing_ok=True)
+        preview_driver.write_conf(r.world, {'wifi.networks': '-30,1,Studio'})
+        return rust_preview.run(legacy, r.world, [*settings_row(7), 1, *actions])[1]
+
+    assert SAVED in old_run(5, 1)
+    original = r.records()
+    assert JOINED in r.run(FIRST, TEST)
+    assert original.items() <= r.records().items(), 'upgrade rewrote the legacy member'
+    r.add('Garden')
+    extra = r.records()['extra']
+    assert JOINED in old_run(5, 5, 1)
+    assert FORGOT in old_run(5, 5, 5, 1)
+    before = r.records()
+    assert 'key' not in before and before['extra'] == extra
+    assert JOINED in r.run(FIRST, TEST), 'legacy Forget hid the surviving member'
+    assert r.records() == before, 'Test repaired the legacy tombstone'
+    r.add('Studio')
+    assert r.records()['extra'] == extra and JOINED in r.run(SECOND, TEST)
 
 
 def two_keys(r, cold_binary=None):
@@ -233,6 +254,11 @@ def main():
             with host_common.native_fixture_root() as world:
                 case(Reader(world, binary, touch))
             print('PASS', 'A4' if touch else 'X3', case.__name__)
+        if not touch:
+            legacy = Path(sys.argv[1]) if len(sys.argv) > 1 else rust_preview.build()
+            with host_common.native_fixture_root() as world:
+                legacy_forget(Reader(world, binary, False), legacy)
+            print('PASS X3 legacy Forget and re-entry')
         if not touch and negative_controls(__file__):
             controls(binary)
 

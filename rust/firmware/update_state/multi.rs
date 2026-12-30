@@ -49,7 +49,7 @@ impl State {
         let mut cipher = sdk.cipher();
         self.with_wifi(board, |card, keys, work| {
             let inventory = scan_wifi_inventory(card, keys, &mut cipher, &Scopes, &Wipe, work);
-            if !inventory.is_complete() || inventory.fingerprint() != view.manager.fingerprint
+            if !inventory.is_readable() || inventory.fingerprint() != view.manager.fingerprint
                 || card.card_session() != Some(view.manager.session) { return None; }
             let Ok(name) = core::ffi::CStr::from_bytes_until_nul(&view.joining.name) else { return None };
             let ssid = name.to_bytes();
@@ -72,6 +72,14 @@ impl State {
             if member.is_some() != (view.manager.menu == Menu::Change) {
                 view.menu(Menu::AlreadySaved);
                 return None;
+            }
+            // Only a requested save may repair legacy Forget before staging.
+            if !inventory.is_complete() {
+                let (_, failed) = repair_unmirrored_tombstones(card);
+                if failed != 0 || card.card_session() != Some(view.manager.session) {
+                    view.commit = WifiCommit::Unconfirmed;
+                    return None;
+                }
             }
             let mut random = WifiRandom { entropy: &mut view.entropy, ports: sdk };
             let mut staged = None;

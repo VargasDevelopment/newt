@@ -212,6 +212,13 @@ impl WifiInventory {
                 .all(|&s| matches!(s, WifiSlotState::Empty | WifiSlotState::Usable))
     }
 
+    /// Legacy Forget leaves a single tombstone. Other members can still be
+    /// read, but allocation requires repair and a fresh complete inventory.
+    pub fn is_readable(&self) -> bool {
+        use WifiSlotState::*;
+        self.card_available && self.states.iter().all(|s| matches!(s, Empty | Usable | UnmirroredTombstone))
+    }
+
     pub fn first_proven_empty(&self) -> Option<WifiSlotIndex> {
         for index in WifiSlotIndex::ALL {
             if self.states[index.as_usize()] == WifiSlotState::Empty {

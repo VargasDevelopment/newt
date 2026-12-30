@@ -157,8 +157,6 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("dev_put_test.py")
     test("dev_sd_maint_test.py")
     test("wifi_multi_store_test.py")
-    test("wifi_multi_ui_test.py", uses=(ROOT / ".build/rust-preview/multi-wifi",
-                                        ROOT / ".build/rust-preview/a4/multi-wifi"))
     test("stats_sync_test.py")
     test("dev_usb_live_capture_test.py")
     test("producer_fill_policy_test.py")
@@ -315,6 +313,8 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("frozen_raster_test.py")
     test("preview_owners_test.py", preview, after=("compile newt-preview",))
     test("preview_update_test.py", preview, after=("compile newt-preview",))
+    test("wifi_multi_ui_test.py", ROOT / ".build/rust-preview/firmware", after=("compile newt-preview",),
+         uses=(ROOT / ".build/rust-preview/multi-wifi", ROOT / ".build/rust-preview/a4/multi-wifi"))
     test("ota_rollout_journey_test.py", preview, "--negative-controls",
          after=("compile newt-preview",), uses=(ROOT / ".build/rust-preview/a4",))
     test("preview_reader_wake_test.py", preview, after=("compile newt-preview",))

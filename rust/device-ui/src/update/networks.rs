@@ -37,7 +37,7 @@ impl<P, S> UpdateView<'_, P, S> {
         self.network_focus = 0;
         self.page = UpdatePage::Networks;
         self.scan = WifiScan::Done;
-        if !inventory.is_complete() || session == 0 {
+        if !inventory.is_readable() || session == 0 {
             self.manager.menu = Menu::Unavailable;
             return;
         }

@@ -85,6 +85,7 @@ PACKET_INPUTS = {'large_epub_corpus_test.py': ('tools/large_epub_corpus.py',),
                      'rust/core/src/dev_sd_maint/tests.rs',
                  ),
                  'wifi_multi_ui_test.py': (
+                     'rust/core/src/wifi_network_store/multi/ops.rs',
                      'rust/firmware/home_startup.rs',
                      'rust/firmware/update_keys.rs',
                      'rust/firmware/update_mode.rs',
