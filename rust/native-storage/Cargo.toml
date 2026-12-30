@@ -19,8 +19,18 @@ native-host = []
 # The Hub activation journal and sealing key; private network-boot builds only.
 hub = ["dep:newt-hub-mark", "newt-core/hub"]
 hub-adoption-bench = ["hub"]
+# Phase 1 multi-network Wi-Fi SD routing; no shipping firmware consumer yet.
+multi-wifi = ["newt-core/multi-wifi"]
 
 # Development only: card files for a seeded test reader.
 [[example]]
 name = "hub-seed-journal"
 required-features = ["hub"]
+
+# Phase 1 multi-network SD/NVS routing and cold-boot FAT model harness;
+# tests/wifi_multi_store_test.py runs it with its negative controls.
+[[test]]
+name = "wifi_multi_router"
+path = "tests/wifi_multi_router.rs"
+test = false
+required-features = ["multi-wifi"]

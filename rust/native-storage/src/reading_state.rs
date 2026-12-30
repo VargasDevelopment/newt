@@ -89,6 +89,14 @@ pub trait StateMedium<N: Native> {
     fn release_pages_for_state(&mut self);
     /// Mount, or confirm, the card. State I/O is never cancelled.
     fn mount(&mut self, native: Option<&mut N>) -> bool;
+    /// Stable non-zero mount session token that changes whenever the card is
+    /// removed, unmounted, or swapped. Defaults to `0` (fail-closed) so media
+    /// without explicit mount-session continuity tracking never pass Wi-Fi
+    /// continuity barriers.
+    #[cfg(feature = "multi-wifi")]
+    fn card_session_id(&self) -> u64 {
+        0
+    }
 }
 
 #[path = "reading_state/facts.rs"]
@@ -670,6 +678,15 @@ impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
     }
 
     fn begin(&mut self, name: &str, readonly: bool) -> StorageOpen {
+        self.begin_checked(name, readonly, None)
+    }
+
+    fn begin_checked(
+        &mut self,
+        name: &str,
+        readonly: bool,
+        expected_session: Option<u64>,
+    ) -> StorageOpen {
         self.end();
         if !reading_state_namespace(name) {
             return StorageOpen::Failed;
@@ -680,6 +697,27 @@ impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
             } else {
                 StorageOpen::Failed
             };
+        }
+        #[cfg(feature = "multi-wifi")]
+        let session_ok = |medium: &M| {
+            expected_session.is_none_or(|expected| {
+                let id = medium.card_session_id();
+                id != 0 && id == expected
+            })
+        };
+        #[cfg(not(feature = "multi-wifi"))]
+        let _ = expected_session;
+        #[cfg(feature = "multi-wifi")]
+        if !session_ok(self.medium) {
+            return StorageOpen::Failed;
+        }
+        // Wi-Fi restores (read-only opens) must NEVER write to SD: if a prior
+        // sync failed and left buffered data, fail closed instead of opening RW
+        // to run the modified-handle barrier.
+        let wifi_guarded = newt_core::reading_state_namespace::MULTI_WIFI_ENABLED
+            && newt_core::reading_state_namespace::wifi_reserved_namespace(name);
+        if readonly && self.facts.sync_failed && wifi_guarded {
+            return StorageOpen::Failed;
         }
         self.active = Record::allocate::<N, M>(name);
         let Some((active, io, facts)) = self.parts() else {
@@ -692,11 +730,21 @@ impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
         };
         let found = active.open(io, mode, name);
         if found == Found::Valid {
-            if facts.sync_failed && !active.settle(io) {
-                self.fail();
-                return StorageOpen::Failed;
+            if facts.sync_failed {
+                #[cfg(feature = "multi-wifi")]
+                if !session_ok(self.medium) {
+                    self.end();
+                    return StorageOpen::Failed;
+                }
+                let Some((active, io, _)) = self.parts() else {
+                    return StorageOpen::Failed;
+                };
+                if !active.settle(io) {
+                    self.fail();
+                    return StorageOpen::Failed;
+                }
+                self.facts.sync_failed = false;
             }
-            facts.sync_failed = false;
             return StorageOpen::Opened;
         }
         if found == Found::Failed {
@@ -704,7 +752,7 @@ impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
             return StorageOpen::Failed;
         }
         let damaged = found == Found::Damaged;
-        if damaged && (active.stats || restoration_ack_namespace(name)) {
+        if damaged && (active.stats || restoration_ack_namespace(name) || wifi_guarded) {
             self.end();
             return StorageOpen::Damaged;
         }
@@ -712,6 +760,14 @@ impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
             self.end();
             return StorageOpen::Missing;
         }
+        #[cfg(feature = "multi-wifi")]
+        if !session_ok(self.medium) {
+            self.end();
+            return StorageOpen::Failed;
+        }
+        let Some((active, io, facts)) = self.parts() else {
+            return StorageOpen::Failed;
+        };
         if !active.create::<N, M>(io, facts, name, damaged)
             || active.open(io, Open::ReadWrite, name) != Found::Valid
         {
@@ -779,6 +835,45 @@ impl<'s, N: Native, M: StateMedium<N>> SdReadingState<'s, N, M> {
     /// damaged file, which a read-only open reports as Missing, is not absent.
     fn absent(&mut self, name: &str) -> bool {
         file_name::<N, M>(name, stats_namespace(name)).is_some_and(|file| self.file_at(&file) == Some(false))
+    }
+
+    /// True only when an open SD transaction's `slot0` and `slot1` copy sectors
+    /// are all literally zero (clean post-create state, zero torn NRSK copies).
+    /// Leaves the active file handle open.
+    #[cfg(feature = "multi-wifi")]
+    fn active_copies_all_zero(&mut self) -> bool {
+        let Some((active, io, _)) = self.parts() else {
+            return false;
+        };
+        let mut record = [0; RECORD_BYTES];
+        for key in 1..KEYS.len() {
+            for copy in 0..2 {
+                if !active.read_at(io, copy_offset(key, copy), &mut record)
+                    || record.iter().any(|&b| b != 0)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// True only when a mounted card holds an intact NRS2 file for `name` whose
+    /// `slot0` and `slot1` copy sectors are all literally zero (the exact clean
+    /// post-`Record::create` state after a power cut before any first payload write).
+    #[cfg(feature = "multi-wifi")]
+    fn initialized_empty(&mut self, name: &str) -> bool {
+        self.end();
+        if !reading_state_namespace(name) || !self.mounted() {
+            return false;
+        }
+        self.active = Record::allocate::<N, M>(name);
+        let opened = self
+            .parts()
+            .is_some_and(|(active, io, _)| active.open(io, Open::SourceReadOnly, name) == Found::Valid);
+        let all_zero = opened && self.active_copies_all_zero();
+        self.end();
+        all_zero
     }
 
     fn remove(&mut self, name: &str) -> bool {
@@ -944,6 +1039,11 @@ impl<L: Backend, N: Native, M: StateMedium<N>> Backend for ReadingStateRouter<'_
         self.end();
         self.routed = reading_state_namespace(namespace);
         if !self.routed {
+            if newt_core::reading_state_namespace::MULTI_WIFI_ENABLED
+                && newt_core::reading_state_namespace::wifi_reserved_namespace(namespace)
+            {
+                return StorageOpen::Failed;
+            }
             return self.nvs.begin(namespace, readonly);
         }
         self.state.begin(namespace, readonly)
@@ -1010,6 +1110,49 @@ impl<L: Backend, N: Native, M: StateMedium<N>> StatsBackend for ReadingStateRout
 impl<L: Backend, N: Native, M: StateMedium<N>> Drop for ReadingStateRouter<'_, L, N, M> {
     fn drop(&mut self) {
         self.end();
+    }
+}
+
+#[cfg(feature = "multi-wifi")]
+impl<L: Backend, N: Native, M: StateMedium<N>>
+    newt_core::wifi_network_store::multi::WifiCardBackend for ReadingStateRouter<'_, L, N, M>
+{
+    fn card_session(&mut self) -> Option<u64> {
+        // Probe SD state folder via `state.state_folder()` without closing any
+        // open SD record transaction, so continuity can be verified inside active writes.
+        if matches!(self.state.state_folder(), StorageOpen::Opened | StorageOpen::Missing) {
+            let id = self.state.medium.card_session_id();
+            (id != 0).then_some(id)
+        } else {
+            None
+        }
+    }
+
+    fn namespace_absent(&mut self, namespace: &str) -> bool {
+        self.absent(namespace)
+    }
+
+    fn namespace_initialized_empty(&mut self, namespace: &str) -> bool {
+        self.end();
+        reading_state_namespace(namespace) && self.state.initialized_empty(namespace)
+    }
+
+    fn active_copies_all_zero(&mut self) -> bool {
+        self.routed && self.state.active_copies_all_zero()
+    }
+
+    fn begin_in_session(
+        &mut self,
+        namespace: &str,
+        readonly: bool,
+        expected_session: u64,
+    ) -> StorageOpen {
+        self.end();
+        self.routed = reading_state_namespace(namespace);
+        if !self.routed {
+            return StorageOpen::Failed;
+        }
+        self.state.begin_checked(namespace, readonly, Some(expected_session))
     }
 }
 

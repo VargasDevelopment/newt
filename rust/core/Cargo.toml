@@ -21,6 +21,8 @@ page-turn-trace = []
 pinned-harness = []
 # The private Hub network boot; never in shippable images.
 hub = ["dep:newt-hub-mark"]
+# Phase 1 multi-network Wi-Fi SD routing; no shipping firmware consumer yet.
+multi-wifi = []
 
 [dependencies]
 salamander-device = { path = "../salamander/device" }

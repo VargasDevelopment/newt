@@ -39,8 +39,8 @@ pub trait Cipher {
 
 // Sized view for the existing generic durable algorithm, forwarding its permit
 // and specialized readback unchanged. The optional flag is the frozen witness.
-pub(super) struct BackendLoan<'a> { backend: &'a mut dyn Backend, wrote: Option<&'a mut bool> }
-impl<'a> BackendLoan<'a> { pub(super) fn new(backend: &'a mut dyn Backend, wrote: Option<&'a mut bool>) -> Self { Self { backend, wrote } } }
+pub(in crate::wifi_network_store) struct BackendLoan<'a> { backend: &'a mut dyn Backend, wrote: Option<&'a mut bool> }
+impl<'a> BackendLoan<'a> { pub(in crate::wifi_network_store) fn new(backend: &'a mut dyn Backend, wrote: Option<&'a mut bool>) -> Self { Self { backend, wrote } } }
 impl Backend for BackendLoan<'_> {
     fn begin(&mut self, namespace: &str, readonly: bool) -> StorageOpen { self.backend.begin(namespace, readonly) }
     fn end(&mut self) { self.backend.end(); }

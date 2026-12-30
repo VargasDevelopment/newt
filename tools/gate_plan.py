@@ -156,6 +156,7 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("activity_reporting_test.py")
     test("dev_put_test.py")
     test("dev_sd_maint_test.py")
+    test("wifi_multi_store_test.py")
     test("stats_sync_test.py")
     test("dev_usb_live_capture_test.py")
     test("producer_fill_policy_test.py")

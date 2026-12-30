@@ -79,3 +79,7 @@ impl Codec<BYTES> for WifiNetworkCodec {
 }
 
 #[path = "wifi_network_store/workflow.rs"] pub mod workflow;
+#[cfg(any(feature = "multi-wifi", test))]
+#[path = "wifi_network_store/hint.rs"] pub mod hint;
+#[cfg(any(feature = "multi-wifi", test))]
+#[path = "wifi_network_store/multi.rs"] pub mod multi;
