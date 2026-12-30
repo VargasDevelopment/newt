@@ -113,14 +113,16 @@ Newt in the current menu. Installing an image always restarts into it.
   words and restarts. Startup consumes it before any reading allocation.
   Only a software reset honors it. Leaving these pages restarts Newt.
 - On the A4, Newt closes the book source before opening the network pages
-  (Settings Wi-Fi, Check for updates, Quick Start Wi-Fi, and Add books) in the
-  current boot. Back and ten idle minutes return to the calling menu (and
-  Books rescans the remounted card after Add books). Home returns to Home.
-  After every scan, join, or Add books session, Newt clears the Wi-Fi driver's
-  config before `esp_wifi_deinit`, verifies that the radio stopped, the driver
-  and event loop shut down, the network interface is gone, the flash fence is
-  down and the frame and secrets are clear. Uncertain cleanup fails closed to
-  a restart. Sync still uses a separate boot.
+  (Settings Wi-Fi, Check for updates, Quick Start Wi-Fi, Add books, and manual
+  Hub Sync) in the current boot. Back and ten idle minutes return to the
+  calling menu (and Books rescans the remounted card after Add books); manual
+  Hub Sync returns directly to the open reading page. Home returns to Home.
+  After every scan, join, Add books, or manual Sync session, Newt clears the
+  Wi-Fi driver's config before `esp_wifi_deinit`, verifies that the radio
+  stopped, the driver and event loop shut down, the network interface is gone,
+  the flash fence is down and the frame and secrets are clear. Uncertain
+  cleanup fails closed to a restart. Sync setup, pairing and management modes
+  still use a separate boot.
 
 **How the installer writes** (`SlotInstaller`,
 `rust/core/src/slot_installer.rs`, one writer for every source):

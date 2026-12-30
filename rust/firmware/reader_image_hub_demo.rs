@@ -65,6 +65,15 @@ impl Demo {
         self.landing = None;
     }
 
+    #[cfg(feature = "a4")]
+    pub(super) fn reset_for_visit_return(&mut self) {
+        self.owed = false;
+        self.asked = None;
+        self.landing = None;
+        self.clear_notice_timer();
+        self.chosen();
+    }
+
     /// The reader opens a book: this Sync's result is for none after it.
     pub(super) fn chosen(&mut self) {
         self.finish_return_open();
@@ -384,6 +393,11 @@ impl Runtime {
         drain_hub_input(events);
         let failure = match start {
             Ok(()) => {
+                #[cfg(feature = "a4")]
+                if crate::update_entry::hub_sync_in_process() {
+                    home.network = UpdateModeRequest::HubSync;
+                    return;
+                }
                 self.hub_restart(home);
                 HubSyncResult::CouldNotStart
             }
@@ -464,6 +478,30 @@ impl Runtime {
         home.bus.log.flush();
         home.bus.board.restart();
         crate::app_power::stop()
+    }
+
+    /// Reopen the saved reading page after an in-process S3 Hub Sync visit,
+    /// delivering `result` through the same notice and fast offer-check flow
+    /// as a separate-boot `HubReturn`.
+    #[cfg(feature = "a4")]
+    #[inline(never)]
+    pub(super) fn finish_hub_sync_image(
+        &mut self,
+        home: &mut Home<'_>,
+        ui: &mut Application<'_>,
+        logical: &mut Frame,
+        events: &mut Events<'_, '_>,
+        result: HubSyncResult,
+    ) {
+        self.reader_ui.panel = ReaderPanel::Page;
+        self.reader_ui.selected = 0;
+        self.reader_ui.notice = ReaderUiNotice::None;
+        self.hub.reset_for_visit_return();
+        if ui.app.screen == newt_core::app::Screen::EpubReading && self.selection.active() {
+            self.hub.returning(result);
+        }
+        events.action.begin();
+        self.open_boot_image(home, ui, logical, events);
     }
 
     /// Check whether the currently shown page holds `place` using `holding()`,

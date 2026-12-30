@@ -79,6 +79,28 @@ impl From<TaskNotRunning> for ImageError {
     fn from(error: TaskNotRunning) -> Self { Self::InputTask(error) }
 }
 
+/// On A4+Hub builds, place `Application` (~2.6 KiB) in one boot-long `Fixed`
+/// allocation out of line so its stack frame unwinds before `start.run` and
+/// in-process `HubSync` runs with full loop-task stack margin.
+#[cfg(all(feature = "a4", feature = "hub"))]
+#[inline(never)]
+fn alloc_application<'sdk>(
+    board: &mut Board<'sdk>,
+    nvs: &mut Sdk552,
+    probe: &Probe,
+    definition: &'static mut core::mem::MaybeUninit<newt_tiny_app::Definition>,
+    home_refresh: &'static mut core::mem::MaybeUninit<super::home_refresh::HomeRefresh>,
+    #[cfg(feature = "dev-usb")] bridge: &'static mut core::mem::MaybeUninit<crate::dev_usb::Bridge>,
+    #[cfg(feature = "dev-usb")] panels: &'static mut core::mem::MaybeUninit<crate::dev_usb::PanelRing>,
+) -> Option<newt_sdk_heap::Fixed<Application<'sdk>>> {
+    let app = Application::new(
+        board, nvs, probe, definition, home_refresh,
+        #[cfg(feature = "dev-usb")] bridge,
+        #[cfg(feature = "dev-usb")] panels,
+    ).ok()?;
+    newt_sdk_heap::Fixed::try_new(app)
+}
+
 // The update boot shares the deferred input callback. Keep the reading
 // owners out of that callback's live frame on a Hub network boot.
 #[cfg_attr(feature = "hub", inline(never))]
@@ -95,12 +117,21 @@ pub fn run<'sdk>(mut board: Board<'sdk>, pending: PendingInput<'sdk>, start: Inp
     let crate::reading_storage::ReadingStorage { definition, home_refresh,
         #[cfg(feature = "dev-usb")] bridge,
         #[cfg(feature = "dev-usb")] panels, title, home: home_data, picture } = storage;
+    #[cfg(not(all(feature = "a4", feature = "hub")))]
     let mut ui = match Application::new(&mut board, &mut nvs, &probe, definition, home_refresh,
         #[cfg(feature = "dev-usb")] bridge,
         #[cfg(feature = "dev-usb")] panels,
     ) {
         Ok(ui) => ui,
         Err(_) => stop(&mut log, Some((&mut board, logical)), "hardware unavailable"),
+    };
+    #[cfg(all(feature = "a4", feature = "hub"))]
+    let mut ui = match alloc_application(&mut board, &mut nvs, &probe, definition, home_refresh,
+        #[cfg(feature = "dev-usb")] bridge,
+        #[cfg(feature = "dev-usb")] panels,
+    ) {
+        Some(ui) => ui,
+        None => stop(&mut log, Some((&mut board, logical)), "hardware unavailable"),
     };
     ui.info.wake = Some(boot.reason().as_bytes());
     let mut home = HomeRuntime::restore_durable(BoardBus { board, log }, nvs, FirmwareCard);
@@ -211,6 +242,23 @@ fn after_input<'sdk>(
                     }
                 }
                 crate::update_mode::Destination::Books => enter_books(home, ui, reader, logical, events),
+                #[cfg(feature = "hub")]
+                crate::update_mode::Destination::HubSync(result) => {
+                    // Match separate-boot HubReturn: ignore non-Power presses queued while
+                    // the Syncing card stays on glass during SD remount and book reopen.
+                    ui.home_unseen = true;
+                    reader.note_input(home.bus.board.millis());
+                    ui.read_info(home, events.action)?;
+                    ui.begin_press(reader);
+                    reader.finish_hub_sync(home, ui, logical, events, result);
+                    if !continues_reopen(ui, reader) {
+                        paint(home, ui, reader, logical, events, true, false)?;
+                    }
+                    finish_action(events, home);
+                    #[cfg(feature = "dev-usb")]
+                    ui.bridge.render_returned(ui.displayed.generation, true);
+                    continue;
+                }
                 crate::update_mode::Destination::Caller | crate::update_mode::Destination::Home => {}
             }
             reader.note_input(home.bus.board.millis());
@@ -491,6 +539,12 @@ fn loop_body<'sdk>(home: &mut Home<'sdk>, ui: &mut Application<'sdk>, reader: &m
                 Work::None => false,
                 work => reader.work(home, ui, work, logical, events),
             };
+            #[cfg(all(feature = "a4", feature = "hub"))]
+            if home.network != Default::default() {
+                ui.displayed.invalidate_touch(events.control);
+                finish_action(events, home);
+                return Ok(None);
+            }
             // Release the open's stack before leasing statistics and committing progress.
             // Complete the pair before another input can change the acknowledged page.
             reader.publish_accepted_open(home, ui, logical, events);

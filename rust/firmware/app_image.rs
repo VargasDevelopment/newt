@@ -88,6 +88,9 @@ pub trait Reader {
         events: &mut Events<'_, '_>) -> (bool, u32);
     fn save_exit(&mut self, home: &mut Home<'_>, now: u32, trace: crate::reader_action::Trace<'_>) -> SaveOutcome;
     fn close_source(&mut self, home: &mut Home<'_>) -> Result<(), Error>;
+    #[cfg(all(feature = "a4", feature = "hub"))]
+    fn finish_hub_sync(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
+        events: &mut Events<'_, '_>, result: newt_core::update_mode_request::HubSyncResult);
     fn preferences_result(&mut self, saved: bool, settings: ViewSettings);
     fn same_books(&mut self, io: &newt_native_io::UiIo, kept: &[u8], copy: &[u8]) -> bool;
     fn purge_cache(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>) -> bool;

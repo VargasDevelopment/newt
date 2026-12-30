@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! The Hub journal and sealing key on this boot's own card and NVS lease.
-//! Only the Hub network boot calls these; reader boot never constructs them.
+//! The Hub journal and sealing key on the network session's card and NVS lease.
+//! Only Hub network sessions (separate boot or A4 in-process visit) call these;
+//! reading-loop code never constructs them.
 #![forbid(unsafe_code)]
 use super::State;
 use crate::{home_startup::{with_card_port, with_state_parts}, hub_keys::NvsHubKeyBackend};
