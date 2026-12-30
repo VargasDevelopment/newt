@@ -241,10 +241,90 @@ fn a_moved_card_takes_back_its_own_when_the_first_table_was_refused() {
     assert_eq!(seen(&b), seeing(1, (0, 0), (0, 0), 0), "the retry left the former origin's finish");
 }
 
+/// Older firmware on the card before it moved left its finishes as a count.
+#[test]
+fn a_card_that_moved_from_older_firmware_counts_its_finish_once() {
+    let mut hub = hub_of_two();
+    let mut old = newt(&hub, 1, &[(1, finished(NOV, DEC + 1))]);
+    let id = part_id(0);
+    sync_meddled(&mut old, &mut hub, |_, _, body| names(body, &id).then_some(Lost::Status(403)));
+    let (mut moved, mut b) = (Newt::new(&hub, 2), newt(&hub, 3, &[]));
+    copy_card(&old, &mut moved);
+    mount(&mut moved, 2).unwrap();
+    for (sessions, facts, expected) in [
+        (6, finished(NOV, DEC + 1), seeing(0, (0, 0), (1, DEC + 1), 0)),
+        (7, finished(NOV, DEC + 9), seeing(0, (0, 0), (1, DEC + 9), 0)),
+        (8, started(NOV), seeing(1, (0, 0), (0, 0), 0)),
+    ] {
+        keep(&mut moved, sessions, &[(1, facts)]);
+        for reader in [&mut moved, &mut b] { sync(reader, &mut hub); }
+        assert_eq!([seen(&moved), seen(&b)], [expected.clone(), expected], "moved, after session {sessions}");
+    }
+}
+
+/// What a card says of its former origins, it says once, and not again when
+/// its cache is gone.
+#[test]
+fn a_card_speaks_once_for_the_origins_it_had() {
+    let mut hub = hub_of_two();
+    let mut a = newt(&hub, 1, &[(1, finished(NOV, DEC + 1))]);
+    sync(&mut a, &mut hub);
+    let (mut copy, mut b) = (Newt::new(&hub, 2), newt(&hub, 3, &[]));
+    copy_card(&a, &mut copy);
+    mount(&mut copy, 2).unwrap();
+    keep(&mut copy, 6, &[(1, started(NOV))]);
+    for reader in [&mut copy, &mut b] { sync(reader, &mut hub); }
+    assert_eq!(seen(&b), seeing(1, (0, 0), (0, 0), 0), "a former origin's finish stayed");
+    // The other card finishes the book on its own.
+    keep(&mut a, 7, &[(1, finished(NOV, DEC + 5))]);
+    sync(&mut a, &mut hub);
+    copy.card.model.files.retain(|name, _| !name.ends_with("newt-hub.nhh"));
+    for reader in [&mut copy, &mut b] { sync(reader, &mut hub); }
+    let one = seeing(0, (0, 0), (1, DEC + 5), 0);
+    assert_eq!([seen(&copy), seen(&b)], [one.clone(), one], "a lost cache took back another Newt's finish");
+}
+
+/// A card that cannot tell which origins it had says so with the next Sync.
+#[test]
+fn a_lookup_that_fails_once_leaves_no_former_finish() {
+    let mut before = hub_of_two();
+    let mut a = newt(&before, 1, &[(1, finished(NOV, DEC + 1))]);
+    sync(&mut a, &mut before);
+    for call in 1..=30 {
+        let mut hub = hub_of_two();
+        hub.history = before.history.clone();
+        let (mut moved, mut b) = (Newt::new(&hub, 2), newt(&hub, 3, &[]));
+        copy_card(&a, &mut moved);
+        mount(&mut moved, 2).unwrap();
+        keep(&mut moved, 6, &[(1, started(NOV))]);
+        moved.boot();
+        moved.card.model.faults.push(Fault::new(Op::Stat, call, 1, Effect::Errno("EIO"), 0));
+        let _ = moved.pass_with_link(&mut Connection::new(&mut hub), None, &mut || 0, &mut Default::default());
+        moved.card.model.faults.clear();
+        for reader in [&mut moved, &mut b] { sync(reader, &mut hub); }
+        assert_eq!(seen(&b), seeing(1, (0, 0), (0, 0), 0), "lookup {call} failed and the finish stayed");
+    }
+}
+
+/// The ledger counts two and the card has one: the count goes on to speak.
+#[test]
+fn a_finish_whose_book_is_lost_stays_in_the_count() {
+    let mut hub = hub_of_two();
+    let (mut a, mut b) = (newt(&hub, 1, &[(1, finished(NOV, DEC)), (2, finished(NOV, DEC + 1))]), newt(&hub, 2, &[]));
+    a.card.model.files.retain(|name, _| !name.contains("/sb0101"));
+    for _ in 0..2 { sync(&mut a, &mut hub); sync(&mut b, &mut hub); }
+    let got = seen(&b);
+    assert_eq!((got.finished, got.months[1]), (2, (1, DEC + 1)), "a finish without its book");
+}
+
 /// The Hub took the table and not the record with its digest. The finish in
-/// it is taken back before the next Sync.
+/// it is taken back before the next Sync, also when the card lost its note.
 #[test]
 fn a_finish_from_a_cut_sync_is_taken_back() {
+    for damaged in [false, true] { cut_then_unread(damaged); }
+}
+
+fn cut_then_unread(damaged: bool) {
     let mut hub = hub_of_two();
     let mut a = newt(&hub, 1, &[(1, started(NOV))]);
     sync(&mut a, &mut hub);
@@ -253,6 +333,10 @@ fn a_finish_from_a_cut_sync_is_taken_back() {
     sync_meddled(&mut a, &mut hub, |_, path, body| (path == RECORD_CAS && names(body, &summary)).then_some(Lost::Cut));
     assert_ne!(hub.history[&part_id(0)].0, table, "the cut came before the table");
     keep(&mut a, 7, &[(1, started(NOV))]);
+    if damaged {
+        let copy = a.card.model.files.iter_mut().find(|(name, _)| name.ends_with(books::FILE.name)).unwrap().1;
+        for bytes in [&mut copy.durable, &mut copy.readable] { bytes[PARTS * PAGE..].fill(0x5a); }
+    }
     sync(&mut a, &mut hub);
     let mut c = newt(&hub, 3, &[]);
     sync(&mut c, &mut hub);
@@ -387,7 +471,8 @@ fn a_table_that_cannot_be_used_hides_nothing_else() {
         status: CrossInkStatus::Imported, candidate: CrossInkCandidate::Primary, size: GLOBAL_BYTES as u8, bytes: raw,
     }).unwrap();
     let whole = seeing(2, (0, 0), (2, DEC + 1), 0);
-    for damage in ["magic", "newer format", "bad row", "sealed bytes", "short", "dropped", "missing", "refused"] {
+    for damage in ["magic", "newer format", "bad row", "sealed bytes", "short", "dropped", "missing", "refused",
+        "finish without a book", "book twice"] {
         let mut hub = hub_of_two();
         let mut a = newt(&hub, 1, &[(1, finished(NOV, DEC)), (2, started(NOV))]);
         let mut b = newt(&hub, 2, &[(8, finished(NOV, DEC + 1)), (9, started(DEC))]);
@@ -404,6 +489,12 @@ fn a_table_that_cannot_be_used_hides_nothing_else() {
             "bad row" => {
                 let mut table = open_history(&hub, id);
                 table[8 + 15] = 0x20;
+                seal_history(&mut hub, id, &table, 91);
+            }
+            "finish without a book" | "book twice" => {
+                let mut table = open_history(&hub, id);
+                table.copy_within(24..40, 8 + 4 * 16);
+                if damage != "book twice" { table[8 + 4 * 16..][..8].fill(0); }
                 seal_history(&mut hub, id, &table, 91);
             }
             "sealed bytes" => *hub.history.get_mut(&id).unwrap().1.last_mut().unwrap() ^= 1,
@@ -593,6 +684,17 @@ fn a_book_finished_before_newt_stays_out_of_every_count() {
     let (mut a, mut b) = (newt(&hub, 1, &[(1, imported)]), newt(&hub, 2, &[(1, started(DEC))]));
     for _ in 0..2 { sync(&mut a, &mut hub); sync(&mut b, &mut hub); }
     for reader in [&a, &b] { assert_eq!(seen(reader), seeing(0, (0, 0), (0, 0), 0), "finished before Newt"); }
+    // Finished again on one Newt: it has a day on every Newt, and the count of
+    // the import stays the only one.
+    let mut c = newt(&hub, 3, &[]);
+    keep(&mut b, 6, &[(1, finished(DEC, DEC + 3))]);
+    for _ in 0..2 { for reader in [&mut a, &mut b, &mut c] { sync(reader, &mut hub); } }
+    for reader in [&a, &c] {
+        let day = (1, DEC + 3);
+        assert_eq!(seen(reader), Seen { finished: 0, unfinished: 0, months: [(0, 0), day, day], partial: false },
+            "finished before Newt and again");
+    }
+    assert_eq!((seen(&b).finished, seen(&b).months[1]), (0, (1, DEC + 3)), "finished before Newt and here");
 }
 
 /// The Hub sees only sealed records of one size under opaque names.

@@ -6,13 +6,10 @@
 //! the copy it has.
 use super::{Absence, Link, Native, Outcome, P256Port, Pass, TryCryptoRng, get32, put32};
 use crate::{Directory, hub_one_book::live::PROOF, hub_stats::{books as copy, months, pack}};
-use newt_core::{hub_roster_state, reading_stats::{books::{Books, PARTS, Part, Speaker}, peer}, reading_stats_sync::Origin};
+use newt_core::{hub_roster_state, reading_stats::{counts_finished, books::{Books, PARTS, Part, Speaker}, peer}, reading_stats_sync::Origin};
 
 /// After the last row of `NWS2`. Older firmware keeps it as it was.
 const TAG: usize = 508;
-
-/// Beside the mark of the card's origin: it has said all its books once.
-const SPOKE: u32 = 1 << 31;
 
 const _: () = assert!(PROOF + size_of::<[Part; PARTS]>() <= hub_roster_state::PART);
 
@@ -33,24 +30,20 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
             .and_then(|_| peer::books(page, &self.head.collection, self.origin)).unwrap_or_default();
         self.work.books = held;
         let me = self.place.me.filter(|_| self.work.ledger.is_some());
+        // After a cut, the Hub can have a finish that this card has taken back
+        // since. Only this page says that there was none.
         let mut live = held[0] != tag
-            || months::read_page(self.card.native, self.card.facts, &copy::FILE, copy::BEGUN, page) == Some(tag)
+            || months::read_page(self.card.native, self.card.facts, &copy::FILE, copy::BEGUN, page) != Some(!tag)
             || !self.read_copy();
         let mut said = true;
         loop {
             if live && !self.fetch_books(tag)? { return Ok(self.keep_books()); }
             let mut changed = 0;
-            if let Some(me) = me && (live || held[1] != stamp) {
-                (said, changed) = self.say_books(me, held[2] & SPOKE == 0);
-            }
-            if changed != 0 && !live {
-                // The copy has no versions to write over.
-                live = true;
-                continue;
-            }
-            // After a cut, the Hub can have a finish that this card has taken
-            // back since. The next Sync must look.
-            if changed != 0 && self.store(&copy::FILE, copy::BEGUN, held[0]).is_err() { return Ok(self.keep_books()); }
+            if let Some(me) = me && (live || held[1] != stamp) { (said, changed) = self.say_books(me); }
+            if changed == 0 { break; }
+            // The copy has no versions to write over.
+            if !core::mem::replace(&mut live, true) { continue; }
+            if self.store(&copy::FILE, copy::BEGUN, tag).is_err() { return Ok(self.keep_books()); }
             for part in (0..self.work.used).filter(|part| changed & 1 << part != 0) {
                 let id = self.books_id(part)?;
                 *self.room.turn.bucket = parts(self.room.roster.part)[part];
@@ -61,15 +54,16 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
                     Err(error) => return Err(error),
                 }
             }
-            break;
+            // An origin that says its books for the first time looks again,
+            // and only then says that all of them are there.
+            if me.is_some_and(|me| self.table().spoken() & 1 << me != 0) { break; }
         }
         self.work.whole &= said;
         self.work.fetched = live;
         let digest = self.table().digest();
         put32(&mut self.work.summary, TAG, digest);
         let said = said && me.is_some();
-        self.work.books = [digest, if said { stamp } else { 0 },
-            self.place.me.map_or(0, |me| 1 << me) | if said { SPOKE } else { held[2] & SPOKE }];
+        self.work.books = [digest, if said { stamp } else { 0 }, self.place.me.map_or(0, |me| 1 << me)];
         Ok(())
     }
 
@@ -100,20 +94,18 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
     #[inline(never)]
     fn fetch_books(&mut self, tag: u32) -> Result<bool, Outcome<L::Failure>> {
         self.work.used = 0;
-        self.work.versions = Default::default();
         for part in 0..PARTS {
             let id = self.books_id(part)?;
             match self.fetch(&id, Absence::ReadOnly) {
-                Ok(None) => break,
                 Ok(version) => self.work.versions[part] = version,
                 Err(error) if Self::optional_refused(&error) => return Ok(false),
                 Err(error) => return Err(error),
             }
-            let bytes = &*self.room.turn.bucket;
-            if !Books::valid(bytes) { return Ok(false); }
-            parts(self.room.roster.part)[part] = *bytes;
+            if self.work.versions[part].is_none() { break; }
+            parts(self.room.roster.part)[part] = *self.room.turn.bucket;
             self.work.used = part + 1;
-            if !Books::full(bytes) { break; }
+            if !self.table().valid(part) { return Ok(false); }
+            if !self.table().full(part) { break; }
         }
         // The shared record vouches for so many parts, and none ever goes.
         Ok(self.work.used >= Books::count(tag))
@@ -122,26 +114,32 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
     /// Whether the card could say all it has and the table had room for it,
     /// and the parts that changed, one bit each.
     #[inline(never)]
-    fn say_books(&mut self, me: usize, fresh: bool) -> (bool, u32) {
+    fn say_books(&mut self, me: usize) -> (bool, u32) {
+        let mut speaker = Speaker { me: me as u8, before: 0, fresh: self.table().spoken() & 1 << me == 0 };
         let work = &mut *self.work;
-        let mut speaker = Speaker { me: me as u8, before: 0, fresh };
         // A card keeps the pack of each origin it had, also of one without
         // any reading, which no overlap would show.
-        for index in (0..super::ORIGINS).filter(|index| *index != me) {
+        for index in (0..super::ORIGINS).filter(|index| speaker.fresh && *index != me) {
             let Some(origin) = work.origin(index).first_chunk().copied().and_then(Origin::new) else { break; };
-            speaker.before |= u32::from(pack::exists(self.card.native, origin) == Some(true)) << index;
+            let Some(had) = pack::exists(self.card.native, origin) else { return (false, 0); };
+            speaker.before |= u32::from(had) << index;
         }
         let Some(ledger) = &work.ledger else { return (false, 0); };
-        let (mut room, mut changed) = (true, 0);
+        let (mut room, mut changed, mut finished) = (true, 0, 0);
         let mut table = Books { parts: parts(self.room.roster.part), used: work.used };
         let whole = copy::each(self.card.native, self.card.facts, ledger, &mut |digest, facts| {
+            finished += u16::from(counts_finished(facts));
             match table.say(speaker, digest, facts) {
                 Some(part) => changed |= part,
                 None => room = false,
             }
         });
         let said = whole && room;
-        if said { changed |= table.spoke(me); }
+        // A finish whose book is lost is only in the ledger's count, which
+        // then goes on to speak for this origin, and for those before it.
+        if said && changed == 0 && finished >= ledger.books_finished() {
+            changed = table.spoke(1 << me | speaker.before);
+        }
         work.used = table.used;
         (said, changed)
     }

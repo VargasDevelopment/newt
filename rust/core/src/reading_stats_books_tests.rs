@@ -104,10 +104,24 @@ fn a_card_takes_back_what_an_origin_it_had_before_finished() {
     table.say(A, id(1), finished(DAY + 2));
     table.say(next, id(1), started(DAY));
     assert_eq!(table.peek(B, id(1)), (DAY, None), "a finish of the card's former origin stayed");
-    // Once it has published, only its own mark shows that it took one back.
+    // Once it has published, it has the marks it had to take over.
     table.say(A, id(1), finished(DAY + 2));
     table.say(Speaker { fresh: false, ..next }, id(1), started(DAY));
     assert_eq!(table.peek(B, id(1)), (DAY, Some(DAY + 2)), "another card's finish was taken back");
+}
+
+/// Its own later day counts, not the one its former origin gave.
+#[test]
+fn a_card_that_finishes_again_after_a_move_moves_the_day() {
+    let next = Speaker { me: 1, before: 1, fresh: true };
+    let mut table = Table::new();
+    table.say(A, id(1), finished(DAY + 2));
+    for _ in 0..2 { table.say(next, id(1), finished(DAY + 2)); }
+    let settled = table.0;
+    table.say(Speaker { fresh: false, ..next }, id(1), finished(DAY + 2));
+    assert!(settled == table.0);
+    table.say(Speaker { fresh: false, ..next }, id(1), finished(DAY + 30));
+    assert_eq!(table.peek(B, id(1)), (DAY, Some(DAY + 30)));
 }
 
 #[test]
@@ -118,9 +132,9 @@ fn a_book_counts_once_wherever_it_was_finished() {
     table.say(B, id(2), finished(DAY + 3));
     // An origin that has not said all its books counts by its row.
     assert_eq!([None, Some(3)].map(|me| table.books().finished_elsewhere(me)), [(0, 0); 2]);
-    assert_eq!([3, 3].map(|me| table.books().spoke(me)), [1, 0]);
+    assert_eq!([8, 8].map(|origins| table.books().spoke(origins)), [1, 0]);
     assert_eq!([None, Some(3), Some(0)].map(|me| table.books().finished_elsewhere(me)), [(8, 2), (8, 0), (0, 0)]);
-    table.books().spoke(0);
+    table.books().spoke(1);
     assert_eq!([None, Some(3), Some(0)].map(|me| table.books().finished_elsewhere(me)), [(9, 2), (9, 0), (9, 1)]);
     // Beside the card's own finish the peer's adds none, only the first day.
     let mut mine = finished(DAY + 2);
@@ -141,20 +155,49 @@ fn a_book_finished_before_newt_is_never_in_progress() {
     let mut facts = BookFacts::default();
     assert!(!table.books().join(1 << B.me, &id(1), &mut facts));
     assert_eq!(facts.flags, CROSS_INK_FINISHED);
+    // Finished again on a Newt: it has a day everywhere, and the import still
+    // counts it.
+    table.say(B, id(1), finished(DAY + 3));
+    let mut own = imported;
+    assert!(table.books().join(1, &id(1), &mut own));
+    assert_eq!((counts_finished(&own), finish_day(&own)), (true, DAY + 3));
+    for (speaker, facts) in [(A, imported), (B, finished(DAY + 3))] { table.say(speaker, id(1), facts); }
+    table.books().spoke(9);
+    assert_eq!([None, Some(0), Some(3)].map(|me| table.books().finished_elsewhere(me).1), [0, 0, -1]);
 }
 
 #[test]
 fn a_part_with_marks_no_origin_can_make_is_not_used() {
     let mut table = Table::new();
-    assert_eq!((table.books().spoke(0), table.books().digest()), (0, 0));
+    assert_eq!((table.books().spoke(1), table.books().digest()), (0, 0));
     table.say(A, id(1), finished(DAY));
     let good = table.0[0];
-    assert!(Books::valid(&good) && Books::count(table.books().digest()) == 1);
+    assert!(table.books().valid(0) && Books::count(table.books().digest()) == 1);
     for bit in (20..24).chain(29..32) {
-        let mut part = good;
-        part[MAGIC.len() + KEY + 4 + bit / 8] ^= 1 << (bit % 8);
-        assert!(!Books::valid(&part), "bit {bit}");
+        table.0[0][MAGIC.len() + 12 + bit / 8] ^= 1 << (bit % 8);
+        assert!(!table.books().valid(0), "bit {bit}");
+        table.0[0] = good;
     }
+}
+
+#[test]
+fn a_table_with_a_gap_or_a_book_twice_is_not_used() {
+    let mut table = Table::new();
+    let book = |n: usize| { let mut id = [9; 32]; id[0] = n as u8 + 1; id };
+    for n in 0..=ROWS { table.say(A, book(n), finished(DAY)); }
+    let good = table.0;
+    assert!((0..2).all(|part| table.books().valid(part)));
+    let row = |n: usize| MAGIC.len() + n * ROW..MAGIC.len() + (n + 1) * ROW;
+    let mut bad = |name: &str, part: usize, change: &dyn Fn(&mut [Part; PARTS])| {
+        table.0 = good;
+        change(&mut table.0);
+        assert!(!table.books().valid(part), "{name}");
+    };
+    bad("a finish without a book", 1, &|parts| parts[1][row(1)][ROW - 4] = 1);
+    bad("a gap", 0, &|parts| parts[0][row(3)].fill(0));
+    bad("a gap in the part before", 1, &|parts| parts[0][row(ROWS - 1)].fill(0));
+    bad("a book twice", 0, &|parts| parts[0].copy_within(row(1), row(2).start));
+    bad("a book in two parts", 1, &|parts| { let first = parts[0]; parts[1][row(0)].copy_from_slice(&first[row(5)]); });
 }
 
 #[test]
@@ -164,7 +207,7 @@ fn a_full_table_says_so_and_keeps_its_rows() {
     for n in 0..PARTS * ROWS {
         assert_eq!(table.say(A, book(n), started(DAY)), Some(1 << (n / ROWS)));
         assert_eq!(table.1, n / ROWS + 1);
-        assert_eq!(Books::full(&table.0[n / ROWS]), n % ROWS == ROWS - 1);
+        assert_eq!(table.books().full(n / ROWS), n % ROWS == ROWS - 1);
     }
     let full = table.books().digest();
     assert_eq!(table.say(A, book(PARTS * ROWS), started(DAY)), None);
