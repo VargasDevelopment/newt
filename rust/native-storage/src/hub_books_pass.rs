@@ -36,8 +36,12 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
             || months::read_page(self.card.native, self.card.facts, &copy::FILE, copy::BEGUN, page) != Some(!tag)
             || !self.read_copy();
         let mut said = true;
+        // The card's copy, the books, that they are there, and one race. A Hub
+        // that never shows what it took must not hold up the months.
+        let mut looks = 4;
         loop {
-            if live && !self.fetch_books(tag)? { return Ok(self.keep_books()); }
+            if looks == 0 || live && !self.fetch_books(tag)? { return Ok(self.keep_books()); }
+            looks -= 1;
             let mut changed = 0;
             if let Some(me) = me && (live || held[1] != stamp) { (said, changed) = self.say_books(me); }
             if changed == 0 { break; }
@@ -136,10 +140,8 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         });
         let said = whole && room;
         // A finish whose book is lost is only in the ledger's count, which
-        // then goes on to speak for this origin, and for those before it.
-        if said && changed == 0 && finished >= ledger.books_finished() {
-            changed = table.spoke(1 << me | speaker.before);
-        }
+        // then goes on to speak for this origin.
+        if said && changed == 0 && finished >= ledger.books_finished() { changed = table.spoke(me); }
         work.used = table.used;
         (said, changed)
     }

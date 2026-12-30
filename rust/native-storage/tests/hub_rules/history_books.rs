@@ -262,6 +262,62 @@ fn a_card_that_moved_from_older_firmware_counts_its_finish_once() {
     }
 }
 
+/// Two cards with one history, and one of them on older firmware: what its
+/// row holds of the other's finishes is in the table already.
+#[test]
+fn a_copy_on_older_firmware_adds_no_finish_twice() {
+    let id = part_id(0);
+    let library = [(1, finished(NOV, DEC + 1)), (2, finished(NOV, DEC + 2))];
+    for early in [false, true] {
+        let mut hub = hub_of_two();
+        let (mut a, mut old) = (newt(&hub, 1, &library), Newt::new(&hub, 2));
+        if early {
+            // Copied before either had a place in the collection.
+            a = Newt::new(&hub, 1);
+            read(&mut a, &[], 0, 0);
+            keep(&mut a, 5, &library);
+            copy_card(&a, &mut old);
+            mount(&mut a, 1).unwrap();
+        }
+        sync(&mut a, &mut hub);
+        if !early { copy_card(&a, &mut old); }
+        mount(&mut old, 2).unwrap();
+        let mut c = newt(&hub, 3, &[]);
+        for sessions in [8, 9] {
+            sync_meddled(&mut old, &mut hub, |_, _, body| names(body, &id).then_some(Lost::Status(403)));
+            for reader in [&mut a, &mut c] { sync(reader, &mut hub); }
+            // The copy goes on alone, and only its count says so.
+            let all = 2 + u16::from(sessions == 9);
+            assert_eq!([seen(&a), seen(&c)].map(|seen| (seen.finished, seen.months[1])), [(all, (2, DEC + 2)); 2],
+                "a copy on older firmware, early {early}, {sessions}");
+            keep(&mut old, sessions, &[&library[..], &[(3, finished(DEC, DEC + 5))]].concat());
+        }
+    }
+}
+
+/// A Hub that takes every record and goes on to show the old one.
+#[test]
+fn a_hub_that_shows_an_old_table_ends_the_sync() {
+    let mut hub = hub_of_two();
+    let (mut a, mut b) = (newt(&hub, 1, &[(1, started(NOV))]), newt(&hub, 2, &[(2, started(NOV))]));
+    sync(&mut a, &mut hub);
+    let (id, old) = (part_id(0), hub.history[&part_id(0)].clone());
+    let mut writes = 0;
+    let synced = sync_meddled(&mut b, &mut hub, |hub, path, body| {
+        if names(body, &id) {
+            hub.history.insert(id, old.clone());
+            writes += usize::from(path == RECORD_CAS);
+            assert!(writes < 9, "the Sync does not end");
+        }
+        None
+    });
+    assert!(!synced, "a table that never came was reported synced");
+    assert_eq!(shown(&b).ledger.total_sessions(), 10, "the months stopped with the books");
+    hub.history.insert(id, old.clone());
+    for _ in 0..2 { sync(&mut b, &mut hub); sync(&mut a, &mut hub); }
+    for reader in [&a, &b] { assert_eq!(seen(reader), seeing(2, (0, 0), (0, 0), 0)); }
+}
+
 /// What a card says of its former origins, it says once, and not again when
 /// its cache is gone.
 #[test]
@@ -472,7 +528,7 @@ fn a_table_that_cannot_be_used_hides_nothing_else() {
     }).unwrap();
     let whole = seeing(2, (0, 0), (2, DEC + 1), 0);
     for damage in ["magic", "newer format", "bad row", "sealed bytes", "short", "dropped", "missing", "refused",
-        "finish without a book", "book twice"] {
+        "finish without a book", "book twice", "unknown origin"] {
         let mut hub = hub_of_two();
         let mut a = newt(&hub, 1, &[(1, finished(NOV, DEC)), (2, started(NOV))]);
         let mut b = newt(&hub, 2, &[(8, finished(NOV, DEC + 1)), (9, started(DEC))]);
@@ -495,6 +551,11 @@ fn a_table_that_cannot_be_used_hides_nothing_else() {
                 let mut table = open_history(&hub, id);
                 table.copy_within(24..40, 8 + 4 * 16);
                 if damage != "book twice" { table[8 + 4 * 16..][..8].fill(0); }
+                seal_history(&mut hub, id, &table, 91);
+            }
+            "unknown origin" => {
+                let mut table = open_history(&hub, id);
+                table[504 + 3] = 1;
                 seal_history(&mut hub, id, &table, 91);
             }
             "sealed bytes" => *hub.history.get_mut(&id).unwrap().1.last_mut().unwrap() ^= 1,

@@ -407,7 +407,12 @@ impl<'a> BookScan<'a> {
     #[cfg(feature = "hub")]
     #[inline(never)]
     pub fn shared_facts(&mut self, peers: &mut Option<PeerBooks<'_>>, digest: &StatsDigest, facts: &mut BookFacts) -> Option<BookSpan> {
+        // All that a join can change.
+        let told = |facts: &BookFacts| (u32::from(facts.first_day) << 16 | u32::from(facts.end_day),
+            u32::from(facts.manual_finish_day) << 16 | u32::from(facts.flags));
+        let own = told(facts);
         let elsewhere = peers.as_mut().is_some_and(|peers| peers.books.join(peers.mine, digest, facts));
+        if told(facts) != own { self.unproved(); }
         let span = self.facts(digest, facts);
         if elsewhere { self.finished_elsewhere(); }
         span
@@ -423,13 +428,18 @@ impl<'a> BookScan<'a> {
         });
     }
 
-    /// The finish just counted is another Newt's. This card's ledger does not
-    /// have it, and nothing says whether it was automatic.
+    /// The finish just counted is another Newt's, so this card's ledger does
+    /// not have it.
     #[cfg(feature = "hub")]
     fn finished_elsewhere(&mut self) {
         self.finished = self.finished.saturating_sub(1);
-        self.eligible = false;
+        self.unproved();
     }
+
+    /// The observations compare books with this card's own reading, and say
+    /// how a book was finished here. Another Newt's dates fit neither.
+    #[cfg(feature = "hub")]
+    fn unproved(&mut self) { (self.pair, self.eligible) = (false, false); }
 
     pub fn missing_days(&mut self) { self.exact = false; }
 

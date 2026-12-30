@@ -132,9 +132,9 @@ fn a_book_counts_once_wherever_it_was_finished() {
     table.say(B, id(2), finished(DAY + 3));
     // An origin that has not said all its books counts by its row.
     assert_eq!([None, Some(3)].map(|me| table.books().finished_elsewhere(me)), [(0, 0); 2]);
-    assert_eq!([8, 8].map(|origins| table.books().spoke(origins)), [1, 0]);
+    assert_eq!([3, 3].map(|me| table.books().spoke(me)), [1, 0]);
     assert_eq!([None, Some(3), Some(0)].map(|me| table.books().finished_elsewhere(me)), [(8, 2), (8, 0), (0, 0)]);
-    table.books().spoke(1);
+    table.books().spoke(0);
     assert_eq!([None, Some(3), Some(0)].map(|me| table.books().finished_elsewhere(me)), [(9, 2), (9, 0), (9, 1)]);
     // Beside the card's own finish the peer's adds none, only the first day.
     let mut mine = finished(DAY + 2);
@@ -155,6 +155,12 @@ fn a_book_finished_before_newt_is_never_in_progress() {
     let mut facts = BookFacts::default();
     assert!(!table.books().join(1 << B.me, &id(1), &mut facts));
     assert_eq!(facts.flags, CROSS_INK_FINISHED);
+    // Also when nobody has opened it since.
+    table.say(A, id(2), BookFacts { flags: CROSS_INK_FINISHED, ..BookFacts::default() });
+    table.say(B, id(2), started(DAY));
+    let mut unread = BookFacts::default();
+    table.books().join(1 << 7, &id(2), &mut unread);
+    assert_eq!((unread.first_day, unread.flags), (DAY, CROSS_INK_FINISHED));
     // Finished again on a Newt: it has a day everywhere, and the import still
     // counts it.
     table.say(B, id(1), finished(DAY + 3));
@@ -162,14 +168,14 @@ fn a_book_finished_before_newt_is_never_in_progress() {
     assert!(table.books().join(1, &id(1), &mut own));
     assert_eq!((counts_finished(&own), finish_day(&own)), (true, DAY + 3));
     for (speaker, facts) in [(A, imported), (B, finished(DAY + 3))] { table.say(speaker, id(1), facts); }
-    table.books().spoke(9);
+    for me in [0, 3] { table.books().spoke(me); }
     assert_eq!([None, Some(0), Some(3)].map(|me| table.books().finished_elsewhere(me).1), [0, 0, -1]);
 }
 
 #[test]
 fn a_part_with_marks_no_origin_can_make_is_not_used() {
     let mut table = Table::new();
-    assert_eq!((table.books().spoke(1), table.books().digest()), (0, 0));
+    assert_eq!((table.books().spoke(0), table.books().digest()), (0, 0));
     table.say(A, id(1), finished(DAY));
     let good = table.0[0];
     assert!(table.books().valid(0) && Books::count(table.books().digest()) == 1);
@@ -193,6 +199,7 @@ fn a_table_with_a_gap_or_a_book_twice_is_not_used() {
         change(&mut table.0);
         assert!(!table.books().valid(part), "{name}");
     };
+    bad("an origin that cannot be", 0, &|parts| parts[0][SPOKEN + 2] = 8);
     bad("a finish without a book", 1, &|parts| parts[1][row(1)][ROW - 4] = 1);
     bad("a gap", 0, &|parts| parts[0][row(3)].fill(0));
     bad("a gap in the part before", 1, &|parts| parts[0][row(ROWS - 1)].fill(0));

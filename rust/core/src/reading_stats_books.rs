@@ -17,6 +17,7 @@ pub const MAGIC: [u8; 8] = *b"NWB1\x01\x01\0\0";
 /// How many parts one table can have.
 pub const PARTS: usize = 16;
 /// In the first part: the origins that have said all their books, one bit each.
+/// Nothing reads it in the others.
 const SPOKEN: usize = PAGE - 8;
 const ROW: usize = 16;
 const ROWS: usize = 31;
@@ -124,20 +125,20 @@ impl Books<'_> {
             };
             if !good { return false; }
         }
-        self.parts[part][..MAGIC.len()] == MAGIC
+        self.parts[part][..MAGIC.len()] == MAGIC && self.spoken() & !FINISHED == 0
     }
 
     /// The origins that have said all their books, one bit each.
     pub fn spoken(&self) -> u32 { self.parts[..self.used].first().map_or(0, |first| get32(first, SPOKEN)) }
 
-    /// `origins` have said all their books, and the Hub has them. Returns the
-    /// part that changed, as [`Self::say`]. Without a table there is nothing
-    /// to say.
-    pub fn spoke(&mut self, origins: u32) -> u32 {
+    /// `me` has said all its books, and the Hub has them. Returns the part
+    /// that changed, as [`Self::say`]. Without a table there is nothing to
+    /// say.
+    pub fn spoke(&mut self, me: usize) -> u32 {
         let was = self.spoken();
         let Some(first) = self.parts[..self.used].first_mut() else { return 0; };
-        put32(first, SPOKEN, was | origins);
-        u32::from(was | origins != was)
+        put32(first, SPOKEN, was | 1 << me);
+        u32::from(was & 1 << me == 0)
     }
 
     /// Where a book's row is, or where it would go, and whether it is there.
@@ -162,7 +163,7 @@ impl Books<'_> {
         let key = key(digest);
         let found = self.find(key);
         // A book only opened, or only marked unread, needs no row.
-        if !ends && facts.first_day == DAY_UNSET && !found.is_some_and(|(_, there)| there) { return Some(0); }
+        if !ends && facts.first_day == DAY_UNSET && facts.flags & CROSS_INK_FINISHED == 0 && !found.is_some_and(|(_, there)| there) { return Some(0); }
         let (n, _) = found?;
         if n == self.used * ROWS {
             let part = &mut self.parts[self.used];

@@ -566,10 +566,11 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         let elsewhere = self.finished_elsewhere();
         self.others(None)?;
         let counts = &self.work.months[SUM][0];
-        let (sessions, finished) = (counts.pages, counts.bucket_seconds[0].wrapping_sub(counts.bucket_seconds[1]) as i32);
+        let [all, all_back, told, told_back] = counts.bucket_seconds.map(|count| count as i32);
+        let (sessions, finished) = (counts.pages, all - all_back - told + told_back + elsewhere);
         self.store_books();
         let made_from = peer::put_counts(self.room.turn.bucket, &self.head.collection, self.origin, chunks, whole,
-            sessions, finished + elsewhere, &self.work.summary[8..][..IMPORT], buckets.as_ref(), self.work.books);
+            sessions, finished, &self.work.summary[8..][..IMPORT], buckets.as_ref(), self.work.books);
         if self.holds(0, made_from) { return Ok(()); }
         self.store(&months::FILE, 0, made_from)
     }
@@ -662,7 +663,8 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
 
     /// One origin's part, if it has any. The counts without a date come as
     /// one month, so that [`Self::others`] merges both alike: sessions as its
-    /// pages, then books finished and books marked unread again as seconds.
+    /// pages, then books finished and books marked unread again as seconds,
+    /// and both once more for the origins that the shared table counts.
     #[inline(never)]
     fn part(&mut self, index: usize, kind: Kind, chunk: Option<u8>, out: usize) -> Result<bool, Outcome<L::Failure>> {
         let row = self.work.row(index).unwrap_or_default();
@@ -673,11 +675,11 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         if chunk.is_some() { return Ok(false); }
         let (sessions, finished) = if kind == OWN { (row.sessions, i32::from(row.finished)) }
             else { (row.before_sessions, row.before_finished.into()) };
-        let finished = if self.work.spoken & 1 << index != 0 { 0 } else { finished };
-        let out = &mut self.work.months[out];
-        out[0].pages = sessions;
-        out[0].bucket_seconds[0] = finished.max(0) as u32;
-        out[0].bucket_seconds[1] = finished.min(0).unsigned_abs();
+        let out = &mut self.work.months[out][0];
+        out.pages = sessions;
+        let counts = [finished, -finished].map(|count| count.max(0) as u32);
+        out.bucket_seconds[..2].copy_from_slice(&counts);
+        if self.work.spoken & 1 << index != 0 { out.bucket_seconds[2..].copy_from_slice(&counts); }
         Ok(true)
     }
 }
