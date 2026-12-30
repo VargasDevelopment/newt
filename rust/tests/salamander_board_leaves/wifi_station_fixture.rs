@@ -53,3 +53,11 @@ pub mod update_runtime {
         fn sha256(&mut self, input: &[u8], output: &mut [u8; 32]) -> bool;
     }
 }
+
+// The lifetime probes include this file too. Their SDK calls never link.
+#[unsafe(no_mangle)]
+extern "C" fn nb_delay_ms(ms: u32) {
+    unsafe extern "C" { fn fixture_clock_set(ms: u32); }
+    // SAFETY: single host test task, using the board fake's wrapping clock.
+    unsafe { fixture_clock_set(newt_c3_board::millis().wrapping_add(ms)); }
+}

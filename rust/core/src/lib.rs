@@ -182,6 +182,7 @@ pub mod dev_link;
 pub mod update_card;
 
 pub mod wifi_network_store;
+pub mod wifi_network_select;
 pub mod update_seen;
 
 pub mod network_clock;

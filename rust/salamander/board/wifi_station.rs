@@ -8,6 +8,9 @@
 //! outside [`with_join`]. Leaf wrappers are `#[inline(always)]` so
 //! `rust/firmware/update_native.rs` links directly to the pinned `newt_wifi_*`
 //! symbols with zero flash or stack overhead.
+mod scan;
+pub use scan::{ScanError, scan_bounded};
+
 use core::{
     ffi::c_void,
     marker::PhantomData,

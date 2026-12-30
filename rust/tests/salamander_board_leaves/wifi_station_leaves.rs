@@ -18,6 +18,8 @@ pub mod update_native;
 
 include!("wifi_station_fixture.rs");
 
+mod wifi_scan;
+
 use update_native::Sdk;
 use update_radio::{JoinPorts, Ports};
 use update_runtime::{EntropyPorts, FlashFence};
@@ -52,6 +54,9 @@ struct StatusCodes {
     mode_station: i32,
     start: i32,
     scan: i32,
+    scan_status: i32,
+    scan_stop: i32,
+    scan_unobserve: i32,
     scan_count: i32,
     scan_record: i32,
     clear_ap_list: i32,
@@ -109,6 +114,7 @@ impl FakeState {
             rc: StatusCodes {
                 create_loop: 0, delete_loop: 0, init_no_nvs: 0, storage_ram: 0,
                 mode_station: 0, start: 0, scan: 0, scan_count: 0, scan_record: 0,
+                scan_status: 0, scan_stop: 0, scan_unobserve: 0,
                 clear_ap_list: 0, stop: 0, deinit: 0, clear_config: 0, sha256: 0,
                 gcm_seal: 0, gcm_open: 0, netif_init: 0, register_wifi: 0,
                 register_ip: 0, set_config: 0, connect: 0, disconnect: 0,
@@ -236,6 +242,11 @@ fake_rc!(
     newt_wifi_mode_station => mode_station, "mode_station",
     newt_wifi_start => start, "start",
     newt_wifi_scan => scan, "scan",
+    newt_wifi_scan_observe => scan, "observe",
+    newt_wifi_scan_begin => scan, "begin",
+    newt_wifi_scan_status => scan_status, "scan_status",
+    newt_wifi_scan_stop => scan_stop, "scan_stop",
+    newt_wifi_scan_unobserve => scan_unobserve, "unobserve",
     newt_wifi_clear_ap_list => clear_ap_list, "clear_ap_list",
     newt_wifi_stop => stop, "stop_station",
     newt_wifi_deinit => deinit, "deinit",
@@ -941,6 +952,7 @@ fn main() {
     with_board(|board| match case.as_str() {
         "leaves" => {
             test_board_station_and_crypto_leaves();
+            wifi_scan::test_bounded_scan();
             test_board_join_token_bounds_and_trampoline();
             test_firmware_sdk_and_join_scope_teardown(board);
         }
