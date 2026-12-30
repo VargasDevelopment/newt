@@ -4,10 +4,9 @@
 //! origin, collection and signature, so neither is used beside another.
 use super::{Directory, FIRMWARE_STATS, Mounted, Native, ReadingStateRouter, StateFacts, StatsLoad, StatsStore,
     months::{self, Pages, local_origin, read_page}};
-use newt_core::reading_stats::{
-    BookFacts, StatsDigest, StatsLedger,
-    books::{Books, MAGIC, PARTS, Part},
-    peer,
+use newt_core::{
+    reading_stats::{BookFacts, StatsDigest, StatsLedger, books::{Books, MAGIC, PARTS, Part}, peer},
+    wire::{get32, put32},
 };
 
 pub const FILE: Pages = Pages { name: "newt-hub.nht", pages: PARTS + 1 };
@@ -22,9 +21,10 @@ pub(crate) fn read<N: Native>(native: &mut N, facts: &mut StateFacts, tag: u32, 
     let used = Books::count(tag);
     for (part, page) in parts.get_mut(..used)?.iter_mut().zip(0..) {
         read_page(native, facts, &FILE, page, part)?;
-        part[..4].copy_from_slice(&MAGIC[..4]);
+        put32(part, 0, get32(&MAGIC, 0));
     }
-    (Books { parts, used }.digest() == tag).then_some(used)
+    let books = Books { parts, used };
+    (books.digest() == tag && books.valid()).then_some(used)
 }
 
 /// Read the copy into `out`. Returns how many parts it has, and the bit of

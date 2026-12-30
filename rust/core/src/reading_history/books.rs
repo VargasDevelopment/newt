@@ -414,7 +414,7 @@ impl<'a> BookScan<'a> {
         let elsewhere = peers.as_mut().is_some_and(|peers| peers.books.join(peers.mine, digest, facts));
         if told(facts) != own { self.unproved(); }
         let span = self.facts(digest, facts);
-        if elsewhere { self.finished_elsewhere(); }
+        self.finished_elsewhere(elsewhere);
         span
     }
 
@@ -424,17 +424,15 @@ impl<'a> BookScan<'a> {
     pub fn shared_rest(&mut self, peers: &PeerBooks<'_>) {
         peers.books.rest(peers.mine, &mut |facts, finished| {
             self.facts(&[0; 32], facts);
-            if finished { self.finished_elsewhere(); }
+            if finished { self.unproved(); }
+            self.finished_elsewhere(finished);
         });
     }
 
-    /// The finish just counted is another Newt's, so this card's ledger does
-    /// not have it.
+    /// The finish just counted can be another Newt's, which this card's
+    /// ledger does not have.
     #[cfg(feature = "hub")]
-    fn finished_elsewhere(&mut self) {
-        self.finished = self.finished.saturating_sub(1);
-        self.unproved();
-    }
+    fn finished_elsewhere(&mut self, elsewhere: bool) { self.finished = self.finished.saturating_sub(elsewhere.into()); }
 
     /// The observations compare books with this card's own reading, and say
     /// how a book was finished here. Another Newt's dates fit neither.

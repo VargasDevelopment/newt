@@ -5,10 +5,10 @@ use super::*;
 use newt_core::{
     reading_history::{BOOK_LOAN, BookResult, BookScan, HistoryView, HistoryVisit},
     reading_stats::{
-        BookFacts, CROSS_INK_FINISHED, DAY_UNDATED, MANUAL_FINISHED,
+        BookFacts, CROSS_INK_FINISHED, DAY_UNDATED, MANUAL_FINISHED, unknown_book_facts,
         books::{Books, PARTS, PeerBooks}, counts_finished, peer::ImportBuckets,
     },
-    wire::{get32, put32},
+    wire::{crc32, get32, put32},
 };
 use newt_native_storage::hub_stats::books;
 
@@ -362,15 +362,57 @@ fn a_lookup_that_fails_once_leaves_no_former_finish() {
     }
 }
 
-/// The ledger counts two and the card has one: the count goes on to speak.
+/// The ledger counts two and the card has one, or one that was repaired and
+/// says nothing: the count goes on to speak.
 #[test]
 fn a_finish_whose_book_is_lost_stays_in_the_count() {
+    let library = [(1, finished(NOV, DEC)), (2, finished(NOV, DEC + 1))];
+    for repaired in [false, true] {
+        let mut hub = hub_of_two();
+        let (mut a, mut b) = (newt(&hub, 1, &library), newt(&hub, 2, &[]));
+        if repaired { keep(&mut a, 6, &[(1, unknown_book_facts()), library[1]]); }
+        else { a.card.model.files.retain(|name, _| !name.contains("/sb0101")); }
+        for _ in 0..2 { sync(&mut a, &mut hub); sync(&mut b, &mut hub); }
+        let got = seen(&b);
+        assert_eq!((got.finished, got.months[1]), (2, (1, DEC + 1)), "a finish without its book, repaired {repaired}");
+    }
+}
+
+/// The card moved after its origin had said all, and lost a book since.
+#[test]
+fn a_moved_card_that_lost_a_book_hides_no_finish() {
     let mut hub = hub_of_two();
-    let (mut a, mut b) = (newt(&hub, 1, &[(1, finished(NOV, DEC)), (2, finished(NOV, DEC + 1))]), newt(&hub, 2, &[]));
-    a.card.model.files.retain(|name, _| !name.contains("/sb0101"));
-    for _ in 0..2 { sync(&mut a, &mut hub); sync(&mut b, &mut hub); }
-    let got = seen(&b);
-    assert_eq!((got.finished, got.months[1]), (2, (1, DEC + 1)), "a finish without its book");
+    let library = [(1, finished(NOV, DEC)), (2, finished(NOV, DEC + 1))];
+    let mut a = newt(&hub, 1, &library);
+    sync(&mut a, &mut hub);
+    let (mut moved, mut b) = (Newt::new(&hub, 2), newt(&hub, 3, &[]));
+    copy_card(&a, &mut moved);
+    mount(&mut moved, 2).unwrap();
+    moved.card.model.files.retain(|name, _| !name.contains("/sb0101"));
+    for _ in 0..2 {
+        for reader in [&mut moved, &mut b] { sync(reader, &mut hub); }
+        assert_eq!(seen(&b), seeing(0, (0, 0), (2, DEC + 1), 0), "a moved card without all its books");
+    }
+    keep(&mut moved, 7, &[library[0], (2, started(NOV))]);
+    for reader in [&mut moved, &mut b] { sync(reader, &mut hub); }
+    assert_eq!(seen(&b), seeing(1, (0, 0), (1, DEC), 0), "the book came back");
+}
+
+/// What the rows of the other Newts say now goes before an older copy.
+#[test]
+fn an_older_copy_hides_no_newer_finish_without_the_table() {
+    let id = part_id(0);
+    for (facts, count) in [(finished(NOV, DEC + 1), 2), (started(NOV), 1)] {
+        let mut hub = hub_of_two();
+        let (mut a, mut b) = (newt(&hub, 1, &[(1, finished(NOV, DEC))]), newt(&hub, 2, &[]));
+        for _ in 0..2 { sync(&mut a, &mut hub); sync(&mut b, &mut hub); }
+        keep(&mut a, 6, &[(1, finished(NOV, DEC)), (2, facts)]);
+        sync(&mut a, &mut hub);
+        assert!(!sync_meddled(&mut b, &mut hub, |_, _, body| names(body, &id).then_some(Lost::Status(403))));
+        assert_eq!((seen(&b).finished, seen(&b).months[1]), (count, (1, DEC)), "an older copy beside newer rows");
+        sync(&mut b, &mut hub);
+        assert_eq!(seen(&b).finished, count);
+    }
 }
 
 /// The Hub took the table and not the record with its digest. The finish in
@@ -606,19 +648,31 @@ fn a_damaged_copy_on_the_card_is_not_shown_and_comes_back() {
     assert_eq!(seen(&b).months[1], (0, 0), "a damaged copy was shown");
     sync(&mut b, &mut hub);
     assert_eq!(seen(&b), whole, "the next Sync did not rebuild it");
-    // Undamaged pages, and one of them twice.
-    let library: Vec<_> = (1..=32).map(|n| (n, started(NOV))).collect();
+    // One that newer firmware left in its own format.
+    let page = &mut b.card.model.files.get_mut(&path).unwrap().durable[..PAGE];
+    page[4] = 2;
+    let seal = crc32(&page[..PAGE - 4]);
+    put32(page, PAGE - 4, seal);
+    assert_eq!(seen(&b).months[1], (0, 0), "a newer copy was shown");
+    b.card.model.files.insert(path.clone(), good.clone());
+    // Undamaged pages, and one of them from the copy before.
+    let mut library: Vec<_> = (1..=32).map(|n| (n, started(NOV))).collect();
     keep(&mut a, 6, &library);
     sync(&mut a, &mut hub);
     sync(&mut b, &mut hub);
     assert_eq!(seen(&b).unfinished, 32);
-    let durable = &mut b.card.model.files.get_mut(&path).unwrap().durable;
-    durable.copy_within(..PAGE, PAGE);
-    assert_eq!(seen(&b).unfinished, 1, "a page counted twice");
+    let older = b.card.model.files[&path].durable[..PAGE].to_vec();
+    library[2].1 = finished(NOV, DEC);
+    keep(&mut a, 7, &library);
+    sync(&mut a, &mut hub);
     sync(&mut b, &mut hub);
-    assert_eq!(seen(&b).unfinished, 32);
+    assert_eq!(seen(&b).unfinished, 31);
+    b.card.model.files.get_mut(&path).unwrap().durable[..PAGE].copy_from_slice(&older);
+    assert_eq!(seen(&b).unfinished, 1, "an older page was shown");
+    sync(&mut b, &mut hub);
+    assert_eq!(seen(&b).unfinished, 31);
     // One from beside other months is as bad.
-    keep(&mut a, 6, &[(1, started(NOV))]);
+    keep(&mut a, 8, &[(1, started(NOV))]);
     sync(&mut a, &mut hub);
     sync(&mut b, &mut hub);
     b.card.model.files.insert(path, good);

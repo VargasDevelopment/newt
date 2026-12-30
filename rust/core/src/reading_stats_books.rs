@@ -113,32 +113,31 @@ impl Books<'_> {
     /// Rows fill in order, so only the last part can have room.
     pub fn full(&self, part: usize) -> bool { self.row(part * ROWS + ROWS - 1).key != [0; 2] }
 
-    /// Whether this firmware can read `part` and add to it. Each book must be
-    /// where [`Self::find`] finds it, so there are no gaps and no book twice.
+    /// Whether this firmware can read the table and add to it. Each book must
+    /// be where [`Self::find`] finds it, so there are no gaps and no book twice.
     #[inline(never)]
-    pub fn valid(&self, part: usize) -> bool {
-        for n in part * ROWS..(part + 1) * ROWS {
+    pub fn valid(&self) -> bool {
+        for n in 0..self.used * ROWS {
             let row = self.row(n);
             let good = if row.key == [0; 2] { row == Row::default() } else {
                 row.marks & !(FINISHED | IMPORTED | u32::MAX << DATED_BY) == 0 && row.marks >> DATED_BY < ORIGINS
                     && self.find(row.key) == Some((n, true))
             };
-            if !good { return false; }
+            if !good || self.parts[n / ROWS][..MAGIC.len()] != MAGIC { return false; }
         }
-        self.parts[part][..MAGIC.len()] == MAGIC && self.spoken() & !FINISHED == 0
+        self.spoken() & !FINISHED == 0
     }
 
     /// The origins that have said all their books, one bit each.
     pub fn spoken(&self) -> u32 { self.parts[..self.used].first().map_or(0, |first| get32(first, SPOKEN)) }
 
-    /// `me` has said all its books, and the Hub has them. Returns the part
-    /// that changed, as [`Self::say`]. Without a table there is nothing to
-    /// say.
-    pub fn spoke(&mut self, me: usize) -> u32 {
+    /// Returns the part that changed, as [`Self::say`]. Without a table there
+    /// is nothing to say.
+    pub fn set_spoken(&mut self, spoken: u32) -> u32 {
         let was = self.spoken();
         let Some(first) = self.parts[..self.used].first_mut() else { return 0; };
-        put32(first, SPOKEN, was | 1 << me);
-        u32::from(was & 1 << me == 0)
+        put32(first, SPOKEN, spoken);
+        u32::from(spoken != was)
     }
 
     /// Where a book's row is, or where it would go, and whether it is there.

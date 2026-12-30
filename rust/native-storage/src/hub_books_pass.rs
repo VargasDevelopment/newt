@@ -6,7 +6,7 @@
 //! the copy it has.
 use super::{Absence, Link, Native, Outcome, P256Port, Pass, TryCryptoRng, get32, put32};
 use crate::{Directory, hub_one_book::live::PROOF, hub_stats::{books as copy, months, pack}};
-use newt_core::{hub_roster_state, reading_stats::{counts_finished, books::{Books, PARTS, Part, Speaker}, peer}, reading_stats_sync::Origin};
+use newt_core::{hub_roster_state, reading_stats::{DAY_UNKNOWN, counts_finished, books::{Books, PARTS, Part, Speaker}, peer}, reading_stats_sync::Origin};
 
 /// After the last row of `NWS2`. Older firmware keeps it as it was.
 const TAG: usize = 508;
@@ -78,10 +78,11 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         self.read_copy();
     }
 
-    /// The table as the card has it. False: there is none that is whole.
+    /// The table of the shared record, from the card. False: it is not there.
+    /// An older one would hide finishes that the record's rows count.
     #[inline(never)]
     fn read_copy(&mut self) -> bool {
-        let used = copy::read(self.card.native, self.card.facts, self.work.books[0], parts(self.room.roster.part));
+        let used = copy::read(self.card.native, self.card.facts, get32(&self.work.summary, TAG), parts(self.room.roster.part));
         self.work.used = used.unwrap_or(0);
         used.is_some()
     }
@@ -108,11 +109,10 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
             if self.work.versions[part].is_none() { break; }
             parts(self.room.roster.part)[part] = *self.room.turn.bucket;
             self.work.used = part + 1;
-            if !self.table().valid(part) { return Ok(false); }
             if !self.table().full(part) { break; }
         }
         // The shared record vouches for so many parts, and none ever goes.
-        Ok(self.work.used >= Books::count(tag))
+        Ok(self.work.used >= Books::count(tag) && self.table().valid())
     }
 
     /// Whether the card could say all it has and the table had room for it,
@@ -123,7 +123,7 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         let work = &mut *self.work;
         // A card keeps the pack of each origin it had, also of one without
         // any reading, which no overlap would show.
-        for index in (0..super::ORIGINS).filter(|index| speaker.fresh && *index != me) {
+        for index in (0..super::ORIGINS).take_while(|_| speaker.fresh) {
             let Some(origin) = work.origin(index).first_chunk().copied().and_then(Origin::new) else { break; };
             let Some(had) = pack::exists(self.card.native, origin) else { return (false, 0); };
             speaker.before |= u32::from(had) << index;
@@ -132,16 +132,20 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         let (mut room, mut changed, mut finished) = (true, 0, 0);
         let mut table = Books { parts: parts(self.room.roster.part), used: work.used };
         let whole = copy::each(self.card.native, self.card.facts, ledger, &mut |digest, facts| {
-            finished += u16::from(counts_finished(facts));
+            // A damaged record that was made new does not know its finish.
+            finished += u32::from(facts.end_day != DAY_UNKNOWN && counts_finished(facts));
             match table.say(speaker, digest, facts) {
                 Some(part) => changed |= part,
                 None => room = false,
             }
         });
         let said = whole && room;
-        // A finish whose book is lost is only in the ledger's count, which
-        // then goes on to speak for this origin.
-        if said && changed == 0 && finished >= ledger.books_finished() { changed = table.spoke(me); }
+        // A finish whose book is lost is only in the ledger's count. That one
+        // then goes on to speak, also for the origins whose marks went.
+        let all = said && finished >= ledger.books_finished().into();
+        let mut spoken = table.spoken();
+        if !all { spoken &= !speaker.before; } else if changed == 0 { spoken |= 1 << me; }
+        changed |= table.set_spoken(spoken);
         work.used = table.used;
         (said, changed)
     }
