@@ -43,6 +43,7 @@ HARNESSES = {
     'tests/preview_reader_small_caps_test.py', 'tests/producer_fill_policy_test.py', 'tests/record_save_cancel_test.py',
     'tests/slot_vectors_test.py', 'tests/stats_sync_test.py',
     'tests/rust_app_build_test.py', 'tests/reading_state_fat_test.py',
+    'tests/wifi_multi_store_test.py',
     'tools/rust_preview.py', 'tools/hub-suite2-loopback.py', 'tools/hub-merkle-loopback.py',
     'tools/hub-state-controls.py',
 }

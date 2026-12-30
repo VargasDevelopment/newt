@@ -5,7 +5,7 @@ use core::ffi::CStr;
 use crate::durable::{Backend, BlobRead, Commit, Load, RecordStore, StorageOpen, commit_bytes};
 use super::{BYTES, NAME_BYTES, PASSWORD_BYTES, PLAIN_BYTES, SealedWifiNetwork, WifiNetworkCodec};
 #[path = "workflow/ports.rs"]
-mod ports;
+pub(super) mod ports;
 pub use ports::{Cipher, KeyBackend, KeyRegion, NativeWipe, Random, ScopedSecrets, Secret, Work};
 use ports::BackendLoan;
 

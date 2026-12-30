@@ -336,6 +336,18 @@ fn stamp<const N: usize>(bytes: &mut [u8; N], sequence: u32) {
     put32(bytes, N - 4, checksum);
 }
 
+/// Observed state of both A/B slots inside a single read-write transaction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SlotSnapshot<V> {
+    pub current: Option<V>,
+    pub present: bool,
+    /// True only when both A/B slots are valid, non-ambiguous, decode to `current`,
+    /// and the backend reports durable readback.
+    pub both_match_durable: bool,
+    /// Sequence number of the selected newest valid slot, if any.
+    pub selected_sequence: Option<u32>,
+}
+
 pub struct RecordStore<'a, B: Backend, C: Codec<N>, const N: usize, const ALLOW_TORN: bool = true> {
     backend: &'a mut B,
     codec: PhantomData<C>,
@@ -446,6 +458,199 @@ impl<'a, B: Backend, C: Codec<N>, const N: usize, const ALLOW_TORN: bool>
 
     pub fn save_admitted(&mut self, value: C::Value, admission: &mut Admission<'_>) -> Commit {
         self.save_inner(value, Some(admission))
+    }
+
+    /// Save `value` only if `allow(snapshot)` returns true inside the single
+    /// read-write transaction before any write occurs.
+    pub fn save_if(
+        &mut self,
+        value: C::Value,
+        allow: impl FnOnce(SlotSnapshot<C::Value>) -> bool,
+    ) -> Commit
+    where
+        C::Value: PartialEq,
+    {
+        let mut encoded = [0; N];
+        if !C::encode(value, 0, &mut encoded)
+            || self.backend.begin(C::NAMESPACE, false) != StorageOpen::Opened
+        {
+            return Commit::Unconfirmed;
+        }
+        let transaction = Transaction(self.backend);
+        let Some(mut slots) = Slots::<N>::read::<B, C>(transaction.0) else {
+            return Commit::Unconfirmed;
+        };
+        let selected = match slots.choose() {
+            Choice::Ambiguous => return Commit::Unconfirmed,
+            Choice::Empty if slots.present && !C::REPLACE_DAMAGED => return Commit::Unconfirmed,
+            Choice::Empty => None,
+            Choice::Slot(i) => Some(i),
+        };
+        let current = selected.and_then(|i| C::decode(&slots.bytes[i]));
+        let selected_sequence = selected.map(|i| get32(&slots.bytes[i], 8));
+        let both_match_durable = current.is_some()
+            && slots.valid[0]
+            && slots.valid[1]
+            && transaction.0.readback_durable()
+            && C::decode(&slots.bytes[0]) == current
+            && C::decode(&slots.bytes[1]) == current;
+        if !allow(SlotSnapshot {
+            current,
+            present: slots.present,
+            both_match_durable,
+            selected_sequence,
+        }) {
+            return Commit::Unconfirmed;
+        }
+        let sequence = selected.map_or(1, |i| get32(&slots.bytes[i], 8));
+        stamp(&mut encoded, sequence);
+        if selected.is_some_and(|i| encoded == slots.bytes[i])
+            && (ALLOW_TORN || !slots.invalid)
+            && transaction.0.readback_durable()
+        {
+            return Commit::Saved;
+        }
+        if selected.is_some() {
+            stamp(&mut encoded, sequence.wrapping_add(1));
+        }
+        let target = if selected == Some(0) { 1 } else { 0 };
+        commit_bytes(
+            transaction.0,
+            SLOT_KEYS[target],
+            &encoded,
+            &mut slots.bytes[target],
+        )
+    }
+
+    /// Write `value` to one A/B slot and mirror it to the peer slot before
+    /// confirming `Commit::Saved`, so a damaged newest slot cannot revive an
+    /// older value. Skips writes only when both slots already durably match.
+    pub fn save_mirrored(&mut self, value: C::Value) -> Commit
+    where
+        C::Value: PartialEq,
+    {
+        self.save_mirrored_if(value, |_| true)
+    }
+
+    /// Mirrored variant of `save_if`: validates `allow(snapshot)` inside the
+    /// single read-write transaction before writing either A/B slot.
+    pub fn save_mirrored_if(
+        &mut self,
+        value: C::Value,
+        allow: impl FnOnce(SlotSnapshot<C::Value>) -> bool,
+    ) -> Commit
+    where
+        C::Value: PartialEq,
+    {
+        let mut encoded = [0; N];
+        if !C::encode(value, 0, &mut encoded)
+            || self.backend.begin(C::NAMESPACE, false) != StorageOpen::Opened
+        {
+            return Commit::Unconfirmed;
+        }
+        let transaction = Transaction(self.backend);
+        let Some(mut slots) = Slots::<N>::read::<B, C>(transaction.0) else {
+            return Commit::Unconfirmed;
+        };
+        let selected = match slots.choose() {
+            Choice::Ambiguous => return Commit::Unconfirmed,
+            Choice::Empty if slots.present && !C::REPLACE_DAMAGED => return Commit::Unconfirmed,
+            Choice::Empty => None,
+            Choice::Slot(i) => Some(i),
+        };
+        let current = selected.and_then(|i| C::decode(&slots.bytes[i]));
+        let selected_sequence = selected.map(|i| get32(&slots.bytes[i], 8));
+        let durable_before = transaction.0.readback_durable();
+        let both_match_durable = current.is_some()
+            && slots.valid[0]
+            && slots.valid[1]
+            && durable_before
+            && C::decode(&slots.bytes[0]) == current
+            && C::decode(&slots.bytes[1]) == current;
+        if !allow(SlotSnapshot {
+            current,
+            present: slots.present,
+            both_match_durable,
+            selected_sequence,
+        }) {
+            return Commit::Unconfirmed;
+        }
+        let mut matches = [false; 2];
+        for i in 0..2 {
+            if slots.valid[i] {
+                stamp(&mut encoded, get32(&slots.bytes[i], 8));
+                matches[i] = encoded == slots.bytes[i];
+            }
+        }
+        if matches[0] && matches[1] && durable_before {
+            return Commit::Saved;
+        }
+        let (first_target, first_seq, mirror_target) = match selected {
+            Some(s) => (
+                1 - s,
+                get32(&slots.bytes[s], 8).wrapping_add(1),
+                (!(matches[s] && durable_before)).then_some(s),
+            ),
+            None => (0, 1, Some(1)),
+        };
+        stamp(&mut encoded, first_seq);
+        let saved = commit_bytes(
+            transaction.0,
+            SLOT_KEYS[first_target],
+            &encoded,
+            &mut slots.bytes[first_target],
+        );
+        if saved != Commit::Saved {
+            return saved;
+        }
+        let Some(second_target) = mirror_target else {
+            return Commit::Saved;
+        };
+        stamp(&mut encoded, first_seq.wrapping_add(1));
+        commit_bytes(
+            transaction.0,
+            SLOT_KEYS[second_target],
+            &encoded,
+            &mut slots.bytes[second_target],
+        )
+    }
+
+    /// True only when both durable A/B slots are intact, non-ambiguous, and
+    /// decode to `expected`, and the backend reports durable readback.
+    pub fn load_both_match(&mut self, expected: C::Value) -> bool
+    where
+        C::Value: PartialEq,
+    {
+        self.load_both_match_sequence(expected).is_some()
+    }
+
+    /// Returns the newest sequence number when both durable A/B slots are intact,
+    /// non-ambiguous, decode to `expected`, and the backend reports durable readback.
+    pub fn load_both_match_sequence(&mut self, expected: C::Value) -> Option<u32>
+    where
+        C::Value: PartialEq,
+    {
+        if self.backend.begin(C::NAMESPACE, true) != StorageOpen::Opened {
+            return None;
+        }
+        let (slots, durable) = {
+            let transaction = Transaction(self.backend);
+            let slots = Slots::<N>::read::<B, C>(transaction.0)?;
+            (slots, transaction.0.readback_durable())
+        };
+        if !durable || !slots.valid[0] || !slots.valid[1] {
+            return None;
+        }
+        let Choice::Slot(selected) = slots.choose() else {
+            return None;
+        };
+        if C::decode(&slots.bytes[0]) == Some(expected)
+            && C::decode(&slots.bytes[1]) == Some(expected)
+        {
+            Some(get32(&slots.bytes[selected], 8))
+        } else {
+            None
+        }
     }
 
     fn save_inner(&mut self, value: C::Value, admission: Option<&mut Admission<'_>>) -> Commit {
