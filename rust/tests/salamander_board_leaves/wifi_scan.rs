@@ -75,12 +75,22 @@ pub(super) fn test_bounded_scan() {
         assert_eq!(&s.log[s.log.len() - 3..], ["scan_stop", "clear_ap_list", "unobserve"]);
     }
 
-    reset_state(ExpectedStop::None);
-    STATE.lock().unwrap().rc.scan_stop = -1;
-    // SAFETY: fake driver refuses stop, but other cleanup must still run.
-    unsafe {
-        fixture_clock_set(window.start_ms);
-        assert_eq!(scan_bounded(window, || false, |_, _, _| {}), Err(ScanError::Cleanup));
+    for fault in [0u8, 1, 2] {
+        reset_state(ExpectedStop::None);
+        {
+            let mut s = STATE.lock().unwrap();
+            match fault {
+                0 => s.rc.scan_stop = -1,
+                1 => s.rc.clear_ap_list = -1,
+                _ => s.rc.scan_unobserve = -1,
+            }
+        }
+        // SAFETY: fake driver refuses one cleanup step, but all cleanup steps must still run.
+        unsafe {
+            fixture_clock_set(window.start_ms);
+            assert_eq!(scan_bounded(window, || false, |_, _, _| {}), Err(ScanError::Cleanup));
+        }
+        let s = STATE.lock().unwrap();
+        assert_eq!(&s.log[s.log.len() - 3..], ["scan_stop", "clear_ap_list", "unobserve"]);
     }
-    assert!(STATE.lock().unwrap().log.ends_with(&["clear_ap_list".into(), "unobserve".into()]));
 }

@@ -4,8 +4,8 @@ import shutil
 
 # Each independent mutation must compile and fail the named portable assertion.
 CONTROLS = (
-    ('reset-deadline', 'deadline.phase(now, alternate_ms)?',
-     'Window { start_ms: now, limit_ms: alternate_ms }',
+    ('reset-deadline', 'deadline.phase(now, limit_ms)?',
+     'Window { start_ms: now, limit_ms }',
      'fallback_keeps_the_original_deadline_across_wrap'),
     ('display-cutoff', 'self.heard >= MAX_SCAN_RECORDS', 'self.heard >= 10',
      'one_scan_after_a_miss_scores_below_the_display_cutoff'),
@@ -13,6 +13,9 @@ CONTROLS = (
      'teardown_or_fence_is_terminal_after_each_phase'),
     ('open-fallback', 'member.secured && Some(member.index)', 'Some(member.index)',
      'manual_open_direct_only_and_no_unattended_open_fallback'),
+    ('manual-open-priority', '(!m.secured, Some(m.index) != last_success, m.index)',
+     '(Some(m.index) != last_success, m.index)',
+     'manual_prefers_secured_over_open_even_with_lower_index_or_hint'),
     ('downgrade', 'm.secured == secured && self.eligible(m)', 'self.eligible(m)',
      'no_downgrade_or_prefix_match'),
 )

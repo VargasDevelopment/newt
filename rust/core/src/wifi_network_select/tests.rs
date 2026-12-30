@@ -42,7 +42,7 @@ impl Radio for Fake {
     fn scan(&mut self, window: Window, candidates: &mut Candidates<'_>) -> Report {
         self.scans += 1;
         assert_eq!(self.scans, 1);
-        assert!(matches!(window.remaining(self.now), 600 | 3_000));
+        assert!(window.remaining(self.now) > 0 && window.remaining(self.now) <= 3_000);
         self.now = self.now.wrapping_add(self.scan_ms);
         for _ in 0..self.noise { candidates.observe(b"unsaved", -1, true); }
         for (ap, rssi) in self.records {
@@ -88,24 +88,40 @@ fn wrap_and_storage_reduce_the_window_without_spending_teardown() {
 #[test]
 fn fallback_keeps_the_original_deadline_across_wrap() {
     let start = u32::MAX - 300;
-    for (storage, expected) in [(100, Ok(2)), (101, Err(Timeout))] {
+    // Storage + direct + scan leaving partial budget still attempts alternate with exact remainder;
+    // exhausting the full deadline fails closed with Timeout.
+    for (storage, scan_ms, expected, alt_budget) in [
+        (100, 501, Ok(2), Some((2, 899))),
+        (1_000, 500, Err(Timeout), None),
+    ] {
         let mut radio = Fake {
             now: start.wrapping_add(storage), first: Some(Timeout), join_ms: 1_000,
-            scan_ms: 500, records: &[(PHONE, -60)], ..Fake::default()
+            scan_ms, records: &[(PHONE, -60)], ..Fake::default()
         };
         assert_eq!(select(&mut radio, start, AUTO, &[HOME, PHONE], None, false), expected);
-        assert_eq!(radio.joins, [Some((0, 1_000)), expected.ok().map(|i| (i, 900))]);
+        assert_eq!(radio.joins, [Some((0, 1_000)), alt_budget]);
     }
+    // Manual fallback with storage/teardown overhead uses remaining deadline instead of cliffing at 10 s.
+    let mut manual = Fake {
+        now: start.wrapping_add(50), first: Some(Timeout), join_ms: 6_050,
+        scan_ms: 2_910, records: &[(PHONE, -60)], ..Fake::default()
+    };
+    assert_eq!(select(&mut manual, start, Purpose::Manual, &[HOME, PHONE], None, false), Ok(2));
+    assert_eq!(manual.joins, [Some((0, 6_000)), Some((2, 9_990))]);
 }
 
 #[test]
 fn headless_reserves_online_and_cleanup_even_with_a_larger_outer_cap() {
-    for (outer_ms, elapsed, expected) in [
-        (2_999, 0, Err(Timeout)), (3_000, 0, Ok(0)), (9_000, 2_001, Err(Timeout)),
+    for (outer_ms, elapsed, expected, budget) in [
+        (2_000, 0, Err(Timeout), None),
+        (2_500, 0, Ok(0), Some((0, 500))),
+        (4_500, 0, Ok(0), Some((0, 2_500))),
+        (9_000, 3_000, Err(Timeout), None),
+        (9_000, 2_000, Ok(0), Some((0, 1_000))),
     ] {
         let mut radio = Fake { now: elapsed, ..Fake::default() };
         assert_eq!(select(&mut radio, 0, Purpose::Headless { outer_ms }, &[HOME], None, false), expected);
-        assert_eq!(radio.joins[0], expected.ok().map(|i| (i, 1_000)));
+        assert_eq!(radio.joins[0], budget);
     }
 }
 
@@ -116,7 +132,7 @@ fn one_scan_after_a_miss_scores_below_the_display_cutoff() {
             first: Some(error), noise: 11, records: &[(HOME, -1), (PHONE, -95)], ..Fake::default()
         };
         assert_eq!(select(&mut radio, 0, Purpose::Manual, &[HOME, PHONE], None, false), Ok(2));
-        assert_eq!(radio.joins, [Some((0, 6_000)), Some((2, 10_000))]);
+        assert_eq!(radio.joins, [Some((0, 6_000)), Some((2, 19_000))]);
         assert_eq!(radio.scans, 1);
     }
     let mut radio = Fake {
@@ -134,7 +150,7 @@ fn scan_first_ranks_best_bssid_then_hint_then_stable_index() {
             records: &[(PHONE, -35), (HOME, -60), (HOME, -35), (PHONE, -90)], ..Fake::default()
         };
         assert_eq!(select(&mut radio, 0, AUTO, &[PHONE, HOME], hint, true), Ok(expected));
-        assert_eq!(radio.joins, [Some((expected, 900)), None]);
+        assert_eq!(radio.joins, [Some((expected, 2_500)), None]);
     }
 }
 
@@ -161,6 +177,17 @@ fn manual_open_direct_only_and_no_unattended_open_fallback() {
     let mut auto = Fake::default();
     assert_eq!(select(&mut auto, 0, AUTO, &[OPEN], Some(1), false), Err(NoAp));
     assert_eq!(auto.joins, [None, None]);
+}
+
+#[test]
+fn manual_prefers_secured_over_open_even_with_lower_index_or_hint() {
+    let open0 = Saved { index: 0, ..OPEN };
+    let home1 = Saved { index: 1, ..HOME };
+    for hint in [None, Some(0)] {
+        let mut radio = Fake::default();
+        assert_eq!(select(&mut radio, 0, Purpose::Manual, &[open0, home1], hint, false), Ok(1));
+        assert_eq!(radio.joins, [Some((1, 19_000)), None]);
+    }
 }
 
 #[test]

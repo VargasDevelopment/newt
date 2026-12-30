@@ -63,8 +63,9 @@ impl Window {
         self.limit_ms.saturating_sub(now.wrapping_sub(self.start_ms))
     }
 
-    fn phase(self, now: u32, limit_ms: u32) -> Result<Self, Failure> {
-        if limit_ms == 0 || self.remaining(now) < limit_ms {
+    fn phase(self, now: u32, cap_ms: u32) -> Result<Self, Failure> {
+        let limit_ms = self.remaining(now).min(cap_ms);
+        if limit_ms == 0 {
             return Err(Failure::Timeout);
         }
         Ok(Self { start_ms: now, limit_ms })
@@ -131,16 +132,16 @@ pub fn select(
     saved: &[Saved], last_success: Option<u8>, scan_first: bool,
 ) -> Result<u8, Failure> {
     if saved.len() > MEMBERS { return Err(Failure::NoAp); }
-    let (limit_ms, direct_ms, scan_ms, alternate_ms) = match purpose {
-        Purpose::Headless { outer_ms } => (outer_ms.min(5_000).saturating_sub(2_000), 1_000, 600, 900),
-        Purpose::Manual | Purpose::Test(_) => (19_000, 6_000, 3_000, 10_000),
+    let (limit_ms, direct_ms, scan_ms) = match purpose {
+        Purpose::Headless { outer_ms } => (outer_ms.min(5_000).saturating_sub(2_000), 1_000, 600),
+        Purpose::Manual | Purpose::Test(_) => (19_000, 6_000, 3_000),
     };
     let deadline = Window { start_ms, limit_ms };
     let first = saved.iter().filter(|m| m.usable(saved) && match purpose {
         Purpose::Test(index) => m.index == index,
         Purpose::Headless { .. } => m.secured,
         Purpose::Manual => true,
-    }).min_by_key(|m| (Some(m.index) != last_success, m.index)).ok_or(Failure::NoAp)?;
+    }).min_by_key(|m| (!m.secured, Some(m.index) != last_success, m.index)).ok_or(Failure::NoAp)?;
 
     let pinned = matches!(purpose, Purpose::Test(_));
     let direct = pinned || !scan_first;
@@ -150,9 +151,7 @@ pub fn select(
     let fallback = !pinned && saved.iter().any(|m| candidates.eligible(m));
     let miss = if direct {
         let now = radio.millis();
-        let budget = if !fallback && !matches!(purpose, Purpose::Headless { .. }) {
-            deadline.remaining(now)
-        } else { direct_ms };
+        let budget = if !fallback { limit_ms } else { direct_ms };
         let result = radio.join(first, deadline.phase(now, budget)?).checked();
         match result {
             Err(error @ (Failure::NoAp | Failure::Disconnected | Failure::WrongPassword
@@ -169,7 +168,7 @@ pub fn select(
     let now = radio.millis();
     if scan.remaining(now) == 0 { return Err(Failure::Timeout); }
     let (next, _) = candidates.best.ok_or(miss)?;
-    radio.join(next, deadline.phase(now, alternate_ms)?).checked()?;
+    radio.join(next, deadline.phase(now, limit_ms)?).checked()?;
     Ok(next.index)
 }
 

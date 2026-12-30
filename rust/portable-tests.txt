@@ -363,6 +363,7 @@ core::lib::newt_core::wifi_network_select::tests::fallback_keeps_the_original_de
 core::lib::newt_core::wifi_network_select::tests::headless_reserves_online_and_cleanup_even_with_a_larger_outer_cap
 core::lib::newt_core::wifi_network_select::tests::invalid_and_conflicting_members_cannot_be_selected
 core::lib::newt_core::wifi_network_select::tests::manual_open_direct_only_and_no_unattended_open_fallback
+core::lib::newt_core::wifi_network_select::tests::manual_prefers_secured_over_open_even_with_lower_index_or_hint
 core::lib::newt_core::wifi_network_select::tests::no_downgrade_or_prefix_match
 core::lib::newt_core::wifi_network_select::tests::one_scan_after_a_miss_scores_below_the_display_cutoff
 core::lib::newt_core::wifi_network_select::tests::pinned_test_uses_only_the_exact_member_and_remaining_time
