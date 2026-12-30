@@ -51,6 +51,19 @@ fn progress_bar(c: &mut UiCanvas<'_>, percent: u32) {
     if p.filled > 0 { c.rect(p.left, p.top, p.filled, p.height, true); }
     c.paragraph(PAGE_LEFT, PAGE_BODY_TOP + 116, Some(named_copy!(KEEP_POWERED, DEVICE_SHORT_NAME).as_bytes()), 21, PAGE_WIDTH, PAGE_BODY_TOP + 214);
 }
+#[cfg(feature = "multi-wifi")]
+fn network_result<P, S>(view: &UpdateView<'_, P, S>) -> &'static [u8] {
+    if view.committing { return if view.forgetting { b"Forgetting..." } else { b"Testing before saving..." }; }
+    match view.commit {
+        WifiCommit::Saved if !view.forgetting => b"Network saved. Wi-Fi is off again.",
+        WifiCommit::Saved if view.manager.menu == Menu::ConfirmAll => b"All networks forgotten.",
+        WifiCommit::Saved => b"Network forgotten.",
+        WifiCommit::NotSaved if view.forgetting => b"Could not forget. Check the card and try again.",
+        WifiCommit::NotSaved => b"Not saved. Check the card and try again.",
+        WifiCommit::Unconfirmed => b"Change unconfirmed. Check the card and reopen Wi-Fi before trying again.",
+    }
+}
+#[cfg(not(feature = "multi-wifi"))]
 fn network_result<P, S>(view: &UpdateView<'_, P, S>) -> &'static [u8] {
     if view.committing { return if view.forgetting { b"Forgetting..." } else { b"Saving..." }; }
     match view.commit {
@@ -63,6 +76,9 @@ fn network_result<P, S>(view: &UpdateView<'_, P, S>) -> &'static [u8] {
 fn join_result(join: WifiJoin) -> &'static [u8] {
     match join {
         WifiJoin::Joining => b"Connecting...", WifiJoin::Connected => b"Connected. Wi-Fi is off again.",
+        #[cfg(feature = "multi-wifi")]
+        WifiJoin::WrongPassword => b"Wrong password. Go back and choose Change password for a saved network, or Add network to try again.",
+        #[cfg(not(feature = "multi-wifi"))]
         WifiJoin::WrongPassword => b"Wrong password. Pick the network to type it again.",
         WifiJoin::NotFound => b"Network not found.", WifiJoin::NoAddress => b"Connected, but the router gave no address.",
         WifiJoin::TimedOut => b"No answer in time. Try again.", WifiJoin::Failed => b"Newt could not connect.",

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use super::dispatch::{can_check, connect_focused, firmware, forget_focused, network_rows, order, present_count,
+#[cfg(feature = "multi-wifi")]
+use super::networks::{networks_buttons, render_networks};
+#[cfg(not(feature = "multi-wifi"))]
+use super::dispatch::{connect_focused, forget_focused, network_rows};
+use super::dispatch::{can_check, firmware, order, present_count,
     returning, sets_up_wifi};
 use crate::{Buffer, cstr};
 use crate::device_copy::*;
@@ -134,6 +138,7 @@ fn render_list<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option
         paragraph(&note);
     }
 }
+#[cfg(not(feature = "multi-wifi"))]
 pub(super) fn networks_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButtons<'static> {
     if newt_core::frame::INPUT_CAPS.touch_first() && view.scan == WifiScan::Scanning {
         return SystemButtons::none();
@@ -142,6 +147,7 @@ pub(super) fn networks_buttons<P, S>(view: &UpdateView<'_, P, S>) -> SystemButto
         else { Some(if forget_focused(view) { b"Forget".as_slice() } else if connect_focused(view) { b"Test" } else { b"Pick" }) };
     clamped_list_buttons(Some(b"Back"), confirm, u32::from(view.network_focus), network_rows(view))
 }
+#[cfg(not(feature = "multi-wifi"))]
 fn render_networks<P, S>(view: &UpdateView<'_, P, S>, bar: &SystemBar, frame: Option<&mut Frame>, targets: &mut impl HitTargetSink) {
     let focus = Some(u32::from(view.network_focus));
     let list = PageList::new(PAGE_BODY_TOP, u32::from(network_rows(view)), focus);
@@ -393,8 +399,10 @@ mod tests {
     fn network_scan_hides_touch_back_until_results_or_failure() {
         let mut view = UpdateView::new(c"0.6.0", Empty([0; PASSWORD_BYTES]), Empty([0; 32]));
         view.page = UpdatePage::Networks;
+        #[cfg(feature = "multi-wifi")]
+        { view.manager.menu = super::Menu::Nearby; }
         view.scan = WifiScan::Scanning;
-        if newt_core::frame::INPUT_CAPS.touch_first() {
+        if cfg!(feature = "multi-wifi") || newt_core::frame::INPUT_CAPS.touch_first() {
             assert_eq!(update_buttons(&view), SystemButtons::none());
         } else {
             assert_eq!(update_buttons(&view), SystemButtons::back_only(b"Back"));

@@ -395,6 +395,7 @@ core::lib::newt_core::wifi_network_store::multi::security_tests::slot_both_match
 core::lib::newt_core::wifi_network_store::multi::security_tests::staged_add_refuses_replacement_empty_card_session
 core::lib::newt_core::wifi_network_store::multi::security_tests::staged_create_refuses_unmirrored_tombstone_on_rw_open
 core::lib::newt_core::wifi_network_store::multi::security_tests::stale_staged_create_cannot_revive_forgotten_credential
+core::lib::newt_core::wifi_network_store::multi::security_tests::unavailable_records_with_distinct_nonces_produce_distinct_fingerprints
 core::lib::newt_core::wifi_network_store::multi::security_tests::uncertain_or_unmirrored_higher_slot_blocks_primary_ssid_forget
 core::lib::newt_core::wifi_network_store::multi::security_tests::wifi_slot_backend_rejects_short_output_buffer_without_panicking
 core::lib::newt_core::wifi_network_store::multi::tests::boundary_lengths_open_to_secured_upgrade_and_invalid_ssids

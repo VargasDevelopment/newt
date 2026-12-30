@@ -182,6 +182,7 @@ pub struct WifiInventory {
     pub primary_key: WifiKeyReadStatus,
     pub extra_key: WifiKeyReadStatus,
     empty_identities: [Option<EmptySlotIdentity>; MAX_NETWORKS],
+    raw_digest: u32,
 }
 
 impl Default for WifiInventory {
@@ -193,6 +194,7 @@ impl Default for WifiInventory {
             primary_key: WifiKeyReadStatus::Missing,
             extra_key: WifiKeyReadStatus::Missing,
             empty_identities: [None; MAX_NETWORKS],
+            raw_digest: 0,
         }
     }
 }
@@ -210,6 +212,13 @@ impl WifiInventory {
                 .states
                 .iter()
                 .all(|&s| matches!(s, WifiSlotState::Empty | WifiSlotState::Usable))
+    }
+
+    /// Legacy Forget leaves a single tombstone. Other members can still be
+    /// read, but allocation requires repair and a fresh complete inventory.
+    pub fn is_readable(&self) -> bool {
+        use WifiSlotState::*;
+        self.card_available && self.states.iter().all(|s| matches!(s, Empty | Usable | UnmirroredTombstone))
     }
 
     pub fn first_proven_empty(&self) -> Option<WifiSlotIndex> {
@@ -242,11 +251,14 @@ impl WifiInventory {
         self.empty_identities[index.as_usize()]
     }
 
-    /// Deterministic FNV-1a digest of the full 8-slot inventory — including
-    /// each empty slot's exact absent vs mirrored-tombstone generation — so
-    /// intervening saves + removals or card swaps always invalidate stale staging.
+    /// Deterministic FNV-1a digest of the full 8-slot card inventory — including
+    /// each slot's raw verified identity (absent, mirrored tombstone sequence,
+    /// or live record nonce even when unreadable) — so intervening saves,
+    /// removals, or same-session card swaps always invalidate stale
+    /// confirmations and staging.
     pub fn fingerprint(&self) -> u32 {
         let mut h = fnv1a_seeded(&[u8::from(self.card_available)], 2_166_136_261);
+        h = fnv1a_seeded(&self.raw_digest.to_le_bytes(), h);
         for i in 0..MAX_NETWORKS {
             h = fnv1a_seeded(&[i as u8, self.states[i] as u8], h);
             match self.empty_identities[i] {
@@ -624,11 +636,17 @@ pub fn scan_wifi_inventory(
             }
         }
     }
+    let mut raw_digest = 2_166_136_261u32;
+    for index in WifiSlotIndex::ALL {
+        raw_digest = verified_raw_digest_step(raw_digest, index, raw_verified[index.as_usize()]);
+    }
+    inv.raw_digest = raw_digest;
     if !inv.card_available || card.card_session() != Some(session) {
         inv.card_available = false;
         inv.entries = [None; MAX_NETWORKS];
         inv.states = [WifiSlotState::Failed; MAX_NETWORKS];
         inv.empty_identities = [None; MAX_NETWORKS];
+        inv.raw_digest = 0;
     }
     inv
 }

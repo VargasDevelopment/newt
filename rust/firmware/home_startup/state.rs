@@ -9,7 +9,7 @@ pub(crate) fn with_state_parts<'sdk, N: nvs::Native, P: CardPort, R>(
     ) -> R,
 ) -> R {
     let mut native = HomePort { board, card };
-    let mut medium = HomeMedium;
+    let mut medium = HomeMedium::default();
     let mut store = ReadingStateRouter::new(
         NvsBlobBackend::new(nvs), facts, &mut medium, &mut native,
     );

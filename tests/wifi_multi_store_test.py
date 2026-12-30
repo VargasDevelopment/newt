@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import optional_dependencies
 from gate_tier import negative_controls
 
-CORE_TESTS = 40
+CORE_TESTS = 41
 ROUTER_TESTS = 10
 
 # (label, package, features, target_flag, test_name, witness, edits: tuple[(rel_path, good, bad)])

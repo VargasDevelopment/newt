@@ -9,7 +9,9 @@ use crate::{app_image::Events, app_runtime::run_loop::ImageError, update_install
     wifi_secrets::Wipe};
 use newt_core::{frame::{Frame, INPUT_CAPS, InteractionModality}, update_card::{self, slot_installer::InstallIssue},
     update_manifest::UpdateKind, update_mode_request::UpdateModeRequest,
-    wifi_network_store::workflow::{WifiChoice, WifiCommit}};
+    wifi_network_store::workflow::WifiChoice};
+#[cfg(not(feature = "multi-wifi"))]
+use newt_core::wifi_network_store::workflow::WifiCommit;
 use newt_device_ui::update::{self, UpdateIntent};
 use newt_native_io::{UpdateDirectory, UpdateFiles};
 
@@ -53,14 +55,18 @@ pub(crate) fn run_started(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &
     let mut installer = Installer::new();
     view.quick_start = request == UpdateModeRequest::QuickStartWifi;
     if update_runtime::needs_card_offers(request) { scan_offers(ui, view, card_ready); }
-    let report = state.restore(&mut ui.bus.board, &mut view.saved, None, sdk);
-    let _ = writeln!(ui.bus.log, "Newt Wi-Fi network restore: record {}, network {}, key {}, opened {}",
-        report.record as u8, u8::from(report.network), report.key as u8, u8::from(report.opened));
+    if !cfg!(feature = "multi-wifi") || request == UpdateModeRequest::Update {
+        let report = state.restore(&mut ui.bus.board, &mut view.saved, None, sdk);
+        let _ = writeln!(ui.bus.log, "Newt Wi-Fi network restore: record {}, network {}, key {}, opened {}",
+            report.record as u8, u8::from(report.network), report.key as u8, u8::from(report.opened));
+    }
     #[cfg(all(feature = "hub", feature = "dev-usb"))]
     { ui.saved_hub = state.saved_hub(&mut ui.bus.board); }
     #[cfg(all(feature = "a4", feature = "dev-usb"))]
     let generation = ui.generation();
     let first = update_runtime::open_requested_page(view, request);
+    #[cfg(feature = "multi-wifi")]
+    if first == Some(UpdateIntent::Reload) { state.saved_networks(&mut ui.bus.board, view, sdk); }
     let initialized = if first == Some(UpdateIntent::Scan) { scan_networks(ui, view, logical, sdk, events) }
         else { ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control).map_err(ImageError::from) };
     if initialized.is_err() { interrupted(ui, view, logical, sdk, events); }
@@ -139,8 +145,16 @@ pub(crate) fn run_started(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &
                     ui.paint(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control, continuity, defer_cleanup)
                         .map_err(ImageError::from)
                 }
+                #[cfg(feature = "multi-wifi")]
+                UpdateIntent::Reload => {
+                    state.saved_networks(&mut ui.bus.board, view, sdk);
+                    ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control).map_err(ImageError::from)
+                }
                 UpdateIntent::Scan => scan_networks(ui, view, logical, sdk, events),
                 UpdateIntent::Network => {
+                    #[cfg(feature = "multi-wifi")]
+                    let changed = connect(ui, state, view, logical, sdk, events);
+                    #[cfg(not(feature = "multi-wifi"))]
                     let changed = change_network(ui, state, view, logical, sdk, events);
                     if changed.is_ok() { intent = update::check_after_save(view); }
                     changed
@@ -269,6 +283,7 @@ fn scan_networks(ui: &mut NetworkUi<'_, '_>, view: &mut UpdateView<'_>, logical:
     Ok(())
 }
 
+#[cfg(not(feature = "multi-wifi"))]
 fn change_network(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
     sdk: &mut Sdk, events: &Events<'_, '_>,
 ) -> Result<(), ImageError> {
@@ -288,17 +303,47 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &mut UpdateView<
 ) -> Result<(), ImageError> {
     ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
     ui.trace_heap("join-before")?;
+    #[cfg(not(feature = "multi-wifi"))]
     let mut network = WifiChoice::default();
+    #[cfg(not(feature = "multi-wifi"))]
     state.restore(&mut ui.bus.board, &mut network, Some(&mut view.password), sdk);
+    #[cfg(feature = "multi-wifi")]
+    let Some(pending) = state.prepare(&mut ui.bus.board, view, sdk) else {
+        if view.page == update::UpdatePage::Join { view.join = update::WifiJoin::Failed; }
+        return finish_network(ui, view, logical, sdk, events);
+    };
+    #[cfg(feature = "multi-wifi")]
+    let network = WifiChoice { saved: true, name: view.joining.name };
     let mut report = WifiJoinReport::not_started();
     if network.saved {
         let private = update::update_frame_private(view);
-        report = ui.with_parts(|board, parts| sdk.with_join(|ports| {
-            update_radio::join_wifi_network(&network, &mut view.password, ports, &mut |_| {
-                crate::app_power::delay_ms(10);
-                if parts.poll_ready(board, private, Some(logical), events).is_err() { crate::app_power::stop(); }
-            }, None)
-        }));
+        #[cfg(not(feature = "multi-wifi"))]
+        {
+            report = ui.with_parts(|board, parts| sdk.with_join(|ports| {
+                update_radio::join_wifi_network(&network, &mut view.password, ports, &mut |_| {
+                    crate::app_power::delay_ms(10);
+                    if parts.poll_ready(board, private, Some(logical), events).is_err() { crate::app_power::stop(); }
+                }, None)
+            }));
+        }
+        #[cfg(feature = "multi-wifi")]
+        {
+            report = ui.with_parts(|board, parts| sdk.with_join(|ports| {
+                update_radio::join_wifi_network_with(&network, &mut view.password, ports, &mut |_, duty| {
+                    match duty {
+                        #[cfg(feature = "hub")]
+                        update_radio::JoinDuty::Started => (),
+                        update_radio::JoinDuty::Wait => {
+                            crate::app_power::delay_ms(10);
+                            if parts.poll_ready(board, private, Some(logical), events).is_err() { crate::app_power::stop(); }
+                        }
+                        update_radio::JoinDuty::Online => {
+                            if parts.paint_connected(board, logical, events.control).is_err() { crate::app_power::stop(); }
+                        }
+                    }
+                })
+            }));
+        }
     }
     view.join = report.result;
     let _ = writeln!(ui.bus.log, "Newt Wi-Fi join: result {}, reason {}, error {}, start-ms {}, join-ms {}, stop-ms {}, fenced-opens {}, fenced-writes {}",
@@ -306,6 +351,35 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &mut UpdateView<
         report.run.stop_ms, report.run.fenced_opens, report.run.fenced_writes);
     if !sdk.finished(&report.run, true) { leave(ui, view, Some(logical), sdk, events, "Newt"); }
     ui.trace_heap("join-stopped")?;
+    #[cfg(feature = "multi-wifi")]
+    {
+        use update::{UpdatePage, WifiJoin};
+        if report.result == WifiJoin::Connected && report.run.error == 0 && !sdk.flash_fenced_for_wifi() {
+            state.connected(&mut ui.bus.board, view, sdk, pending);
+        } else {
+            if report.result == WifiJoin::Connected { view.join = WifiJoin::Failed; }
+            view.page = UpdatePage::Join;
+        }
+        finish_network(ui, view, logical, sdk, events)
+    }
+    #[cfg(not(feature = "multi-wifi"))]
+    {
+        ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "multi-wifi")]
+fn finish_network(ui: &mut NetworkUi<'_, '_>, view: &mut UpdateView<'_>, logical: &mut Frame,
+    sdk: &Sdk, events: &Events<'_, '_>,
+) -> Result<(), ImageError> {
+    use newt_core::wifi_network_store::workflow::Secret;
+    view.password.clear(&Wipe);
+    view.committing = false;
+    if view.page == update::UpdatePage::Network {
+        let _ = writeln!(ui.bus.log, "Newt Wi-Fi network {}: record {}",
+            if view.forgetting { "forget" } else { "save" }, view.commit as u8);
+    }
     ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
     Ok(())
 }
