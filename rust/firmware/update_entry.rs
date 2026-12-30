@@ -19,7 +19,7 @@ pub const fn hub_sync_in_process() -> bool {
     newt_c3_board::wifi_session::IN_PROCESS && !cfg!(feature = "sim-hub-provision")
 }
 
-#[cfg(feature = "a4")]
+#[cfg(all(feature = "a4", feature = "wifi-update"))]
 const fn in_process(page: UpdateModeRequest) -> bool {
     newt_c3_board::wifi_session::IN_PROCESS
         && matches!(page, UpdateModeRequest::Wifi | UpdateModeRequest::QuickStartWifi
