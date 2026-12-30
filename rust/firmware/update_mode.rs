@@ -28,6 +28,8 @@ pub enum Destination {
     Home,
     #[cfg(feature = "a4")]
     Books,
+    #[cfg(all(feature = "a4", feature = "hub"))]
+    HubSync(newt_core::update_mode_request::HubSyncResult),
 }
 
 /// A separate boot has no caller to repaint. Only a clean session may
@@ -313,9 +315,23 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &mut UpdateView<
 pub fn leave(ui: &mut NetworkUi<'_, '_>, view: &mut UpdateView<'_>, logical: Option<&Frame>, sdk: &mut Sdk,
     events: &mut Events<'_, '_>, into: &'static str,
 ) -> ! {
-    let _ = sdk.clear_config(); let _ = sdk.stop_station(); let _ = sdk.deinit_station();
     view.clear_secrets(&Wipe);
-    ui.drain_before_restart(view, logical, events);
+    leave_drained(ui, update::update_frame_private(view), logical, sdk, events, into)
+}
+
+#[cfg(all(feature = "a4", feature = "hub"))]
+pub(crate) fn leave_visit(ui: &mut NetworkUi<'_, '_>, private: bool, logical: Option<&Frame>, sdk: &mut Sdk,
+    events: &mut Events<'_, '_>, into: &'static str,
+) -> ! {
+    leave_drained(ui, private, logical, sdk, events, into)
+}
+
+#[cfg_attr(not(all(feature = "a4", feature = "hub")), inline(always))]
+fn leave_drained(ui: &mut NetworkUi<'_, '_>, private: bool, logical: Option<&Frame>, sdk: &mut Sdk,
+    events: &mut Events<'_, '_>, into: &'static str,
+) -> ! {
+    let _ = sdk.clear_config(); let _ = sdk.stop_station(); let _ = sdk.deinit_station();
+    ui.drain_before_restart_page(private, logical, events);
     if ui.bus.board.with_retained(|mut words| {
         words.clear_sleep_magic(); words.clear_sd_resume_magic();
     }).is_err() { crate::app_power::stop(); }

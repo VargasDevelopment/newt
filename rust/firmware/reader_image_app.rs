@@ -163,6 +163,13 @@ impl Reader for Runtime {
         self.close_runtime(home)
     }
 
+    #[cfg(all(feature = "a4", feature = "hub"))]
+    fn finish_hub_sync(&mut self, home: &mut Home<'_>, ui: &mut Application<'_>, logical: &mut Frame,
+        events: &mut Events<'_, '_>, result: newt_core::update_mode_request::HubSyncResult,
+    ) {
+        self.finish_hub_sync_image(home, ui, logical, events, result);
+    }
+
     fn preferences_result(&mut self, saved: bool, settings: ViewSettings) {
         self.saves.set_reader_preference_unavailable(!saved);
         if !saved && settings == self.settings { return; }

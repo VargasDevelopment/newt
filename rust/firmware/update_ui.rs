@@ -48,6 +48,45 @@ mod visit;
 
 pub type ModeUi<'sdk> = NetworkUi<'static, 'sdk>;
 
+/// Holds `DisplayReceipt` off the A4+Hub visit stack: separate boots allocate
+/// it once via `Fixed` and in-process visits borrow `Application::displayed`
+/// directly in place without copying ~1.2 KiB onto `NetworkUi::visit`'s stack.
+#[cfg(all(feature = "a4", feature = "hub"))]
+pub(super) enum DisplayedSlot<'io> {
+    Owned(newt_sdk_heap::Fixed<DisplayReceipt>),
+    Borrowed(&'io mut DisplayReceipt),
+}
+
+#[cfg(all(feature = "a4", feature = "hub"))]
+impl core::ops::Deref for DisplayedSlot<'_> {
+    type Target = DisplayReceipt;
+    fn deref(&self) -> &DisplayReceipt {
+        match self {
+            Self::Owned(owned) => owned,
+            Self::Borrowed(borrowed) => borrowed,
+        }
+    }
+}
+
+#[cfg(all(feature = "a4", feature = "hub"))]
+impl core::ops::DerefMut for DisplayedSlot<'_> {
+    fn deref_mut(&mut self) -> &mut DisplayReceipt {
+        match self {
+            Self::Owned(owned) => owned,
+            Self::Borrowed(borrowed) => borrowed,
+        }
+    }
+}
+
+#[cfg(all(feature = "a4", feature = "hub"))]
+#[inline(never)]
+fn alloc_displayed() -> DisplayedSlot<'static> {
+    let Some(owned) = newt_sdk_heap::Fixed::try_new_with(DisplayReceipt::default) else {
+        crate::stop();
+    };
+    DisplayedSlot::Owned(owned)
+}
+
 pub struct NetworkUi<'io, 'sdk> {
     lifetime: core::marker::PhantomData<&'io mut ()>,
     pub bus: BoardBus<'sdk, SerialConsole>,
@@ -55,7 +94,10 @@ pub struct NetworkUi<'io, 'sdk> {
     pub light: newt_core::frontlight::Runtime,
     pub clock: HomeClockSource<BoardBus<'sdk, SerialConsole>>,
     info: DeviceInfo<'static>,
+    #[cfg(not(all(feature = "a4", feature = "hub")))]
     displayed: DisplayReceipt,
+    #[cfg(all(feature = "a4", feature = "hub"))]
+    displayed: DisplayedSlot<'io>,
     budget: UiRefresh,
     hardware: HardwareReader<'sdk>,
     #[cfg(all(feature = "dev-usb", not(any(feature = "hub", feature = "a4"))))]
@@ -97,7 +139,11 @@ impl<'io, 'sdk> NetworkUi<'io, 'sdk> {
         let mut info = DeviceInfo::default();
         info.panel = Some(crate::app_runtime::info::panel_label(probe));
         Self { lifetime: core::marker::PhantomData, bus: BoardBus { board, log }, clock: HomeClockSource::new(), info,
-            displayed: DisplayReceipt::default(), budget: UiRefresh::default(), hardware,
+            #[cfg(not(all(feature = "a4", feature = "hub")))]
+            displayed: DisplayReceipt::default(),
+            #[cfg(all(feature = "a4", feature = "hub"))]
+            displayed: alloc_displayed(),
+            budget: UiRefresh::default(), hardware,
             #[cfg(feature = "a4")] light: newt_core::frontlight::Runtime::new(),
             #[cfg(all(feature = "dev-usb", not(any(feature = "hub", feature = "a4"))))] bridge: Bridge::new(boot),
             #[cfg(all(any(feature = "hub", feature = "a4"), feature = "dev-usb"))]
@@ -143,7 +189,12 @@ impl<'io, 'sdk> NetworkUi<'io, 'sdk> {
             #[cfg(feature = "dev-usb")] panels,
             #[cfg(feature = "dev-usb")] fingerprint,
             #[cfg(all(feature = "hub", feature = "dev-usb"))] saved_hub } = self;
-        work(&mut bus.board, &mut Parts { log: &mut bus.log, clock, info, displayed, budget, hardware,
+        work(&mut bus.board, &mut Parts { log: &mut bus.log, clock, info,
+            #[cfg(not(all(feature = "a4", feature = "hub")))]
+            displayed,
+            #[cfg(all(feature = "a4", feature = "hub"))]
+            displayed: &mut *displayed,
+            budget, hardware,
             #[cfg(feature = "dev-usb")] bridge,
             #[cfg(feature = "dev-usb")] link,
             #[cfg(feature = "dev-usb")] panels,
@@ -173,18 +224,19 @@ impl<'io, 'sdk> NetworkUi<'io, 'sdk> {
         #[cfg(not(feature = "dev-usb"))]
         let _ = (synthetic, before);
     }
-    pub fn drain_before_restart(&mut self, view: &UpdateView<'_>, logical: Option<&Frame>, events: &mut Events<'_, '_>) {
+    #[inline(always)]
+    pub fn drain_before_restart_page(&mut self, private: bool, logical: Option<&Frame>, events: &mut Events<'_, '_>) {
         #[cfg(feature = "dev-usb")]
         {
             let started = self.bus.board.millis();
             while (self.bridge.output_pending() || self.bridge.request_pending())
                 && self.bus.board.millis().wrapping_sub(started) < 250 {
-                if self.poll(view, logical, events).is_err() { break; }
+                if self.poll_page(private, logical, events).is_err() { break; }
                 crate::app_power::delay_ms(1);
             }
         }
         #[cfg(not(feature = "dev-usb"))]
-        let _ = (view, logical, events);
+        let _ = (private, logical, events);
     }
     /// Paint a full page with explicit touch continuity and optional cleanup
     /// deferral. Completion publishes the resulting touch epoch once the
@@ -312,15 +364,10 @@ impl<'io, 'sdk> NetworkUi<'io, 'sdk> {
     }
 
     /// Release an ignored DEV synthetic press so the USB bridge does not stay
-    /// blocked on an unconsumed ticket after an in-process Add books visit.
+    /// blocked on an unconsumed ticket after an in-process visit.
     #[cfg(all(feature = "a4", feature = "dev-usb"))]
     pub(crate) fn discard_synthetic(&mut self, events: &mut Events<'_, '_>, ticket: u32) {
-        let clock = self.bus.board.monotonic_clock();
-        let connected = self.bus.log.dev_channel(clock, &mut self.link).connected();
-        if events.task.gate().with_pending(|pending|
-            self.bridge.consume_pending(pending, ticket, connected, clock.millis())) {
-            self.bridge.render_returned(self.displayed.generation, false);
-        }
+        self.with_parts(|board, parts| parts.discard_synthetic(board, events, ticket));
     }
 
     #[cfg(feature = "dev-usb")]
@@ -371,6 +418,16 @@ fn read_clock(bus: &mut Bus<'_, '_>, reason: ClockReason, zone: newt_core::time_
     crate::board_clock::finish_clock_read(bus.log, snapshot, reason, zone, format, text);
 }
 impl Parts<'_, '_> {
+    #[cfg(all(feature = "a4", feature = "dev-usb"))]
+    pub(crate) fn discard_synthetic(&mut self, board: &mut Board<'_>, events: &mut Events<'_, '_>, ticket: u32) {
+        let clock = board.monotonic_clock();
+        let connected = self.log.dev_channel(clock, self.link).connected();
+        if events.task.gate().with_pending(|pending|
+            self.bridge.consume_pending(pending, ticket, connected, clock.millis())) {
+            self.bridge.render_returned(self.displayed.generation, false);
+        }
+    }
+
     #[cfg(feature = "hub-adoption-bench")]
     #[inline(never)]
     pub(crate) fn trace_hub_bench(&mut self, phase: &str) {

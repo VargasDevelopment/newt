@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! The Hub network boot. The keyless durable status decides first: Off,
-//! disabled, missing or corrupt journals restart into Newt with no radio
-//! and no connection. Otherwise the credentials open before the radio starts
-//! (the flash fence refuses NVS meanwhile), the saved network joins once, the
-//! Hub pass runs on Check's HTTPS owner, and teardown is Check's.
+//! The Hub sync pass (separate network boot on X3 and in-process visit on A4).
+//! The keyless durable status decides first: Off, disabled, missing or corrupt
+//! journals return without starting the radio. Otherwise the credentials open
+//! before the radio starts (the flash fence refuses NVS meanwhile), the saved
+//! network joins once, the Hub pass runs on Check's HTTPS owner, and teardown
+//! is Check's (failing closed to a `HubReturn` restart on any dirty teardown).
 //!
 //! The pass syncs the selected book (`hub_one_book`) and every way out
 //! returns to it: the saved page reopens.
@@ -12,10 +13,15 @@ use core::fmt::Write;
 use crate::{app_image::Events, hub_bootstrap::{OnlinePorts, Reserve}, hub_entropy::PowerSave, hub_p256::SdkP256, update_boot::UpdateModeRequest,
     update_https::{self, hub::{HubFailure, HubPass}}, update_mode,
     update_native::Sdk, update_radio::{JoinDuty, WifiJoinReport}, update_runtime::{FlashFence, UpdateView},
-    update_state::State, update_ui::ModeUi};
+    update_state::State, update_ui::{ModeUi, NetworkUi}, wifi_secrets::SecretBytes};
+#[cfg(feature = "a4")]
+use crate::wifi_secrets::Wipe;
 use newt_c3_board::MonotonicClock;
 use newt_core::{frame::Frame, hub_rules::Newest, hub_slots::Hash, update_mode_request::HubSyncResult,
-    update_online::{Clock, Http}, wifi_network_store::workflow::WifiChoice};
+    update_online::{Clock, Http},
+    wifi_network_store::workflow::WifiChoice};
+#[cfg(feature = "a4")]
+use newt_core::wifi_network_store::workflow::{NativeWipe, Secret};
 use newt_hub_protocol::{
     crypto::NetworkEntropy,
     device::{activation::{self, Restored, Status, Unopened}, credentials::DeviceCredentials, pairing::EpochKeys},
@@ -32,6 +38,64 @@ use newt_phased_reader::phase_storage::BuildLoan;
 
 /// The whole pass, from the connection to its last reply. Provisional.
 const PASS_MS: u32 = 10_000;
+
+/// How the shared Hub sync pass holds the Wi-Fi password and exits.
+enum ExitMode<'a, 'v> {
+    /// Separate boot: always restarts via `update_mode::leave`.
+    Boot(&'a mut UpdateView<'v>),
+    /// In-process ESP32-S3 visit: returns to the reading loop on verified clean
+    /// teardown, or fails closed to a restart with `HubReturn`.
+    #[cfg(feature = "a4")]
+    Visit(&'a mut SecretBytes<64>),
+}
+
+impl ExitMode<'_, '_> {
+    fn password(&mut self) -> &mut SecretBytes<64> {
+        match self {
+            Self::Boot(view) => &mut view.password,
+            #[cfg(feature = "a4")]
+            Self::Visit(password) => password,
+        }
+    }
+
+    fn private(&self) -> bool {
+        match self {
+            Self::Boot(view) => newt_device_ui::update::update_frame_private(view),
+            #[cfg(feature = "a4")]
+            Self::Visit(_) => true,
+        }
+    }
+
+    fn wipe_password(&mut self) {
+        match self {
+            // Separate boot always exits via `update_mode::leave`, which calls `view.clear_secrets(&Wipe)`.
+            Self::Boot(_) => {}
+            #[cfg(feature = "a4")]
+            Self::Visit(password) => password.clear(&Wipe),
+        }
+    }
+}
+
+/// Shared keyless durable status gate for both separate-boot and in-process Sync.
+#[cfg_attr(not(feature = "a4"), inline(always))]
+fn check_status(ui: &mut NetworkUi<'_, '_>, state: &mut State) -> Result<(), HubSyncResult> {
+    let status = state.hub_status(&mut ui.bus.board);
+    #[cfg(feature = "sim-trace")]
+    ui.trace_stack();
+    let _ = writeln!(ui.bus.log, "Newt Hub boot: status {}", match status {
+        Status::Off => "off",
+        Status::Pending { .. } | Status::Bootstrap | Status::Joining => "pending",
+        Status::Active { enabled: true } => "active",
+        Status::Active { enabled: false } => "disabled",
+        Status::Newer => "newer",
+    });
+    match status {
+        Status::Active { enabled: true } => Ok(()),
+        Status::Newer => Err(HubSyncResult::CouldNotStart),
+        _ => Err(HubSyncResult::SetupNeeded),
+    }
+}
+
 /// Out of line: inlined, its frame would grow the update boot's caller,
 /// which every Wi-Fi path also runs under.
 #[inline(never)]
@@ -62,22 +126,57 @@ pub fn run(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
         let _ = writeln!(ui.bus.log, "Newt Hub sim: provisioned {made:?}");
         update_mode::leave(ui, view, Some(logical), sdk, events, "Newt");
     }
-    let status = state.hub_status(&mut ui.bus.board);
+    if let Err(result) = check_status(ui, state) {
+        back(ui, view, Some(logical), sdk, events, result);
+    }
+    let _ = connect(ui, state, ExitMode::Boot(view), logical, sdk, events);
+    crate::app_power::stop()
+}
+
+/// Volatile-zero 12 KiB of stack below `run_visit` after `connect` returns so
+/// no plaintext credentials, rotated `EpochKeys`, X25519 wrap secrets, AES key
+/// schedules, sealing keys, nonces, or Wi-Fi password copies survive in the
+/// reading loop. Covers `connect` + `hub_credentials_with_suite` +
+/// `with_hub_native` + `activation::unseal`, `save_epoch` + `write_bootstrap`,
+/// and `sync` -> `hub_pass` / `open_epoch` -> `open_wrap_v2` -> `xwing::decaps`
+/// (`PublicKey::from(&StaticSecret)` -> `square_inner` reaches ~11.1 KiB below
+/// `run_visit`, leaving ~1.2 KiB margin inside the 12,336 B scrub frame).
+#[cfg(feature = "a4")]
+#[inline(never)]
+fn scrub_visit_stack() {
+    const SCRUB_BYTES: usize = 12 * 1024;
+    let mut stack = [0u8; SCRUB_BYTES];
+    Wipe.wipe(&mut stack);
+    core::hint::black_box(&mut stack);
+}
+
+/// In-process ESP32-S3 manual Hub Sync visit. Shares the status gate and full
+/// sync pass with `run`, zeroizes credentials/password/frame scratch and scrubs
+/// the unwound visit stack on every returning exit, and fails closed to a
+/// `HubReturn` restart if teardown is dirty.
+#[cfg(feature = "a4")]
+#[inline(never)]
+pub fn run_visit(
+    ui: &mut NetworkUi<'_, '_>,
+    state: &mut State,
+    logical: &mut Frame,
+    sdk: &mut Sdk,
+    events: &mut Events<'_, '_>,
+) -> HubSyncResult {
     #[cfg(feature = "sim-trace")]
     ui.trace_stack();
-    let _ = writeln!(ui.bus.log, "Newt Hub boot: status {}", match status {
-        Status::Off => "off",
-        Status::Pending { .. } | Status::Bootstrap | Status::Joining => "pending",
-        Status::Active { enabled: true } => "active",
-        Status::Active { enabled: false } => "disabled",
-        Status::Newer => "newer",
-    });
-    match status {
-        Status::Active { enabled: true } => {}
-        Status::Newer => back(ui, view, Some(logical), sdk, events, HubSyncResult::CouldNotStart),
-        _ => back(ui, view, Some(logical), sdk, events, HubSyncResult::SetupNeeded),
-    }
-    connect(ui, state, view, logical, sdk, events)
+    #[cfg(feature = "hub-demo")]
+    let _ = writeln!(ui.bus.log, "Newt Hub timing: hub_boot {}", ui.bus.board.millis());
+    let result = if let Err(result) = check_status(ui, state) {
+        finish_visit(ui, None, Some(logical), sdk, events, true, result)
+    } else {
+        let mut password = SecretBytes::<64>::empty();
+        let result = connect(ui, state, ExitMode::Visit(&mut password), logical, sdk, events);
+        password.clear(&Wipe);
+        result
+    };
+    scrub_visit_stack();
+    result
 }
 
 /// Discard physical input made during the Hub boot so presses never queue or
@@ -90,38 +189,121 @@ fn drain_input(events: &mut Events<'_, '_>) {
     }
 }
 
-/// Out of line: the gate above runs under none of these buffers, and the
-/// credentials open under only this frame.
+/// Discard physical presses and ignored DEV tickets queued while an in-process
+/// S3 visit runs (during Wi-Fi join wait or at visit exit).
+#[cfg(feature = "a4")]
+fn drain_join_visit_input(
+    board: &mut newt_c3_board::Board<'_>,
+    parts: &mut crate::update_ui::Parts<'_, '_>,
+    events: &mut Events<'_, '_>,
+) {
+    while let Some(item) = events.queue.try_receive() {
+        match item {
+            newt_input_policy::native::QueueItem::Physical(event) => {
+                let _ = events.control.consume_physical(event, newt_input_policy::Screen::Other);
+            }
+            newt_input_policy::native::QueueItem::Synthetic { ticket, .. } => {
+                #[cfg(feature = "dev-usb")]
+                parts.discard_synthetic(board, events, ticket);
+                #[cfg(not(feature = "dev-usb"))]
+                let _ = (&board, &parts, ticket);
+            }
+        }
+    }
+}
+
+/// Discard physical presses, ignored DEV tickets, and panel taps queued while
+/// the frosted Syncing card stayed on glass during an in-process S3 visit.
+#[cfg(feature = "a4")]
+fn drain_visit_input(ui: &mut NetworkUi<'_, '_>, events: &mut Events<'_, '_>) {
+    ui.with_parts(|board, parts| drain_join_visit_input(board, parts, events));
+    while ui.take_panel(events).is_some() {}
+}
+
+/// Canonical exit gate for every in-process S3 Hub Sync path: unconditionally
+/// wipes password and logical frame scratch, enforces clean teardown +
+/// `ReturnInPlace` (failing closed to a `HubReturn` restart otherwise), and
+/// drains queued visit input.
+#[cfg(feature = "a4")]
+fn finish_visit(
+    ui: &mut NetworkUi<'_, '_>,
+    password: Option<&mut SecretBytes<64>>,
+    logical: Option<&mut Frame>,
+    sdk: &mut Sdk,
+    events: &mut Events<'_, '_>,
+    clean: bool,
+    result: HubSyncResult,
+) -> HubSyncResult {
+    if let Some(password) = password {
+        password.clear(&Wipe);
+    }
+    let can_return = clean
+        && logical.is_some()
+        && !newt_native_io::close_lost()
+        && sdk.exit_action() == newt_c3_board::wifi_session::ExitAction::ReturnInPlace;
+    if let Some(frame) = logical {
+        Wipe.wipe(frame);
+        if !can_return {
+            back_visit(ui, Some(frame), sdk, events, result);
+        }
+    } else if !can_return {
+        back_visit(ui, None, sdk, events, result);
+    }
+    drain_visit_input(ui, events);
+    result
+}
+
+/// Finish an early pre-join exit: always restarts on `Boot`, or funnels
+/// through `finish_visit` on `Visit`.
+#[cfg_attr(not(feature = "a4"), inline(always))]
+fn finish_early(
+    ui: &mut NetworkUi<'_, '_>,
+    mode: ExitMode<'_, '_>,
+    logical: &mut Frame,
+    sdk: &mut Sdk,
+    events: &mut Events<'_, '_>,
+    result: HubSyncResult,
+) -> HubSyncResult {
+    match mode {
+        ExitMode::Boot(view) => back(ui, view, Some(logical), sdk, events, result),
+        #[cfg(feature = "a4")]
+        ExitMode::Visit(password) => finish_visit(ui, Some(password), Some(logical), sdk, events, true, result),
+    }
+}
+
+/// Out of line so the status gate above runs without these buffers.
 #[inline(never)]
-fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
+fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, mut mode: ExitMode<'_, '_>, logical: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>,
-) -> ! {
+) -> HubSyncResult {
     let mut network = WifiChoice::default();
-    state.restore(&mut ui.bus.board, &mut network, Some(&mut view.password), sdk);
+    state.restore(&mut ui.bus.board, &mut network, Some(mode.password()), sdk);
     #[cfg(feature = "sim-trace")]
     ui.trace_stack();
     if !network.saved {
         let _ = writeln!(ui.bus.log, "Newt Hub boot: no saved Wi-Fi network");
-        back(ui, view, Some(logical), sdk, events, HubSyncResult::WifiNeeded);
+        return finish_early(ui, mode, logical, sdk, events, HubSyncResult::WifiNeeded);
     }
-    // Secrets are wiped before restart: leave never returns to drop them.
-    // They stay in the one result they were opened into, and `wipe`
-    // clears them there: a move would leave an unwiped copy behind.
+    // `wipe` drops and zeroizes the live credentials slot before restart or
+    // return (`leave` never returns to drop locals). On A4 in-process visits,
+    // `run_visit` also calls `scrub_visit_stack()` (12 KiB) after `connect`
+    // returns to volatile-zero callee/move residue across `hub_credentials_with_suite`,
+    // `sync`/`hub_pass`/`open_epoch`/`open_wrap_v2`, and `save_epoch`.
     let mut nhj_suite = None;
     let mut credentials = state.hub_credentials_with_suite(&mut ui.bus.board, &mut nhj_suite);
     if let Err(failure) = &credentials {
         let _ = writeln!(ui.bus.log, "Newt Hub boot: no credentials ({failure:?})");
-        back(ui, view, Some(logical), sdk, events, HubSyncResult::CouldNotStart);
+        return finish_early(ui, mode, logical, sdk, events, HubSyncResult::CouldNotStart);
     }
     let Some(min_suite) = nhj_suite.and_then(|s| Suite::from_u64(u64::from(s.min_suite)).ok()) else {
         let _ = writeln!(ui.bus.log, "Newt Hub boot: unreadable suite metadata");
         wipe(&mut credentials);
-        back(ui, view, Some(logical), sdk, events, HubSyncResult::CouldNotStart);
+        return finish_early(ui, mode, logical, sdk, events, HubSyncResult::CouldNotStart);
     };
     let Some((digest, newest)) = state.hub_book(&mut ui.bus.board) else {
         let _ = writeln!(ui.bus.log, "Newt Hub boot: no book selected");
         wipe(&mut credentials);
-        back(ui, view, Some(logical), sdk, events, HubSyncResult::BookNotReady);
+        return finish_early(ui, mode, logical, sdk, events, HubSyncResult::BookNotReady);
     };
     #[cfg(feature = "sim-trace")]
     ui.trace_stack();
@@ -134,15 +316,24 @@ fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
         let mut epoch = None;
         #[cfg(feature = "hub-demo")]
         let mut wifi_joined_ms: Option<u32> = None;
-        let private = newt_device_ui::update::update_frame_private(view);
+        let private = mode.private();
+        #[cfg(feature = "a4")]
+        let visit = matches!(mode, ExitMode::Visit(_));
         #[cfg(feature = "hub-trace")]
         let mut pass_times = None;
         let report: WifiJoinReport = ui.with_parts(|board, parts| sdk.with_join(|ports| {
-            crate::hub_entropy::join(&network, &mut view.password, ports,
+            crate::hub_entropy::join(&network, mode.password(), ports,
                 &mut |joined, duty| match duty {
                     JoinDuty::Started => {}
                     JoinDuty::Wait => {
                         crate::app_power::delay_ms(10);
+                        #[cfg(feature = "a4")]
+                        if visit {
+                            drain_join_visit_input(board, parts, events);
+                        } else {
+                            drain_input(events);
+                        }
+                        #[cfg(not(feature = "a4"))]
                         drain_input(events);
                         #[cfg(feature = "dev-usb")]
                         { parts.joining = true; }
@@ -160,7 +351,9 @@ fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
                         { wifi_joined_ms = Some(clock.millis()); }
                         // Two frames, two loans: the logical frame is TLS's and
                         // the display frame holds this pass's buffers. It comes
-                        // back white, so only `leave` may follow: it draws nothing.
+                        // back white, so nothing in this pass draws to it again;
+                        // separate boot leaves via `leave`, and A4 visit returns
+                        // with `displayed.valid = false` so the reader repaints.
                         outcome = Some(Synced::Loan);
                         let _ = board.with_reader_io(|panel, io| panel.with_parse(|loan| hub_loan::network(loan, |room| {
                             let synced = sync(http, credentials, min_suite, facts, io, &digest, newest, room, joined, &mut clock, &mut pass_report, &mut epoch,
@@ -183,8 +376,10 @@ fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
                     }
                 })
         }));
-        // Zeroize the secrets now: leave restarts without dropping them.
+        // Zeroize secrets immediately after the join: leave restarts without
+        // dropping them, and in-process visits must not carry plaintext past teardown.
         wipe(&mut credentials);
+        mode.wipe_password();
         let _ = writeln!(ui.bus.log, "Newt Hub boot: join {}, reason {}, error {}, stop-ms {}, sessions {}, kept {}, call {:?}",
             report.result as u8, report.reason, report.run.error, report.run.stop_ms, http.sessions(),
             u8::from(http.kept()), outcome.is_some());
@@ -219,6 +414,8 @@ fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
             let _ = writeln!(ui.bus.log, "Newt Hub stack: base {base}, trust {trust}, open {open}, write {write}, read {read}, frame low {}", http.frame_lowest());
             let _ = ui.trace_heap("Hub pass");
         }
+        #[cfg(feature = "a4")]
+        let clean = sdk.finished(&report.run, !http.kept());
         let saved_floor = floor.as_ref().and_then(newt_core::hub_time::Floor::pending).is_none()
             || (report.run.off && !sdk.flash_fenced_for_wifi() && state.save_hub_floor(floor.as_ref()));
         if !http.kept() {
@@ -227,11 +424,13 @@ fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
                 report.run.off, sdk.flash_fenced_for_wifi(),
             );
         }
-        let result = match (epoch, &outcome) {
-            (Some((keys, mut reserve, next_suite)), _) if report.run.off => {
-                let saved = http.with_frame(|frame| frame.map(|frame| {
-                    state.save_epoch(&mut ui.bus.board, sdk, frame, &mut reserve, keys, next_suite)
-                }));
+        let result = match (&mut epoch, &outcome) {
+            (Some(_), _) if report.run.off => {
+                let saved = epoch.take().and_then(|(keys, mut reserve, next_suite)| {
+                    http.with_frame(|frame| frame.map(|frame| {
+                        state.save_epoch(&mut ui.bus.board, sdk, frame, &mut reserve, keys, next_suite)
+                    }))
+                });
                 #[cfg(feature = "hub-adoption-bench")]
                 ui.with_parts(|_, parts| parts.trace_hub_bench("adoption-keys"));
                 match saved {
@@ -259,25 +458,56 @@ fn connect(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
                 hub_one_book::classify_outcome(Some(ended), &pass_report)
             }
         };
+        // Drop/zeroize any unconsumed EpochKeys/Reserve before returning in-process.
+        #[cfg(feature = "a4")]
+        drop(epoch.take());
         // A kept frame or a radio that did not stop still leaves the same
         // way; with_frame withholds a kept frame from drawing.
         let result = if saved_floor { result } else { HubSyncResult::SaveUnconfirmed };
-        http.with_frame(|frame| back(ui, view, frame.as_deref(), sdk, events, result))
+        match mode {
+            ExitMode::Boot(view) => {
+                http.with_frame(|frame| back(ui, view, frame.as_deref(), sdk, events, result))
+            }
+            #[cfg(feature = "a4")]
+            ExitMode::Visit(password) => {
+                let clean = clean && !http.kept();
+                http.with_frame(|frame| finish_visit(ui, Some(password), frame, sdk, events, clean, result))
+            }
+        }
     })
 }
 
-/// Back to the reader: the saved page reopens. `leave` clears only the
-/// resume record's first word, so the return word written here survives it.
-fn back(ui: &mut ModeUi<'_>, view: &mut UpdateView<'_>, logical: Option<&Frame>, sdk: &mut Sdk,
-    events: &mut Events<'_, '_>, result: HubSyncResult,
-) -> ! {
-    drain_input(events);
+#[cfg_attr(not(feature = "a4"), inline(always))]
+fn request_hub_return(ui: &mut NetworkUi<'_, '_>, result: HubSyncResult) {
     #[cfg(feature = "hub-demo")]
     let _ = writeln!(ui.bus.log, "Newt Hub timing: hub_restart {}", ui.bus.board.millis());
     if crate::update_boot::request(&mut ui.bus.board, UpdateModeRequest::HubReturn(result)).is_err() {
         crate::app_power::stop();
     }
+}
+
+/// Back to the reader: the saved page reopens. `leave` clears only the
+/// resume record's first word, so the return word written here survives it.
+fn back(ui: &mut NetworkUi<'_, '_>, view: &mut UpdateView<'_>, logical: Option<&Frame>, sdk: &mut Sdk,
+    events: &mut Events<'_, '_>, result: HubSyncResult,
+) -> ! {
+    drain_input(events);
+    request_hub_return(ui, result);
     update_mode::leave(ui, view, logical, sdk, events, "Newt")
+}
+
+/// Fail-closed restart for an in-process S3 visit whose teardown was dirty.
+#[cfg(feature = "a4")]
+fn back_visit(
+    ui: &mut NetworkUi<'_, '_>,
+    logical: Option<&Frame>,
+    sdk: &mut Sdk,
+    events: &mut Events<'_, '_>,
+    result: HubSyncResult,
+) -> ! {
+    drain_visit_input(ui, events);
+    request_hub_return(ui, result);
+    update_mode::leave_visit(ui, true, logical, sdk, events, "Newt")
 }
 
 /// How the network boot's sync ended.

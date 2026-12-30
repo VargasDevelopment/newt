@@ -14,6 +14,18 @@ pub trait Ports {
     fn request(&mut self, page: UpdateModeRequest) -> Result<(), RetainedError>;
     fn restart(&mut self, into: &'static str) -> !;
 }
+#[cfg(all(feature = "a4", feature = "hub"))]
+pub const fn hub_sync_in_process() -> bool {
+    newt_c3_board::wifi_session::IN_PROCESS && !cfg!(feature = "sim-hub-provision")
+}
+
+#[cfg(all(feature = "a4", feature = "wifi-update"))]
+const fn in_process(page: UpdateModeRequest) -> bool {
+    newt_c3_board::wifi_session::IN_PROCESS
+        && matches!(page, UpdateModeRequest::Wifi | UpdateModeRequest::QuickStartWifi
+            | UpdateModeRequest::Update | UpdateModeRequest::AddBooks)
+}
+
 pub fn enter_update_mode(ports: &mut impl Ports, page: UpdateModeRequest,
     into: &'static str,
 ) -> Result<bool, RetainedError> {
@@ -21,10 +33,7 @@ pub fn enter_update_mode(ports: &mut impl Ports, page: UpdateModeRequest,
     {
         if ports.save() == SaveOutcome::Unconfirmed { return Ok(false); }
         #[cfg(feature = "a4")]
-        if newt_c3_board::wifi_session::IN_PROCESS
-            && matches!(page, UpdateModeRequest::Wifi | UpdateModeRequest::QuickStartWifi
-                | UpdateModeRequest::Update | UpdateModeRequest::AddBooks)
-        {
+        if in_process(page) {
             ports.schedule(page);
             return Ok(true);
         }

@@ -44,6 +44,10 @@ impl Runtime {
                 (repaint, events.control.timed_out() && events.control.snapshot(millis()).reason & 1 == 0)
             });
             self.save_restoration_ack(home, acknowledgement.take());
+            #[cfg(all(feature = "a4", feature = "hub"))]
+            if home.network != Default::default() {
+                return false;
+            }
             if left {
                 // Keep a pending page from before the exit or from its own timeout.
                 if !pending {

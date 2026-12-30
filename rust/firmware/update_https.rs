@@ -47,7 +47,7 @@ impl<'a> HubDuty<'a> {
 /// A Hub pass's frame loan. Unlike `with_https`, it takes no `Sdk` witness:
 /// Hub Sync opens it before its own `sdk.with_join`, which `work` then needs,
 /// and the other Hub passes open it inside a join, whose `JoinScope` already
-/// holds that borrow. Only Hub update-boot code calls it.
+/// holds that borrow. Only Hub network sessions (separate boot or A4 visit) call it.
 #[cfg(feature = "hub")]
 pub fn with_hub_https<R>(logical: &mut Frame, duty: &HubDuty<'_>,
     work: impl FnOnce(&mut Https<'_>) -> R,

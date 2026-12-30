@@ -145,6 +145,7 @@ def sync_touch(firmware, world, options, routes):
     _, serial = play(firmware, world, *OPEN_BOOK, landscape_tap(660, 276),
                      landscape_tap(384, 276), landscape_tap(230, 436), **options)
     assert "Newt Hub boot: status active" in serial, "cold Hub restore failed\n" + serial
+    assert "Newt restarting into Hub sync" not in serial, "A4 Sync unexpectedly rebooted\n" + serial
     assert (CAS, 200) in routes, (routes, serial)
 
 
