@@ -21,7 +21,7 @@ pub const PARTS: usize = 16;
 const SPOKEN: usize = PAGE - 8;
 const ROW: usize = 16;
 const ROWS: usize = 31;
-const _: () = assert!(MAGIC.len() + ROWS * ROW <= SPOKEN && (ROWS + 1) * ROW == PAGE && PARTS < COUNT as usize);
+const _: () = assert!(MAGIC.len() + ROWS * ROW == SPOKEN && (ROWS + 1) * ROW == PAGE && PARTS < COUNT as usize);
 /// The bits of a digest that hold how many parts the table has.
 const COUNT: u32 = 31;
 const ORIGINS: u32 = 19;
@@ -69,16 +69,19 @@ struct Row {
 
 fn key(digest: &StatsDigest) -> [u32; 2] { [get32(digest, 0), get32(digest, 4)] }
 
-/// Where row `n` starts in the whole table. No row crosses parts.
-fn place(n: usize) -> usize { MAGIC.len() + (n + n / ROWS) * ROW }
+fn part_rows(part: &Part) -> &[[u8; ROW]] { part[MAGIC.len()..SPOKEN].as_chunks().0 }
+
+fn part_rows_mut(part: &mut Part) -> &mut [[u8; ROW]] { part[MAGIC.len()..SPOKEN].as_chunks_mut().0 }
 
 fn known(day: u16) -> bool { CivilDate::from_day(day).is_some() }
 
 /// The earlier day. Any date beats none, and an unknown one beats no day.
+#[inline(never)]
 fn earlier(a: u16, b: u16) -> u16 {
     if known(b) && !(known(a) && a <= b) || a == DAY_UNSET && b == DAY_UNDATED { b } else { a }
 }
 
+#[inline(never)]
 fn finish_day(facts: &BookFacts) -> u16 {
     let day = if facts.end_day == DAY_UNSET { facts.manual_finish_day } else { facts.end_day };
     if known(day) { day } else { DAY_UNDATED }
@@ -88,7 +91,7 @@ impl Books<'_> {
     /// The table's whole content and how many parts it has. Zero: none.
     #[inline(never)]
     pub fn digest(&self) -> u32 {
-        let all = self.parts[..self.used].iter().fold(0, |all, part| chain(all, crc32(&part[MAGIC.len()..PAGE - 4])));
+        let all = self.parts.iter().take(self.used).fold(0, |all, part| chain(all, crc32(&part[MAGIC.len()..PAGE - 4])));
         all & !COUNT | self.used as u32
     }
 
@@ -97,14 +100,18 @@ impl Books<'_> {
 
     #[inline(never)]
     fn row(&self, n: usize) -> Row {
-        let bytes = &self.parts.as_flattened()[place(n)..][..ROW];
+        let Some(bytes) = self.parts.get(n / ROWS).and_then(|part| part_rows(part).get(n % ROWS)) else {
+            return Row::default();
+        };
         let [a, b, days, marks] = core::array::from_fn(|i| get32(bytes, 4 * i));
         Row { key: [a, b], started: days as u16, finished: (days >> 16) as u16, marks }
     }
 
     #[inline(never)]
     fn put(&mut self, n: usize, row: &Row) {
-        let bytes = &mut self.parts.as_flattened_mut()[place(n)..][..ROW];
+        let Some(bytes) = self.parts.get_mut(n / ROWS).and_then(|part| part_rows_mut(part).get_mut(n % ROWS)) else {
+            return;
+        };
         let days = u32::from(row.finished) << 16 | u32::from(row.started);
         let words = [row.key[0], row.key[1], days, row.marks];
         for i in 0..4 { put32(bytes, 4 * i, words[i]); }
@@ -117,25 +124,31 @@ impl Books<'_> {
     /// be where [`Self::find`] finds it, so there are no gaps and no book twice.
     #[inline(never)]
     pub fn valid(&self) -> bool {
+        let Some(used) = self.parts.get(..self.used) else { return false; };
+        if !used.iter().all(|part| part[..MAGIC.len()] == MAGIC) { return false; }
         for n in 0..self.used * ROWS {
             let row = self.row(n);
             let good = if row.key == [0; 2] { row == Row::default() } else {
                 row.marks & !(FINISHED | IMPORTED | u32::MAX << DATED_BY) == 0 && row.marks >> DATED_BY < ORIGINS
                     && self.find(row.key) == Some((n, true))
             };
-            if !good || self.parts[n / ROWS][..MAGIC.len()] != MAGIC { return false; }
+            if !good { return false; }
         }
         self.spoken() & !FINISHED == 0
     }
 
     /// The origins that have said all their books, one bit each.
-    pub fn spoken(&self) -> u32 { self.parts[..self.used].first().map_or(0, |first| get32(first, SPOKEN)) }
+    #[inline(never)]
+    pub fn spoken(&self) -> u32 {
+        self.parts.first().filter(|_| self.used != 0).map_or(0, |first| get32(first, SPOKEN))
+    }
 
     /// Returns the part that changed, as [`Self::say`]. Without a table there
     /// is nothing to say.
+    #[inline(never)]
     pub fn set_spoken(&mut self, spoken: u32) -> u32 {
         let was = self.spoken();
-        let Some(first) = self.parts[..self.used].first_mut() else { return 0; };
+        let Some(first) = self.parts.first_mut().filter(|_| self.used != 0) else { return 0; };
         put32(first, SPOKEN, spoken);
         u32::from(spoken != was)
     }
@@ -164,10 +177,9 @@ impl Books<'_> {
         // A book only opened, or only marked unread, needs no row.
         if !ends && facts.first_day == DAY_UNSET && facts.flags & CROSS_INK_FINISHED == 0 && !found.is_some_and(|(_, there)| there) { return Some(0); }
         let (n, _) = found?;
-        if n == self.used * ROWS {
-            let part = &mut self.parts[self.used];
+        if n == self.used * ROWS && let Some(part) = self.parts.get_mut(self.used) {
             part.fill(0);
-            part[..MAGIC.len()].copy_from_slice(&MAGIC);
+            if let Some(head) = part.first_chunk_mut::<8>() { *head = MAGIC; }
             self.used += 1;
         }
         let was = self.row(n);
@@ -236,6 +248,7 @@ impl Books<'_> {
 }
 
 impl Row {
+    #[inline(never)]
     fn join(&self, mine: u32, facts: &mut BookFacts) -> bool {
         facts.first_day = earlier(facts.first_day, self.started);
         let own = counts_finished(facts);

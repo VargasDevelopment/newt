@@ -71,7 +71,7 @@ pub(super) fn local_origin<N: Native>(native: &mut N, facts: &mut StateFacts, sc
 /// beside another local history stays out: the two could hold the same reading.
 #[inline(never)]
 pub fn load<N: Native>(native: &mut N, facts: &mut StateFacts, out: &mut [u8]) {
-    let Some(origin) = local_origin(native, facts, out) else { return; };
+    let Some(ref origin) = local_origin(native, facts, out) else { return; };
     let Some(mut file) = file(native, facts, &FILE) else { return; };
     if file.begin(true) != FileOpen::Ready { return; }
     let Some((first, rest)) = out.split_first_chunk_mut() else { return; };

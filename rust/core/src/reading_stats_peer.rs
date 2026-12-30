@@ -315,7 +315,7 @@ pub type BookCopy = [u32; 3];
 
 /// The book copy beside `origin` in an undamaged first page.
 #[inline(never)]
-pub fn books(page: &[u8; PAGE], collection: &[u8; 32], origin: Origin) -> Option<BookCopy> {
+pub fn books(page: &[u8; PAGE], collection: &[u8; 32], origin: &Origin) -> Option<BookCopy> {
     (page[BODY..8] == MAGIC && page[COLLECTION..IMPORTED] == *collection && beside(page, origin))
         .then(|| core::array::from_fn(|i| get32(page, BOOKS + 4 * i)))
 }
@@ -363,7 +363,7 @@ pub fn signature(page: &[u8; PAGE]) -> Option<u32> {
 
 /// Whether the pages were made beside the history of `origin`. Beside any
 /// other, what they leave out as already held may not be there, or be more.
-pub fn beside(page: &[u8; PAGE], origin: Origin) -> bool {
+pub fn beside(page: &[u8; PAGE], origin: &Origin) -> bool {
     page[ORIGIN..][..16] == *origin.bytes()
 }
 

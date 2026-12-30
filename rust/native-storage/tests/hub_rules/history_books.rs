@@ -570,7 +570,7 @@ fn a_table_that_cannot_be_used_hides_nothing_else() {
     }).unwrap();
     let whole = seeing(2, (0, 0), (2, DEC + 1), 0);
     for damage in ["magic", "newer format", "bad row", "sealed bytes", "short", "dropped", "missing", "refused",
-        "finish without a book", "book twice", "unknown origin"] {
+        "refused write", "finish without a book", "book twice", "unknown origin"] {
         let mut hub = hub_of_two();
         let mut a = newt(&hub, 1, &[(1, finished(NOV, DEC)), (2, started(NOV))]);
         let mut b = newt(&hub, 2, &[(8, finished(NOV, DEC + 1)), (9, started(DEC))]);
@@ -610,7 +610,10 @@ fn a_table_that_cannot_be_used_hides_nothing_else() {
             _ => {}
         }
         let broken = hub.history.get(&id).cloned();
-        let refuse = |_: &mut Hub, _: &str, body: &[u8]| (damage == "refused" && names(body, &id)).then_some(Lost::Status(403));
+        let refuse = |_: &mut Hub, path: &str, body: &[u8]| {
+            ((damage == "refused" || damage == "refused write" && path == RECORD_CAS) && names(body, &id))
+                .then_some(Lost::Status(403))
+        };
         // More reading still arrives, and the card's copy still serves.
         keep(&mut a, 6, &[(1, finished(NOV, DEC)), (3, started(DEC))]);
         assert!(!sync_meddled(&mut a, &mut hub, refuse), "{damage}: reported as synced");

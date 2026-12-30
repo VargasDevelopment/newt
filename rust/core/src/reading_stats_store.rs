@@ -63,6 +63,7 @@ fn digest_namespace(digest: &StatsDigest, prefix: [u8; 2]) -> Namespace {
     }
     Namespace(name)
 }
+#[cfg_attr(feature = "hub", inline(never))]
 pub fn stats_book_namespace(digest: &StatsDigest) -> Namespace {
     digest_namespace(digest, *b"sb")
 }
@@ -414,6 +415,7 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
             |b| *out = decode_book_facts(b, digest).expect("validated book"),
         )
     }
+    #[cfg(not(feature = "hub"))]
     pub fn load_named_book(
         &mut self,
         name: &str,
@@ -430,6 +432,15 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
                 *out = decode_book_facts(b, digest).expect("validated named book");
             },
         )
+    }
+    #[cfg(feature = "hub")]
+    pub fn load_named_book(
+        &mut self,
+        name: &str,
+        digest: &mut StatsDigest,
+        out: &mut BookFacts,
+    ) -> StatsLoad {
+        load_named_book_dyn(self.store, name, digest, out)
     }
     #[inline(never)]
     pub fn load_cross_ink(
@@ -570,6 +581,30 @@ impl<'a, B: StatsBackend> StatsStore<'a, B> {
             StatsSave::Unconfirmed
         }
     }
+}
+
+#[cfg(feature = "hub")]
+#[inline(never)]
+fn load_named_book_dyn(
+    store: &mut dyn StatsBackend,
+    name: &str,
+    digest: &mut StatsDigest,
+    out: &mut BookFacts,
+) -> StatsLoad {
+    load::<BOOK_BYTES>(
+        store,
+        name,
+        BOOK_MAGIC,
+        |b| valid_named_book(b, name),
+        |b| {
+            if let Some(raw) = b.get(12..44) {
+                digest.copy_from_slice(raw);
+                if let Some(facts) = decode_book_facts(b, digest) {
+                    *out = facts;
+                }
+            }
+        },
+    )
 }
 
 #[cfg(feature = "hub")]

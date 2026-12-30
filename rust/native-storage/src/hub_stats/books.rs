@@ -33,12 +33,21 @@ pub(crate) fn read<N: Native>(native: &mut N, facts: &mut StateFacts, tag: u32, 
 pub fn load<N: Native>(
     native: &mut N, facts: &mut StateFacts, collection: &[u8; 32], out: &mut [u8],
 ) -> Option<(usize, u32)> {
-    let origin = local_origin(native, facts, out)?;
+    let Some(ref origin) = local_origin(native, facts, out) else { return None; };
     let parts = out.as_chunks_mut().0;
     let first = parts.first_mut()?;
     read_page(native, facts, &months::FILE, 0, first)?;
     let [tag, _, mine] = peer::books(first, collection, origin)?;
     Some((read(native, facts, tag, parts)?, mine))
+}
+
+#[inline(never)]
+fn load_book<N: Native>(
+    native: &mut N, facts: &mut StateFacts, stem: &str, digest: &mut StatsDigest, book: &mut BookFacts,
+) -> StatsLoad {
+    let mut mounted = Mounted;
+    let mut router = ReadingStateRouter::new(Mounted, facts, &mut mounted, native);
+    StatsStore::new(&mut router).load_named_book(stem, digest, book)
 }
 
 /// Visit the facts of every book on the card, the leased one first and from
@@ -60,9 +69,7 @@ pub(crate) fn each<N: Native + Directory>(
         }
         let Ok(stem) = core::str::from_utf8(&name[..15]) else { whole = false; continue; };
         let (mut digest, mut book) = ([0; 32], BookFacts::default());
-        let mut mounted = Mounted;
-        let mut router = ReadingStateRouter::new(Mounted, facts, &mut mounted, native);
-        match StatsStore::new(&mut router).load_named_book(stem, &mut digest, &mut book) {
+        match load_book(native, facts, stem, &mut digest, &mut book) {
             StatsLoad::Loaded => if !ledger.leases(&digest) { visit(&digest, &book); },
             _ => whole = false,
         }

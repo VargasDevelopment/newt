@@ -221,9 +221,9 @@ struct Pass<'p, 'c, 's, 'r, L, N: Native, P, R> {
 
 impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N, P, R> {
     #[inline(never)]
-    fn id(&self, parts: &[&[u8]]) -> Result<[u8; 16], Outcome<L::Failure>> {
-        let keys = self.sign.credentials.keys.as_ref().ok_or(Outcome::Keyless)?;
-        Ok(record_id(&keys.id, parts))
+    fn id(&self, parts: &[&[u8]]) -> Option<[u8; 16]> {
+        let keys = self.sign.credentials.keys.as_ref()?;
+        Some(record_id(&keys.id, parts))
     }
 
     #[inline(never)]
@@ -247,7 +247,8 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
     fn months(&mut self, index: usize, kind: Kind, chunk: u8, out: usize,
     ) -> Result<([u8; 16], Option<Version>), Outcome<L::Failure>> {
         let code = (kind | u16::from(chunk)).to_le_bytes();
-        let id = self.id(&[b"newt-stats-month-1\0", &self.head.collection, self.work.origin(index), &code])?;
+        let id = self.id(&[b"newt-stats-month-1\0", &self.head.collection, self.work.origin(index), &code])
+            .ok_or(Outcome::Keyless)?;
         let version = self.fetch(&id, Absence::ReadOnly)?;
         let divides = kind == BEFORE && self.work.row(index).is_some_and(|row| chunk + 1 == row.cut);
         if version.is_none() && divides { return Err(Outcome::Refused); }
@@ -316,7 +317,7 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
     /// Sync compares them again.
     #[inline(never)]
     fn publish(&mut self, fence: pack::Fence) -> Result<Own, Outcome<L::Failure>> {
-        let id = self.id(&[b"newt-stats-sum-1", &self.head.collection])?;
+        let id = self.id(&[b"newt-stats-sum-1", &self.head.collection]).ok_or(Outcome::Keyless)?;
         let base = self.fetch(&id, Absence::Prove)?;
         let bytes = &mut *self.room.turn.bucket;
         if base.is_none() {
@@ -466,7 +467,7 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
     /// Content-addressed record ID per `(collection, tag)` so an uncommitted
     /// larger import never overwrites the currently committed winner's buckets.
     #[inline(never)]
-    fn import_record_id(&self, tag: u32) -> Result<[u8; 16], Outcome<L::Failure>> {
+    fn import_record_id(&self, tag: u32) -> Option<[u8; 16]> {
         self.id(&[b"newt-stats-imp-1\0", &self.head.collection, &tag.to_le_bytes()])
     }
 
@@ -491,7 +492,7 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         // Clear any prior winner's or stale tag before attempting optional publish
         // so every refused/mismatched early exit commits cleanly without a stale tag.
         put32(&mut self.work.summary, IMPORT_TAG, 0);
-        let id = self.import_record_id(tag)?;
+        let id = self.import_record_id(tag).ok_or(Outcome::Keyless)?;
         let base = match self.fetch(&id, Absence::ReadOnly) {
             Ok(base) => base,
             Err(err) if Self::optional_refused(&err) => return Ok(()),
@@ -527,7 +528,7 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         {
             return Ok(Some(b));
         }
-        let id = self.import_record_id(tag)?;
+        let id = self.import_record_id(tag).ok_or(Outcome::Keyless)?;
         match self.fetch(&id, Absence::ReadOnly) {
             Ok(Some(_)) => {}
             Ok(None) => return Ok(None),

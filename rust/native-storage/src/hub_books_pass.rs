@@ -11,12 +11,13 @@ use newt_core::{hub_roster_state, reading_stats::{DAY_UNKNOWN, counts_finished, 
 /// After the last row of `NWS2`. Older firmware keeps it as it was.
 const TAG: usize = 508;
 
-const _: () = assert!(PROOF + size_of::<[Part; PARTS]>() <= hub_roster_state::PART);
+const PARTS_END: usize = PROOF + size_of::<[Part; PARTS]>();
+const _: () = assert!(PARTS_END <= hub_roster_state::PART);
 
 /// The roster is saved by now. Only a proof still goes into its buffer, and
 /// keeps to the start, so the rest holds the table through the whole pass.
 fn parts(roster: &mut hub_roster_state::Part) -> &mut [Part] {
-    &mut roster[PROOF..].as_chunks_mut().0[..PARTS]
+    roster[PROOF..PARTS_END].as_chunks_mut().0
 }
 
 impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N, P, R> {
@@ -27,7 +28,7 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         let tag = get32(&self.work.summary, TAG);
         let page = &mut *self.room.roster.sector;
         let held = months::read_page(self.card.native, self.card.facts, &months::FILE, 0, page)
-            .and_then(|_| peer::books(page, &self.head.collection, self.origin)).unwrap_or_default();
+            .and_then(|_| peer::books(page, &self.head.collection, &self.origin)).unwrap_or_default();
         self.work.books = held;
         let me = self.place.me.filter(|_| self.work.ledger.is_some());
         // After a cut, the Hub can have a finish that this card has taken back
@@ -48,8 +49,9 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
             // The copy has no versions to write over.
             if !core::mem::replace(&mut live, true) { continue; }
             if self.store(&copy::FILE, copy::BEGUN, tag).is_err() { return Ok(self.keep_books()); }
-            for part in (0..self.work.used).filter(|part| changed & 1 << part != 0) {
-                let id = self.books_id(part)?;
+            for part in 0..self.work.used.min(PARTS) {
+                if changed & 1 << part == 0 { continue; }
+                let id = self.books_id(part).ok_or(Outcome::Keyless)?;
                 *self.room.turn.bucket = parts(self.room.roster.part)[part];
                 let base = self.work.versions[part].take();
                 match self.send(&id, base.as_ref()) {
@@ -73,6 +75,7 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
 
     /// The Hub's table is of no use now. The card's copy stays, and the next
     /// Sync tries again.
+    #[inline(never)]
     fn keep_books(&mut self) {
         self.work.whole = false;
         self.read_copy();
@@ -91,7 +94,8 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         Books { parts: parts(self.room.roster.part), used: self.work.used }
     }
 
-    fn books_id(&self, part: usize) -> Result<[u8; 16], Outcome<L::Failure>> {
+    #[inline(never)]
+    fn books_id(&self, part: usize) -> Option<[u8; 16]> {
         self.id(&[b"newt-stats-books-1", &self.head.collection, &[part as u8]])
     }
 
@@ -100,7 +104,7 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
     fn fetch_books(&mut self, tag: u32) -> Result<bool, Outcome<L::Failure>> {
         self.work.used = 0;
         for part in 0..PARTS {
-            let id = self.books_id(part)?;
+            let id = self.books_id(part).ok_or(Outcome::Keyless)?;
             match self.fetch(&id, Absence::ReadOnly) {
                 Ok(version) => self.work.versions[part] = version,
                 Err(error) if Self::optional_refused(&error) => return Ok(false),
@@ -123,7 +127,7 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
         let work = &mut *self.work;
         // A card keeps the pack of each origin it had, also of one without
         // any reading, which no overlap would show.
-        for index in (0..super::ORIGINS).take_while(|_| speaker.fresh) {
+        for index in 0..if speaker.fresh { super::ORIGINS } else { 0 } {
             let Some(origin) = work.origin(index).first_chunk().copied().and_then(Origin::new) else { break; };
             let Some(had) = pack::exists(self.card.native, origin) else { return (false, 0); };
             speaker.before |= u32::from(had) << index;
@@ -158,7 +162,7 @@ impl<L: Link, N: Native + Directory, P: P256Port, R: TryCryptoRng> Pass<'_, '_, 
     pub(super) fn store_books(&mut self) {
         if !core::mem::take(&mut self.work.fetched) { return; }
         let tag = self.work.books[0];
-        let used = self.work.used;
+        let used = self.work.used.min(PARTS);
         let stored = (0..used).all(|part| {
             *self.room.turn.bucket = parts(self.room.roster.part)[part];
             self.store(&copy::FILE, part as u8, tag).is_ok()
