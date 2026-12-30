@@ -92,6 +92,12 @@ int32_t newt_wifi_scan_record(uint8_t *name, int32_t *rssi, uint8_t *open) {
 }
 int32_t newt_wifi_clear_ap_list(void) { heard_count = heard_next = 0; return 0; }
 
+int32_t newt_wifi_scan_observe(void) { return 0; }
+int32_t newt_wifi_scan_begin(void) { return newt_wifi_scan(); }
+int32_t newt_wifi_scan_status(void) { return preview_conf_is("wifi.scan", "timeout") ? 0 : 1; }
+int32_t newt_wifi_scan_stop(void) { return preview_conf_is("wifi.fail", "scan_stop") ? -1 : 0; }
+int32_t newt_wifi_scan_unobserve(void) { return 0; }
+
 /* Fixed invented entropy: previews repeat, and nothing here is a key claim. */
 static uint32_t drawn;
 void newt_wifi_radio_draw(uint8_t *fresh) {

@@ -19,6 +19,7 @@
 #include <mbedtls/sha256.h>
 #include <mbedtls/platform_util.h>
 #include <atomic>
+#include "../../salamander/board/native/wifi_scan.h"
 #include "../../salamander/board/native/wifi_start.h"
 #include "../../salamander/nvs_guard/nvs_guard.h"
 #if FREEINK_DEVICE_EEGO_A4

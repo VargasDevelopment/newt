@@ -2,8 +2,16 @@
 guards, and causal negative controls for `tests/salamander_board_leaves_test.py`."""
 import shutil
 
+from wifi_network_select import check_selector
+
 
 WIFI_STATION_LEAF_CONTROLS = (
+    ('wifi-scan-stop-dropped', 'salamander/board/wifi_station/scan.rs', True,
+     'let stopped = !started || newt_wifi_scan_stop() == 0;', 'let stopped = true;',
+     'timeout and cancellation must stop, clear and detach', 'leaves'),
+    ('wifi-scan-clear-dropped', 'salamander/board/wifi_station/scan.rs', True,
+     'let cleared = super::clear_ap_list() == 0;', 'let cleared = true;',
+     'timeout and cancellation must stop, clear and detach', 'leaves'),
     ('wifi-station-fence-inverted', 'salamander/board/wifi_station.rs', True,
      '    unsafe { newt_wifi_fence(u8::from(raised)) }\n',
      '    unsafe { newt_wifi_fence(u8::from(!raised)) }\n',
@@ -277,7 +285,8 @@ def check_wifi_station_compile_guards(owner, run, workspace, support, board_targ
 
 
 def check_wifi_station_leaves(owner, run, workspace, support, board_target, board_graph, fake, controls):
-    killed = check_wifi_station_compile_guards(owner, run, workspace, support, board_target, board_graph, controls)
+    killed = check_selector(run, workspace, support, controls)
+    killed += check_wifi_station_compile_guards(owner, run, workspace, support, board_target, board_graph, controls)
     program = wifi_station_leaves(owner, run, workspace, board_graph, fake, 'wifi-station-leaves')
     for case in (
         'leaves',
