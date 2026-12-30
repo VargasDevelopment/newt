@@ -1035,3 +1035,30 @@ fn forget_ssid_reports_hint_unconfirmed_without_undoing_removal() {
     card_h.fail_open_ns = None;
     assert_eq!((fh.removed_mask, fh.hint_unconfirmed_mask), (1 << 0, 1 << 0));
 }
+
+#[test]
+fn unavailable_records_with_distinct_nonces_produce_distinct_fingerprints() {
+    let mut card_a = MemStore { session: 1, ..MemStore::default() };
+    let mut card_b = MemStore { session: 1, ..MemStore::default() };
+    let mut nvs = MemStore::default();
+    let mut rng = TestRandom(263);
+    let mut cipher = AuthCipher;
+    let mut wb = WorkBuf::new();
+
+    add_network(&mut card_a, &mut nvs, &mut rng, b"CardANet", b"secret-a");
+    add_network(&mut card_b, &mut nvs, &mut rng, b"CardBNet", b"secret-b");
+    nvs.insert_durable(KEY_NAMESPACE, KEY_NAME, &[0x44u8; 12]);
+
+    let inv_a1 = wb.run(|w| scan_wifi_inventory(&mut card_a, &mut MultiKeyPort(&mut nvs), &mut cipher, &TestScopes, &TestWipe, w));
+    let inv_a2 = wb.run(|w| scan_wifi_inventory(&mut card_a, &mut MultiKeyPort(&mut nvs), &mut cipher, &TestScopes, &TestWipe, w));
+    let inv_b = wb.run(|w| scan_wifi_inventory(&mut card_b, &mut MultiKeyPort(&mut nvs), &mut cipher, &TestScopes, &TestWipe, w));
+
+    assert_eq!((inv_a1.states[0], inv_b.states[0]), (WifiSlotState::Unavailable, WifiSlotState::Unavailable));
+    assert!(!inv_a1.is_readable() && !inv_b.is_readable());
+    assert_eq!(inv_a1.fingerprint(), inv_a2.fingerprint());
+    assert_ne!(
+        inv_a1.fingerprint(),
+        inv_b.fingerprint(),
+        "distinct unreadable live records under the same session shared a fingerprint"
+    );
+}
