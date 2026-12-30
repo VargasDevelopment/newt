@@ -3,7 +3,7 @@
 use super::*;
 use crate::cstr;
 use newt_core::{app::Action, wifi_network_store::{hint::WifiHintTarget, multi::{
-    MAX_NETWORKS, ops::{WifiInventory, WifiSecurity},
+    MAX_NETWORKS, WifiKeyReadStatus, ops::{WifiInventory, WifiSecurity},
 }, workflow::NativeWipe}};
 use newt_system_ui::*;
 use newt_ui_canvas::{Frame, folded_name};
@@ -25,14 +25,22 @@ pub struct Manager {
     pub session: u64,
     pub fingerprint: u32,
     pub full: bool,
+    can_forget_all: bool,
     last_used: Option<u8>,
     pub(super) start: u8,
 }
 
 impl<P, S> UpdateView<'_, P, S> {
     pub fn show_saved(&mut self, inventory: &WifiInventory, session: u64, hint: Option<WifiHintTarget>) {
-        self.manager = Manager { session, fingerprint: inventory.fingerprint(),
-            full: inventory.usable_count() == MAX_NETWORKS, ..Manager::default() };
+        let has_keys = inventory.primary_key != WifiKeyReadStatus::Missing
+            || inventory.extra_key != WifiKeyReadStatus::Missing;
+        self.manager = Manager {
+            session,
+            fingerprint: inventory.fingerprint(),
+            full: inventory.usable_count() == MAX_NETWORKS,
+            can_forget_all: inventory.usable_count() != 0 || has_keys || !inventory.is_complete(),
+            ..Manager::default()
+        };
         self.network_count = 0;
         self.network_focus = 0;
         self.page = UpdatePage::Networks;
@@ -92,7 +100,7 @@ fn row<P, S>(v: &UpdateView<'_, P, S>, at: u8) -> Option<Row> {
     Some(match v.manager.menu {
         Saved | Nearby | Change => {
             let saved = v.manager.menu == Saved;
-            let count = 1 + v.network_count + u8::from(saved && v.network_count != 0);
+            let count = 1 + v.network_count + u8::from(saved && v.manager.can_forget_all);
             if at == PER_PAGE && index < count { Row::Next }
             else if at > PER_PAGE { return None; }
             else if index == count && start > 0 { Row::Previous }
@@ -211,6 +219,8 @@ pub(super) fn render_networks<P, S>(v: &UpdateView<'_, P, S>, bar: &SystemBar, f
         page.list_row(list, u32::from(at), ListRow { label, end, target: at, rule: true });
     }
     let note: &[u8] = match menu {
+        Saved if v.network_count == 0 && v.manager.can_forget_all =>
+            b"No networks on this card. Forget all also clears saved keys on this reader.",
         Saved if v.network_count == 0 => b"No networks saved. Add a network to look for nearby Wi-Fi.",
         Saved if v.manager.full => b"8 of 8 saved. Forget a network to add another.",
         Detail => b"Test connects once, then turns Wi-Fi off.",

@@ -160,6 +160,20 @@ def forget_all(r, erase_binary=None):
     assert FORGOT in log and 'Wi-Fi join:' not in r.run(FIRST, TEST)
 
 
+def forget_all_after_empty_card(r):
+    # Surviving NVS keys after card slots are empty (e.g. interrupted Forget all key erase or Forget one)
+    # must keep Forget all reachable so the reader can finish clearing keys.
+    r.add('Studio')
+    r.add('Garden')
+    assert FORGOT in r.run(FIRST, FORGET, REMOVE)
+    assert FORGOT in r.run(FIRST, FORGET, REMOVE)
+    assert any(r.keys.glob('*')), 'expected surviving keys after individual Forget'
+    log = r.run(FIRST, FIRST)
+    assert FORGOT in log and not any(r.keys.glob('*')), 'Forget all unreachable when no saved names remain'
+    # Once keys are also gone, Forget all disappears from the empty list.
+    assert FORGOT not in r.run(FIRST, FIRST)
+
+
 def capacity(r):
     for i in range(8):
         r.add(f'Room{i}')
@@ -249,7 +263,8 @@ def controls(binary):
 def main():
     for touch in (False, True):
         binary = rust_preview.build(a4=touch, multi_wifi=True)
-        for case in (browse, two_keys, change, forget_one, forget_all, capacity, unavailable, unconfirmed,
+        for case in (browse, two_keys, change, forget_one, forget_all, forget_all_after_empty_card,
+                     capacity, unavailable, unconfirmed,
                      no_replacement, last_used, stale_tap if touch else quick_start):
             with host_common.native_fixture_root() as world:
                 case(Reader(world, binary, touch))
