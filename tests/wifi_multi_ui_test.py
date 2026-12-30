@@ -189,6 +189,14 @@ def unavailable(r):
     (r.keys / 'key').write_bytes(b'short')
     before = r.records()
     assert 'Wi-Fi scan:' not in r.run(ADD) and before == r.records(), 'unavailable key silently replaced'
+    # Cancel-default Forget all from Unavailable must leave damaged records untouched on Cancel,
+    # then recover cleanly when confirmed so the reader can save networks again.
+    r.run(FIRST, ADD)
+    assert before == r.records(), 'cancelling Forget all from Unavailable mutated storage'
+    log = r.run(FIRST, FIRST)
+    assert FORGOT in log and not any(r.keys.glob('*')), 'Forget all from Unavailable did not clear damaged credentials'
+    r.add('Studio')
+    assert JOINED in r.run(FIRST, TEST)
 
 
 def no_replacement(r):

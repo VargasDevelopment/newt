@@ -49,8 +49,13 @@ impl State {
         let mut cipher = sdk.cipher();
         self.with_wifi(board, |card, keys, work| {
             let inventory = scan_wifi_inventory(card, keys, &mut cipher, &Scopes, &Wipe, work);
-            if !inventory.is_readable() || inventory.fingerprint() != view.manager.fingerprint
+            if inventory.fingerprint() != view.manager.fingerprint
                 || card.card_session() != Some(view.manager.session) { return None; }
+            if view.forgetting && view.manager.menu == Menu::ConfirmAll {
+                view.commit = forget(card, keys, &mut cipher, work, view.manager.menu, b"");
+                return None;
+            }
+            if !inventory.is_readable() { return None; }
             let Ok(name) = core::ffi::CStr::from_bytes_until_nul(&view.joining.name) else { return None };
             let ssid = name.to_bytes();
             let member = inventory.entries.iter().flatten().find(|e| e.ssid_bytes() == ssid);

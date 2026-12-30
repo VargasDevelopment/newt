@@ -3,7 +3,7 @@
 use super::*;
 use crate::cstr;
 use newt_core::{app::Action, wifi_network_store::{hint::WifiHintTarget, multi::{
-    MAX_NETWORKS, WifiKeyReadStatus, ops::{WifiInventory, WifiSecurity},
+    MAX_NETWORKS, WifiKeyReadStatus, ops::{WifiInventory, WifiSecurity, WifiSlotState},
 }, workflow::NativeWipe}};
 use newt_system_ui::*;
 use newt_ui_canvas::{Frame, folded_name};
@@ -32,13 +32,16 @@ pub struct Manager {
 
 impl<P, S> UpdateView<'_, P, S> {
     pub fn show_saved(&mut self, inventory: &WifiInventory, session: u64, hint: Option<WifiHintTarget>) {
+        let recoverable = session != 0
+            && inventory.card_available
+            && inventory.states.iter().all(|s| !matches!(s, WifiSlotState::Failed | WifiSlotState::Ambiguous));
         let has_keys = inventory.primary_key != WifiKeyReadStatus::Missing
             || inventory.extra_key != WifiKeyReadStatus::Missing;
         self.manager = Manager {
             session,
             fingerprint: inventory.fingerprint(),
             full: inventory.usable_count() == MAX_NETWORKS,
-            can_forget_all: inventory.usable_count() != 0 || has_keys || !inventory.is_complete(),
+            can_forget_all: recoverable && (inventory.usable_count() != 0 || has_keys || !inventory.is_complete()),
             ..Manager::default()
         };
         self.network_count = 0;
@@ -112,7 +115,11 @@ fn row<P, S>(v: &UpdateView<'_, P, S>, at: u8) -> Option<Row> {
         }
         Detail => *[Row::Test, Row::Change, Row::Forget].get(usize::from(at))?,
         ConfirmOne | ConfirmAll => *[Row::Cancel, Row::Remove].get(usize::from(at))?,
-        Unavailable if at == 0 => Row::Retry,
+        Unavailable => match at {
+            0 => Row::Retry,
+            1 if v.manager.can_forget_all => Row::All,
+            _ => return None,
+        },
         Full | AlreadySaved if at == 0 => Row::Return,
         _ => return None,
     })
@@ -228,6 +235,8 @@ pub(super) fn render_networks<P, S>(v: &UpdateView<'_, P, S>, bar: &SystemBar, f
         ConfirmOne => b"To use this network again, add it again.",
         Full => b"8 of 8 saved. Open a saved network and choose Forget before adding another.",
         AlreadySaved => b"Already saved. Open the saved network to change its password.",
+        Unavailable if v.manager.can_forget_all =>
+            b"Cannot read saved Wi-Fi. Check the card and retry, or choose Forget all.",
         Unavailable => b"Cannot read saved Wi-Fi. Check the card and retry.",
         Nearby | Change if v.scan == WifiScan::Failed => b"Cannot look for networks. Try again.",
         Change if v.scan == WifiScan::Done && v.network_count == 0 =>

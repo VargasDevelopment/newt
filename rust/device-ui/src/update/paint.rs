@@ -399,8 +399,10 @@ mod tests {
     fn network_scan_hides_touch_back_until_results_or_failure() {
         let mut view = UpdateView::new(c"0.6.0", Empty([0; PASSWORD_BYTES]), Empty([0; 32]));
         view.page = UpdatePage::Networks;
+        #[cfg(feature = "multi-wifi")]
+        { view.manager.menu = super::Menu::Nearby; }
         view.scan = WifiScan::Scanning;
-        if newt_core::frame::INPUT_CAPS.touch_first() {
+        if cfg!(feature = "multi-wifi") || newt_core::frame::INPUT_CAPS.touch_first() {
             assert_eq!(update_buttons(&view), SystemButtons::none());
         } else {
             assert_eq!(update_buttons(&view), SystemButtons::back_only(b"Back"));
