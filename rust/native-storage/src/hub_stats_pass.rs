@@ -10,7 +10,7 @@ use newt_core::{
     wire::{get32, put32},
 };
 use newt_hub_protocol::{
-    Encoder, client::{Read, Request}, crypto::{NetworkEntropy, TryCryptoRng, hmac_sha256, seal_record, sha256},
+    Encoder, client::{self, Body, Read, Request}, crypto::{NetworkEntropy, TryCryptoRng, hmac_sha256, seal_record, sha256},
     ecdsa::P256Port, roster::{Checkpoint, P256}, wire::{RECORD_BUCKET, Suite},
 };
 
@@ -216,7 +216,8 @@ fn seal(entropy: &mut NetworkEntropy<impl TryCryptoRng>, key: &[u8; 32], head: &
     Some(offset + writer.finish().len())
 }
 
-/// Send `room.turn.bucket` as the version after `base`, and return its digest.
+/// Only a receipt for this request and envelope confirms the write. A conflict
+/// also arrives as HTTP 200, and the next Sync must merge again.
 #[inline(never)]
 fn cas<L: Link, P: P256Port, R: TryCryptoRng>(
     link: &mut L, sign: &mut Signer<'_, P, R>, head: &Checkpoint, id: &[u8; 16], base: Option<&Version>,
@@ -228,8 +229,13 @@ fn cas<L: Link, P: P256Port, R: TryCryptoRng>(
     let envelope = &room.turn.envelope[..len];
     let digest = sha256(envelope);
     let request = Request::RecordCas { base: base.map(|v| v.revision), envelope };
-    sign.post(link, RECORD_CAS, &request, room.turn.bucket, room.body, room.reply)?.map_err(Outcome::Link)?;
-    Ok(digest)
+    let Ok(body) = &mut Body::new(&request, room.body) else { return Err(Outcome::Refused) };
+    let len = sign.post_body(link, RECORD_CAS, body, room.turn.bucket, room.reply)?.map_err(Outcome::Link)?;
+    let receipt = room.reply.get(..len).ok_or(Outcome::Unconfirmed)?;
+    match sign.service().outcome(receipt, body.operation(), body.digest()) {
+        Ok(client::Outcome::Committed(hash)) if hash == digest => Ok(digest),
+        _ => Err(Outcome::Unconfirmed),
+    }
 }
 
 /// After a confirmed membership change, use the same verified roster and

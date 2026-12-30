@@ -8,7 +8,7 @@
 use super::*;
 use std::{cell::RefCell, collections::BTreeMap};
 use newt_core::hub_roster_state::Role;
-use newt_hub_protocol::client::Read as HubRead;
+use newt_hub_protocol::client::{Operation, Outcome as HubOutcome, Read as HubRead};
 use newt_hub_protocol::crypto::{NetworkEntropy, TryCryptoRng, TryRng};
 use newt_hub_protocol::device::credentials::{CollectionKeys, DeviceCredentials, DeviceSecrets, Trust as Endpoint};
 use newt_hub_protocol::ecdsa::{Blinding, Nonces, P256Port, Unavailable};
@@ -81,6 +81,15 @@ impl TryRng for Counter {
 }
 impl TryCryptoRng for Counter {}
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CasFault {
+    Conflict,
+    Pending,
+    Malformed,
+    WrongRequest,
+    WrongDigest,
+}
+
 /// The Hub as one book's pass sees it: a roster chain and the book's live
 /// record.
 struct Hub {
@@ -92,6 +101,8 @@ struct Hub {
     stats: Option<(u32, Vec<u8>)>,
     /// Every other record by its opaque ID: months of reading, and counts.
     history: BTreeMap<[u8; 16], (u32, Vec<u8>)>,
+    /// Replace the next HTTP 200 receipt for this record.
+    cas_fault: Option<([u8; 16], CasFault)>,
     /// Answer every challenge with this status.
     challenge_status: Option<u16>,
     /// Answer every suffix with this status.
@@ -127,6 +138,7 @@ impl Hub {
             live: None,
             stats: None,
             history: BTreeMap::new(),
+            cas_fault: None,
             challenge_status: None,
             suffix_status: None,
             genesis_with_suffix: false,
@@ -187,7 +199,7 @@ impl Hub {
                 }
                 Ok(self.live.as_ref().map_or(vec![NULL], |(_, envelope)| envelope.clone()))
             }
-            RECORD_CAS => self.cas(request),
+            RECORD_CAS => self.cas(&body[2..18], request),
             _ => panic!("no such path: {path}"),
         }
     }
@@ -197,7 +209,7 @@ impl Hub {
         if let Some(status) = self.commit_status {
             return Err(Lost::Status(status));
         }
-        use newt_hub_protocol::{Encoder, client::Operation, roster::VerifiedRoster};
+        use newt_hub_protocol::roster::VerifiedRoster;
         // request = [signed_successor, [wraps...]]
         fn cbor_item(bytes: &[u8]) -> (&[u8], &[u8]) {
             fn skip(bytes: &[u8], pos: &mut usize) {
@@ -254,20 +266,19 @@ impl Hub {
         if !self.forge_commit_receipt {
             self.successors.push(signed);
         }
-        let mut out_buf = [0u8; 512];
-        let mut out = Encoder::new(&mut out_buf);
-        out.array(10).unwrap();
-        out.uint(32).unwrap();
-        out.uint(1).unwrap();
-        out.uint(1).unwrap();
-        out.text("https://hub.example.com").unwrap();
-        out.bytes(grant).unwrap();
-        out.bytes(&self.collection()).unwrap();
-        out.uint(Operation::RosterCommit as u64).unwrap();
-        out.bytes(&sha256(request)).unwrap();
-        out.uint(1).unwrap();
-        out.bytes(&head).unwrap();
-        Ok(out.finish().to_vec())
+        Ok(self.receipt(grant, Operation::RosterCommit, sha256(request), HubOutcome::Committed(head)))
+    }
+
+    fn receipt(&self, grant: &[u8], operation: Operation, request: Hash, outcome: HubOutcome) -> Vec<u8> {
+        let (status, identity) = match outcome {
+            HubOutcome::Committed(hash) => (1, bstr(&hash)),
+            HubOutcome::Conflict => (2, vec![NULL]),
+            HubOutcome::Pending => (3, vec![NULL]),
+        };
+        array(&[
+            uint(32), uint(1), uint(1), tstr("https://hub.example.com"), bstr(grant), bstr(&self.collection()),
+            uint(operation as u64), bstr(&request), uint(status), identity,
+        ])
     }
 
     fn roster(&self, request: &[u8]) -> core::result::Result<Vec<u8>, Lost> {
@@ -301,46 +312,47 @@ impl Hub {
     }
 
     /// The real Hub's rule: over the live revision and digest, or the first.
-    fn cas(&mut self, request: &[u8]) -> core::result::Result<Vec<u8>, Lost> {
+    fn cas(&mut self, grant: &[u8], request: &[u8]) -> core::result::Result<Vec<u8>, Lost> {
         let (base, envelope) = match request {
             [0x82, 0xf6, envelope @ ..] => (None, envelope),
             [0x82, base @ 0x01..=0x17, envelope @ ..] | [0x82, 0x18, base, envelope @ ..] => (Some(u32::from(*base)), envelope),
             _ => panic!("a base this test does not reach: {request:02x?}"),
         };
-        let p256 = P256::of::<Issued>();
-        let (record, slot) = if let Ok(HubRead::Record(record)) =
-            HubRead::decode(p256, envelope, &self.collection(), &self.book()) {
-            (record, &mut self.live)
-        } else if let Ok(HubRead::Record(record)) =
-            HubRead::decode(p256, envelope, &self.collection(), &stats::id(self)) {
-            (record, &mut self.stats)
-        } else {
-            // [[20, 1, 1, collection, ID, ..], ..]
-            let id: [u8; 16] = envelope[40..56].try_into().unwrap();
+        // [[20, 1, 1, collection, ID, ..], ..]
+        let id: [u8; 16] = envelope[40..56].try_into().unwrap();
+        let Ok(HubRead::Record(record)) = HubRead::decode(P256::of::<Issued>(), envelope, &self.collection(), &id) else {
+            panic!("unexpected record")
+        };
+        let book = id == self.book();
+        let directory = id == stats::id(self);
+        let live = if book { self.live.as_ref() } else if directory { self.stats.as_ref() } else {
             *self.sent.last_mut().unwrap() = HISTORY_CAS.to_owned();
-            let Ok(HubRead::Record(record)) = HubRead::decode(p256, envelope, &self.collection(), &id) else {
-                panic!("unexpected record")
-            };
-            let (revision, predecessor) = (record.revision().unwrap(), record.predecessor().unwrap());
-            let live = self.history.get(&id);
-            if base != live.map(|l| l.0) || predecessor != live.map(|l| sha256(&l.1)) || revision != base.unwrap_or(0) + 1 {
-                return Err(Lost::Status(REFUSED));
-            }
-            self.history.insert(id, (revision, envelope.to_vec()));
-            return if self.cut_after_write { Err(Lost::Cut) } else { Ok(vec![NULL]) };
+            self.history.get(&id)
         };
-        let (revision, predecessor) = (record.revision().unwrap(), record.predecessor().unwrap());
-        let applies = match &*slot {
-            Some((live, bytes)) => base == Some(*live) && predecessor == Some(sha256(bytes)) && revision == live + 1,
-            None => base.is_none() && predecessor.is_none() && revision == 1,
-        };
-        if applies {
-            *slot = Some((revision, envelope.to_vec()));
-            if self.cut_after_write {
-                return Err(Lost::Cut);
-            }
+        let fault = self.cas_fault.take_if(|(target, _)| *target == id).map(|(_, fault)| fault);
+        let revision = record.revision().unwrap();
+        let digest = sha256(request);
+        if fault == Some(CasFault::Conflict) || base != live.map(|l| l.0)
+            || record.predecessor().unwrap() != live.map(|l| sha256(&l.1)) || revision != base.unwrap_or(0) + 1
+        {
+            return Ok(self.receipt(grant, Operation::RecordCas, digest, HubOutcome::Conflict));
         }
-        Ok(vec![NULL])
+        if fault == Some(CasFault::Pending) {
+            return Ok(self.receipt(grant, Operation::RecordCas, digest, HubOutcome::Pending));
+        }
+        let next = (revision, envelope.to_vec());
+        if book {
+            self.live = Some(next);
+        } else if directory {
+            self.stats = Some(next);
+        } else {
+            self.history.insert(id, next);
+        }
+        if self.cut_after_write { return Err(Lost::Cut); }
+        if fault == Some(CasFault::Malformed) { return Ok(vec![NULL]); }
+        let request_digest = if fault == Some(CasFault::WrongRequest) { [0; 32] } else { digest };
+        let identity = if fault == Some(CasFault::WrongDigest) { [0; 32] } else { sha256(envelope) };
+        Ok(self.receipt(grant, Operation::RecordCas, request_digest, HubOutcome::Committed(identity)))
     }
 }
 

@@ -1080,6 +1080,17 @@ def history_controls(rust):
     directory = storage / "hub_stats_pass.rs"
     slept = of("a_synced_newt_sleeps_with_the_streak_stats_shows")
     return [
+        # Accept any HTTP 200, including a conflict. The directory still has
+        # read-back, so a damaged reply after a real write catches that case.
+        *[(directory, "_ => Err(Outcome::Unconfirmed),", "_ => Ok(digest),", of("receipts::" + case), message)
+          for case, message in (
+              ("summary_requires_a_commit_receipt", "Summary Conflict reported Synced"),
+              ("month_requires_a_commit_receipt", "Month Conflict reported Synced"),
+              ("buckets_require_a_commit_receipt_before_publishing_the_tag", "Buckets Conflict reported Synced"),
+              ("directory_requires_a_commit_receipt_even_with_readback", "Directory Malformed reported Synced"),
+          )],
+        (directory, "Ok(client::Outcome::Committed(hash)) if hash == digest", "Ok(client::Outcome::Committed(_))",
+         of("receipts::summary_requires_a_commit_receipt"), "Summary WrongDigest reported Synced"),
         # Sync says that the reading is synced only from these.
         (storage / "hub_one_book.rs", "room, stats::Purpose::Sync).is_ok();", "room, stats::Purpose::Sync).is_ok() || true;",
          told, "cut after"),

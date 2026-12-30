@@ -17,6 +17,9 @@ use newt_core::{
 };
 use newt_native_storage::{hub_one_book::PassReport, hub_stats::{Mounted, months}, reading_state::{FIRMWARE_STATE, FIRMWARE_STATS, ReadingStateRouter}};
 
+#[path = "history_receipts.rs"]
+mod receipts;
+
 const DECEMBER: u16 = 2026 * 12 + 11;
 /// 25 December 2026, 21:00.
 const TODAY: StatsClock = StatsClock { day: 9855, month: DECEMBER, day_of_month: 25, hour: 21 };
@@ -1186,15 +1189,6 @@ fn crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_an
         put32(&mut p, 152, sum);
         p
     };
-    let imp_id = |reader: &Newt, tag: u32| -> [u8; 16] {
-        let input = [
-            b"newt-stats-imp-1\0".as_slice(),
-            &reader.credentials.checkpoint.collection,
-            &tag.to_le_bytes(),
-        ].concat();
-        newt_hub_protocol::crypto::hmac_sha256(&ID_KEY, &input)[..16].try_into().unwrap()
-    };
-
     let periods = [18_000, 32_400, 46_800, 25_200]; // 122,400 s bucketed; 4,200 s unbucketed
     let weekdays = [18_000, 18_000, 18_000, 18_000, 18_000, 18_000, 14_400];
     let expected_buckets = ImportBuckets::from_parts(126_600, periods, weekdays);
@@ -1537,6 +1531,35 @@ fn crossink_v3_buckets_sync_to_clean_and_third_readers_with_idempotent_resync_an
     }
 }
 
+fn make_v3(seconds: u32, pages: u32, periods: [u32; 4], weekdays: [u32; 7])
+    -> (CrossInkGlobalCopy, [u8; newt_core::crossink_stats::GLOBAL_RECORD_BYTES])
+{
+    use newt_core::{crossink_stats::{CrossInkCandidate, GLOBAL_BYTES}, wire::put32};
+    let mut raw = [0u8; GLOBAL_BYTES];
+    raw[0] = 3;
+    put32(&mut raw, 1, 10);
+    put32(&mut raw, 5, seconds);
+    put32(&mut raw, 9, pages);
+    for (i, v) in periods.into_iter().enumerate() { put32(&mut raw, 17 + 4 * i, v); }
+    for (i, v) in weekdays.into_iter().enumerate() { put32(&mut raw, 33 + 4 * i, v); }
+    let copy = CrossInkGlobalCopy {
+        status: CrossInkStatus::Imported,
+        candidate: CrossInkCandidate::Primary,
+        size: GLOBAL_BYTES as u8,
+        bytes: raw,
+    };
+    (copy, encode_cross_ink_global(&copy).unwrap())
+}
+
+fn imp_id(reader: &Newt, tag: u32) -> [u8; 16] {
+    let input = [
+        b"newt-stats-imp-1\0".as_slice(),
+        &reader.credentials.checkpoint.collection,
+        &tag.to_le_bytes(),
+    ].concat();
+    newt_hub_protocol::crypto::hmac_sha256(&ID_KEY, &input)[..16].try_into().unwrap()
+}
+
 #[test]
 fn optional_nwi1_refusals_cuts_and_all_zero_buckets_keep_history_working() {
     use newt_core::{
@@ -1545,30 +1568,6 @@ fn optional_nwi1_refusals_cuts_and_all_zero_buckets_keep_history_working() {
         wire::put32,
     };
     use newt_hub_protocol::{Encoder, crypto::seal_record};
-    let make_v3 = |seconds: u32, pages: u32, periods: [u32; 4], weekdays: [u32; 7]| {
-        let mut raw = [0u8; GLOBAL_BYTES];
-        raw[0] = 3;
-        put32(&mut raw, 1, 10);
-        put32(&mut raw, 5, seconds);
-        put32(&mut raw, 9, pages);
-        for (i, v) in periods.into_iter().enumerate() { put32(&mut raw, 17 + 4 * i, v); }
-        for (i, v) in weekdays.into_iter().enumerate() { put32(&mut raw, 33 + 4 * i, v); }
-        let copy = CrossInkGlobalCopy {
-            status: CrossInkStatus::Imported,
-            candidate: CrossInkCandidate::Primary,
-            size: GLOBAL_BYTES as u8,
-            bytes: raw,
-        };
-        (copy, encode_cross_ink_global(&copy).unwrap())
-    };
-    let imp_id = |reader: &Newt, tag: u32| -> [u8; 16] {
-        let input = [
-            b"newt-stats-imp-1\0".as_slice(),
-            &reader.credentials.checkpoint.collection,
-            &tag.to_le_bytes(),
-        ].concat();
-        newt_hub_protocol::crypto::hmac_sha256(&ID_KEY, &input)[..16].try_into().unwrap()
-    };
     let seal_record_env = |hub: &Hub, id: [u8; 16], plain: &[u8; 512], counter: u8| -> Vec<u8> {
         let mut payload = *plain;
         let mut hdr = [0u8; 256];

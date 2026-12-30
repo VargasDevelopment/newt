@@ -218,9 +218,8 @@ impl<L: Link, N: Native, P: P256Port, R: TryCryptoRng> Pass<'_, '_, '_, '_, L, N
         fetch(self.link, self.card, self.stored, self.sign, self.head, id, absence, self.room)
     }
 
-    /// Send `room.turn.bucket`. The Hub refuses a write over any other
-    /// version, so success needs no second read. A lost reply fails this
-    /// Sync, and the next one compares and repairs.
+    /// The commit receipt suffices here. Stop before publishing dependent
+    /// records if the write is unconfirmed, even for optional buckets.
     #[inline(never)]
     fn send(&mut self, id: &[u8; 16], base: Option<&Version>) -> Result<(), Outcome<L::Failure>> {
         cas(self.link, self.sign, self.head, id, base, self.room).map(|_| ())
