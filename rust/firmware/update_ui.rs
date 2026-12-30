@@ -438,6 +438,17 @@ impl Parts<'_, '_> {
             phase, heap, largest, stack);
     }
 
+    #[cfg(feature = "multi-wifi")]
+    pub fn paint_connected(&mut self, board: &mut Board<'_>, logical: &mut Frame,
+        control: &input::UiControl<'_>,
+    ) -> Result<(), Error> {
+        self.paint_body(board, Some(logical), 0, true, control, TouchContinuity::Retire, false,
+            &mut |bar, frame| {
+                update::render_connected(bar, frame);
+                false
+            })
+    }
+
     pub fn paint_online(&mut self, board: &mut Board<'_>, status: &update::OnlineStatus<'_>,
         password_on_panel: &mut bool, logical: Option<&mut Frame>, radio_on: bool, control: &input::UiControl<'_>,
     ) -> Result<(), Error> {

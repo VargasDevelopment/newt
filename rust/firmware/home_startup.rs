@@ -113,7 +113,11 @@ impl<P: CardPort> Native for HomePort<'_, '_, P> {
     }
 }
 
-pub(crate) struct HomeMedium;
+#[derive(Default)]
+pub(crate) struct HomeMedium {
+    #[cfg(feature = "multi-wifi")]
+    generation: u16,
+}
 impl<'op, 'sdk, P: CardPort> StateMedium<HomePort<'op, 'sdk, P>> for HomeMedium {
     const STATE: &'static str = FIRMWARE_STATE;
     const STATS: &'static str = FIRMWARE_STATS;
@@ -121,7 +125,19 @@ impl<'op, 'sdk, P: CardPort> StateMedium<HomePort<'op, 'sdk, P>> for HomeMedium 
         // Home owns the Board here; no reader scope or Pages loan can coexist.
     }
     fn mount(&mut self, native: Option<&mut HomePort<'op, 'sdk, P>>) -> bool {
+        #[cfg(feature = "multi-wifi")]
+        {
+            let Some(port) = native else { return false };
+            let ready = port.board.ensure_sd_mounted().is_ok();
+            self.generation = if ready { port.board.sd_mount_generation() } else { 0 };
+            ready
+        }
+        #[cfg(not(feature = "multi-wifi"))]
         native.is_some_and(|port| port.board.ensure_sd_mounted().is_ok())
+    }
+    #[cfg(feature = "multi-wifi")]
+    fn card_session_id(&self) -> u64 {
+        u64::from(self.generation)
     }
 }
 
@@ -208,7 +224,7 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
                 board: &mut self.bus.board,
                 card: &mut self.card,
             };
-            let mut medium = HomeMedium;
+            let mut medium = HomeMedium::default();
             let mut store = ReadingStateRouter::new(
                 NvsBlobBackend::new(&mut self.nvs),
                 &mut self.facts,
@@ -263,7 +279,7 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
                 board: &mut self.bus.board,
                 card: &mut self.card,
             };
-            let mut medium = HomeMedium;
+            let mut medium = HomeMedium::default();
             let mut store = ReadingStateRouter::new(
                 NvsBlobBackend::new(&mut self.nvs),
                 &mut self.facts,
@@ -334,7 +350,13 @@ impl<'sdk, L: Write, N: nvs::Native, P: CardPort> HomeRuntime<'sdk, L, N, P> {
     /// Sealed quick_start_store.h:100: inspect only the sealed card record,
     /// never the NVS key or plaintext network, including in the bench image.
     pub fn wifi_network_saved(&mut self) -> bool {
+        #[cfg(feature = "multi-wifi")]
+        {
+            return self.with_state_store(|_, store| newt_core::wifi_network_store::multi::any_wifi_network_sealed(store));
+        }
+        #[cfg(not(feature = "multi-wifi"))]
         use newt_core::{durable::{Load, RecordStore}, wifi_network_store::{WifiNetworkCodec, BYTES}};
+        #[cfg(not(feature = "multi-wifi"))]
         self.with_state_store(|_, store| {
             matches!(RecordStore::<_, WifiNetworkCodec, BYTES>::new(store).load(),
                 Load::Loaded(sealed) if sealed.network)

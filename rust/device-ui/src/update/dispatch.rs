@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+#[cfg(feature = "multi-wifi")]
+use super::networks::{dispatch_networks, network_rows};
 use newt_core::{app::Action, update_manifest::{UpdateKind, semver2_compare},
     update_card::slot_installer::InstallConsent, wifi_network_store::workflow::NativeWipe};
 
@@ -17,12 +19,15 @@ pub(super) fn present_count<P, S>(view: &UpdateView<'_, P, S>) -> u32 {
 pub(super) fn can_check<P, S>(view: &UpdateView<'_, P, S>) -> bool { view.saved.saved && view.card_ready }
 /// With a card but no saved network, the check row sets up Wi-Fi instead of doing nothing.
 pub(super) fn sets_up_wifi<P, S>(view: &UpdateView<'_, P, S>) -> bool { !view.saved.saved && view.card_ready }
+#[cfg(not(feature = "multi-wifi"))]
 pub(super) fn network_rows<P, S>(view: &UpdateView<'_, P, S>) -> u32 {
     1 + u32::from(view.network_count) + if view.saved.saved { 2 } else { 0 }
 }
+#[cfg(not(feature = "multi-wifi"))]
 pub(super) fn forget_focused<P, S>(view: &UpdateView<'_, P, S>) -> bool {
     view.saved.saved && u32::from(view.network_focus) == network_rows(view) - 1
 }
+#[cfg(not(feature = "multi-wifi"))]
 pub(super) fn connect_focused<P, S>(view: &UpdateView<'_, P, S>) -> bool {
     view.saved.saved && u32::from(view.network_focus) == network_rows(view) - 2
 }
@@ -32,15 +37,18 @@ fn start_check<P, S>(view: &mut UpdateView<'_, P, S>) -> UpdateIntent {
     view.page = UpdatePage::Online; view.online = OnlineCheck::Joining; view.percent = 0;
     UpdateIntent::Check
 }
-fn scan_networks<P, S>(view: &mut UpdateView<'_, P, S>) -> UpdateIntent {
+pub(super) fn scan_networks<P, S>(view: &mut UpdateView<'_, P, S>) -> UpdateIntent {
+    #[cfg(feature = "multi-wifi")]
+    { view.manager.start = 0; }
     view.page = UpdatePage::Networks; view.scan = WifiScan::Scanning;
     view.network_count = 0; view.network_focus = 0;
     UpdateIntent::Scan
 }
-fn commit_network<P, S>(view: &mut UpdateView<'_, P, S>, forgetting: bool) -> UpdateIntent {
+pub(super) fn commit_network<P, S>(view: &mut UpdateView<'_, P, S>, forgetting: bool) -> UpdateIntent {
     view.page = UpdatePage::Network; view.forgetting = forgetting; view.committing = true;
     UpdateIntent::Network
 }
+#[cfg(not(feature = "multi-wifi"))]
 fn dispatch_networks<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action,
     wipe: &dyn NativeWipe,
 ) -> UpdateIntent {
@@ -60,6 +68,9 @@ fn dispatch_networks<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Ac
     if connect_focused(view) { view.page = UpdatePage::Join; view.join = WifiJoin::Joining; return UpdateIntent::Join; }
     let Some(network) = view.networks.get(usize::from(view.network_focus - 1)) else { return UpdateIntent::None; };
     view.joining = *network;
+    enter_network(view, wipe)
+}
+pub(super) fn enter_network<P: Password, S>(view: &mut UpdateView<'_, P, S>, wipe: &dyn NativeWipe) -> UpdateIntent {
     if view.joining.open { return commit_network(view, false); }
     view.page = UpdatePage::Password; view.password.clear(wipe);
     view.key_row = 0; view.key_column = 0; view.shifted = false; view.symbols = false;
@@ -90,6 +101,13 @@ fn dispatch_password<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Ac
     };
     if changed { UpdateIntent::Repaint } else { UpdateIntent::None }
 }
+fn return_to_networks<P, S>(view: &mut UpdateView<'_, P, S>) -> UpdateIntent {
+    view.page = UpdatePage::Networks;
+    #[cfg(feature = "multi-wifi")]
+    return UpdateIntent::Reload;
+    #[cfg(not(feature = "multi-wifi"))]
+    UpdateIntent::Repaint
+}
 fn dispatch_page<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action, vertical: bool,
     wipe: &dyn NativeWipe,
 ) -> UpdateIntent {
@@ -100,7 +118,7 @@ fn dispatch_page<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action
         UpdatePage::Password => return dispatch_password(view, action, vertical),
         UpdatePage::Join => {
             if view.join == WifiJoin::Joining { return UpdateIntent::None; }
-            if action == Action::Back { view.page = UpdatePage::Networks; return UpdateIntent::Repaint; }
+            if action == Action::Back { return return_to_networks(view); }
             return if action == Action::Sleep { UpdateIntent::Exit } else { UpdateIntent::None };
         }
         UpdatePage::Online => {
@@ -113,7 +131,7 @@ fn dispatch_page<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action
         }
         UpdatePage::Network => {
             if view.committing { return UpdateIntent::None; }
-            if action == Action::Back { view.page = UpdatePage::Networks; return UpdateIntent::Repaint; }
+            if action == Action::Back { return return_to_networks(view); }
             return if action == Action::Sleep { UpdateIntent::Exit } else { UpdateIntent::None };
         }
         UpdatePage::Confirm => {
@@ -127,7 +145,7 @@ fn dispatch_page<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Action
                 view.focus += 1; return UpdateIntent::Repaint;
             }
             if action == Action::Activate && check_focused(view) {
-                return if sets_up_wifi(view) { scan_networks(view) } else { start_check(view) };
+                return if sets_up_wifi(view) { open_networks(view) } else { start_check(view) };
             }
         }
     }
@@ -172,6 +190,7 @@ pub fn select_update_row<P, S>(view: &mut UpdateView<'_, P, S>, index: u8) -> bo
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdatePageKey {
     List,
+    #[cfg(not(feature = "multi-wifi"))]
     Networks,
     PasswordLetters,
     PasswordSymbols { shifted: bool },
@@ -180,6 +199,7 @@ pub enum UpdatePageKey {
 pub fn page_key<P, S>(view: &UpdateView<'_, P, S>) -> Option<UpdatePageKey> {
     match view.page {
         UpdatePage::List => Some(UpdatePageKey::List),
+        #[cfg(not(feature = "multi-wifi"))]
         UpdatePage::Networks if view.scan != WifiScan::Scanning => Some(UpdatePageKey::Networks),
         UpdatePage::Password if !view.symbols => Some(UpdatePageKey::PasswordLetters),
         UpdatePage::Password => Some(UpdatePageKey::PasswordSymbols { shifted: view.shifted }),
@@ -196,7 +216,12 @@ pub fn dispatch_update<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: 
     }
     intent
 }
-pub fn open_networks<P, S>(view: &mut UpdateView<'_, P, S>) -> UpdateIntent { scan_networks(view) }
+pub fn open_networks<P, S>(view: &mut UpdateView<'_, P, S>) -> UpdateIntent {
+    #[cfg(feature = "multi-wifi")]
+    return return_to_networks(view);
+    #[cfg(not(feature = "multi-wifi"))]
+    scan_networks(view)
+}
 pub fn check_after_save<P, S>(view: &mut UpdateView<'_, P, S>) -> UpdateIntent {
     if !view.quick_start || view.forgetting || view.commit != WifiCommit::Saved { UpdateIntent::None }
     else { start_check(view) }
@@ -223,6 +248,8 @@ pub fn update_consent<P, S>(view: &UpdateView<'_, P, S>, index: usize) -> Option
 pub fn add_wifi_network<P, S>(view: &mut UpdateView<'_, P, S>, name: Option<&[u8]>, rssi: i32, open: bool) {
     let Some(name) = name.map(crate::cstr).filter(|name| !name.is_empty()) else { return; };
     let name = &name[..name.len().min(NAME_BYTES)];
+    #[cfg(feature = "multi-wifi")]
+    if view.manager.menu == Menu::Change && (name != crate::cstr(&view.joining.name) || open) { return; }
     let signal = rssi.clamp(-128, 0) as i8;
     let rows = &mut view.networks;
     let mut count = usize::from(view.network_count).min(NETWORK_ROWS);

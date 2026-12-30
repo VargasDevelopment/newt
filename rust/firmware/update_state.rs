@@ -5,6 +5,9 @@ use crate::{home_startup::{FirmwareCard, with_state_parts}, sdk::Sdk552,
     update_keys::NvsWifiKeyBackend, update_runtime::{self, UpdateView},
     wifi_secrets::{Scopes, Wipe}};
 use newt_c3_board::Board;
+#[cfg(feature = "multi-wifi")]
+#[path = "update_state/multi.rs"]
+mod multi;
 use newt_core::wifi_network_store::{PLAIN_BYTES, workflow::{self, KeyRegion, NativeWipe,
     Secret, WifiChangeReport, WifiChoice, WifiRestoreReport, Work}};
 use newt_native_storage::reading_state::StateFacts;

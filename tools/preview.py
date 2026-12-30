@@ -46,6 +46,7 @@ def main(argv: list[str] | None = None) -> None:
                         help="render a firmware screen driven by an invented installer message")
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts",
                         help="directory for PBM and lossless PNG files")
+    parser.add_argument("--multi-wifi", action="store_true", help="preview saved Wi-Fi network management")
     device = parser.add_mutually_exclusive_group()
     # Separate actions let argparse reject conflicting selectors in either order.
     for flag in ("--profile", "--device"):
@@ -55,7 +56,7 @@ def main(argv: list[str] | None = None) -> None:
                         help=f"shorthand for --profile {A4.id} (552 x 768)")
     args = parser.parse_args(argv)
     a4 = args.profile == A4.id
-    binary = cli(build(a4=a4), a4=a4)
+    binary = cli(build(a4=a4, multi_wifi=args.multi_wifi), a4=a4)
     name = f"installer-setup-{args.installer_setup}" if args.installer_setup else "preview"
     export_preview(binary, name, args.screen, args.telemetry, args.actions, args.output,
                    args.reader_orientation, args.reader_progress_bar, args.clock, stats=args.stats,

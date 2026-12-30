@@ -157,6 +157,8 @@ def plan(profile: str, fresh_objects: bool, controls=None) -> list[Phase]:
     test("dev_put_test.py")
     test("dev_sd_maint_test.py")
     test("wifi_multi_store_test.py")
+    test("wifi_multi_ui_test.py", uses=(ROOT / ".build/rust-preview/multi-wifi",
+                                        ROOT / ".build/rust-preview/a4/multi-wifi"))
     test("stats_sync_test.py")
     test("dev_usb_live_capture_test.py")
     test("producer_fill_policy_test.py")

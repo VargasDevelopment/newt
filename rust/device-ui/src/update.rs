@@ -8,6 +8,10 @@ use newt_core::{update_card::{OFFERS, UpdateOffer, SlotImage, FirmwareName},
     wifi_network_store::{NAME_BYTES, PASSWORD_BYTES, workflow::{Secret, WifiChoice, WifiCommit}}};
 mod dispatch;
 mod keyboard;
+#[cfg(feature = "multi-wifi")]
+mod networks;
+#[cfg(feature = "multi-wifi")]
+pub use networks::{Manager, Menu, render_connected};
 mod paint;
 mod status;
 pub use dispatch::{UpdatePageKey, add_wifi_network, check_after_save, check_focused, dispatch_update,
@@ -44,7 +48,10 @@ pub enum WifiJoin { Joining, Connected, WrongPassword, NotFound, NoAddress, Time
 pub enum UpdateChoice { None, Install, Confirm }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum UpdateIntent { None, Repaint, Install, Exit, Scan, Network, Join, Check }
+pub enum UpdateIntent { None, Repaint, Install, Exit, Scan, Network, Join, Check,
+    #[cfg(feature = "multi-wifi")]
+    Reload,
+}
 
 #[derive(Clone, Copy)]
 pub struct WifiNetwork { pub name: [u8; NAME_BYTES + 1], pub rssi: i8, pub open: bool }
@@ -89,6 +96,8 @@ pub struct UpdateView<'a, P, S> {
     pub scan: WifiScan,
     pub network_count: u8,
     pub networks: [WifiNetwork; NETWORK_ROWS],
+    #[cfg(feature = "multi-wifi")]
+    pub manager: Manager,
     pub network_focus: u8,
     pub entropy: WifiEntropy<S>,
     pub saved: WifiChoice,
@@ -117,6 +126,8 @@ impl<'a, P: Password, S: Secret<32>> UpdateView<'a, P, S> {
             running, target: SlotImage::Empty, official_return: ReturnOffer::None, target_name: FirmwareName::Unknown,
             card_ready: false, rolled_back: false, checking: false, percent: 0, issue: InstallIssue::None,
             scan: WifiScan::Scanning, network_count: 0, networks: [WifiNetwork::default(); NETWORK_ROWS],
+            #[cfg(feature = "multi-wifi")]
+            manager: Manager::default(),
             network_focus: 0, entropy: WifiEntropy { seed: empty_seed, counter: 0 }, saved: WifiChoice::default(),
             joining: WifiNetwork::default(), password: empty_password, key_row: 0, key_column: 0, shifted: false, symbols: false,
             forgetting: false, committing: false, commit: WifiCommit::NotSaved,
@@ -133,6 +144,8 @@ impl<'a, P: Password, S: Secret<32>> UpdateView<'a, P, S> {
 }
 
 pub fn update_frame_private<P, S>(view: &UpdateView<'_, P, S>) -> bool {
+    #[cfg(feature = "multi-wifi")]
+    if matches!(view.page, UpdatePage::Network | UpdatePage::Join) { return true; }
     matches!(view.page, UpdatePage::Networks | UpdatePage::Password)
 }
 

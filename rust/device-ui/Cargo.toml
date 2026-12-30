@@ -10,6 +10,7 @@ publish = false
 default = []
 a4 = ["newt-core/a4"]
 host-probe = []
+multi-wifi = ["newt-core/multi-wifi"]
 hub = ["newt-core/hub", "newt-system-ui/hub", "dep:newt-hub-mark"]
 dev-usb = ["dep:newt-wake-evidence"]
 
