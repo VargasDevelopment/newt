@@ -56,7 +56,8 @@ def main(argv: list[str] | None = None) -> None:
                         help=f"shorthand for --profile {A4.id} (552 x 768)")
     args = parser.parse_args(argv)
     a4 = args.profile == A4.id
-    binary = cli(build(a4=a4, multi_wifi=args.multi_wifi), a4=a4)
+    firmware = build(a4=a4, multi_wifi=True) if args.multi_wifi else build(a4=a4)
+    binary = cli(firmware, a4=a4)
     name = f"installer-setup-{args.installer_setup}" if args.installer_setup else "preview"
     export_preview(binary, name, args.screen, args.telemetry, args.actions, args.output,
                    args.reader_orientation, args.reader_progress_bar, args.clock, stats=args.stats,
