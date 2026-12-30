@@ -70,6 +70,7 @@ fn dispatch_networks<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Ac
     view.joining = *network;
     enter_network(view, wipe)
 }
+#[inline(always)]
 pub(super) fn enter_network<P: Password, S>(view: &mut UpdateView<'_, P, S>, wipe: &dyn NativeWipe) -> UpdateIntent {
     if view.joining.open { return commit_network(view, false); }
     view.page = UpdatePage::Password; view.password.clear(wipe);
@@ -101,6 +102,7 @@ fn dispatch_password<P: Password, S>(view: &mut UpdateView<'_, P, S>, action: Ac
     };
     if changed { UpdateIntent::Repaint } else { UpdateIntent::None }
 }
+#[inline(always)]
 fn return_to_networks<P, S>(view: &mut UpdateView<'_, P, S>) -> UpdateIntent {
     view.page = UpdatePage::Networks;
     #[cfg(feature = "multi-wifi")]

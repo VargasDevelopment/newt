@@ -304,15 +304,11 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &mut UpdateView<
     ui.paint_retiring(view, Some(logical), sdk.flash_fenced_for_wifi(), events.control)?;
     ui.trace_heap("join-before")?;
     #[cfg(not(feature = "multi-wifi"))]
-    let network = {
-        let mut network = WifiChoice::default();
-        state.restore(&mut ui.bus.board, &mut network, Some(&mut view.password), sdk);
-        network
-    };
+    let mut network = WifiChoice::default();
+    #[cfg(not(feature = "multi-wifi"))]
+    state.restore(&mut ui.bus.board, &mut network, Some(&mut view.password), sdk);
     #[cfg(feature = "multi-wifi")]
-    let pending = state.prepare(&mut ui.bus.board, view, sdk);
-    #[cfg(feature = "multi-wifi")]
-    let Some(pending) = pending else {
+    let Some(pending) = state.prepare(&mut ui.bus.board, view, sdk) else {
         if view.page == update::UpdatePage::Join { view.join = update::WifiJoin::Failed; }
         return finish_network(ui, view, logical, sdk, events);
     };
@@ -321,22 +317,33 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &mut UpdateView<
     let mut report = WifiJoinReport::not_started();
     if network.saved {
         let private = update::update_frame_private(view);
-        report = ui.with_parts(|board, parts| sdk.with_join(|ports| {
-            update_radio::join_wifi_network_with(&network, &mut view.password, ports, &mut |_, duty| {
-                match duty {
-                    #[cfg(feature = "hub")]
-                    update_radio::JoinDuty::Started => (),
-                    update_radio::JoinDuty::Wait => {
-                        crate::app_power::delay_ms(10);
-                        if parts.poll_ready(board, private, Some(logical), events).is_err() { crate::app_power::stop(); }
+        #[cfg(not(feature = "multi-wifi"))]
+        {
+            report = ui.with_parts(|board, parts| sdk.with_join(|ports| {
+                update_radio::join_wifi_network(&network, &mut view.password, ports, &mut |_| {
+                    crate::app_power::delay_ms(10);
+                    if parts.poll_ready(board, private, Some(logical), events).is_err() { crate::app_power::stop(); }
+                }, None)
+            }));
+        }
+        #[cfg(feature = "multi-wifi")]
+        {
+            report = ui.with_parts(|board, parts| sdk.with_join(|ports| {
+                update_radio::join_wifi_network_with(&network, &mut view.password, ports, &mut |_, duty| {
+                    match duty {
+                        #[cfg(feature = "hub")]
+                        update_radio::JoinDuty::Started => (),
+                        update_radio::JoinDuty::Wait => {
+                            crate::app_power::delay_ms(10);
+                            if parts.poll_ready(board, private, Some(logical), events).is_err() { crate::app_power::stop(); }
+                        }
+                        update_radio::JoinDuty::Online => {
+                            if parts.paint_connected(board, logical, events.control).is_err() { crate::app_power::stop(); }
+                        }
                     }
-                    update_radio::JoinDuty::Online => {
-                        #[cfg(feature = "multi-wifi")]
-                        if parts.paint_connected(board, logical, events.control).is_err() { crate::app_power::stop(); }
-                    }
-                }
-            })
-        }));
+                })
+            }));
+        }
     }
     view.join = report.result;
     let _ = writeln!(ui.bus.log, "Newt Wi-Fi join: result {}, reason {}, error {}, start-ms {}, join-ms {}, stop-ms {}, fenced-opens {}, fenced-writes {}",

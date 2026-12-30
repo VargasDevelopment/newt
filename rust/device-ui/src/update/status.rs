@@ -76,6 +76,9 @@ fn network_result<P, S>(view: &UpdateView<'_, P, S>) -> &'static [u8] {
 fn join_result(join: WifiJoin) -> &'static [u8] {
     match join {
         WifiJoin::Joining => b"Connecting...", WifiJoin::Connected => b"Connected. Wi-Fi is off again.",
+        #[cfg(feature = "multi-wifi")]
+        WifiJoin::WrongPassword => b"Wrong password. Go back and choose Change password for a saved network, or Add network to try again.",
+        #[cfg(not(feature = "multi-wifi"))]
         WifiJoin::WrongPassword => b"Wrong password. Pick the network to type it again.",
         WifiJoin::NotFound => b"Network not found.", WifiJoin::NoAddress => b"Connected, but the router gave no address.",
         WifiJoin::TimedOut => b"No answer in time. Try again.", WifiJoin::Failed => b"Newt could not connect.",
