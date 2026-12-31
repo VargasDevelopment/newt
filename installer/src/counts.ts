@@ -100,6 +100,7 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
     let details: Connection | undefined;
     let connectionReported = false;
     let attempted = false;
+    let outcomeReported = false;
     const visit = session.screen.kind === 'unsupported' ? 'unsupported' : 'supported';
 
     session.subscribe((screen) => {
@@ -110,6 +111,8 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
           case 'connecting':
             details = undefined;
             connectionReported = false;
+            attempted = false;
+            outcomeReported = false;
             break;
           case 'summary':
           case 'already':
@@ -120,6 +123,7 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
             break;
           case 'consent':
             attempted = false;
+            outcomeReported = false;
             break;
           case 'writing':
             if (!details || attempted) break;
@@ -127,8 +131,9 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
             void post({ event: 'attempt', ...details });
             break;
           case 'done':
-            // One outcome per attempt, when the page says it is done. A boot is not confirmed.
-            if (!details) break;
+            // At most one outcome per attempt, when the page says it is done. A boot is not confirmed.
+            if (!details || outcomeReported) break;
+            outcomeReported = true;
             void post({ event: screen.restarted ? 'installed' : 'restart_unsent', ...details });
             break;
           case 'error':
@@ -137,7 +142,8 @@ export function observeCounts(session: Pick<Session<unknown>, 'screen' | 'subscr
               case 'check-failed':
               case 'not-selected':
               case 'unconfirmed':
-                if (!details) break;
+                if (!details || outcomeReported) break;
+                outcomeReported = true;
                 void post({ event: 'failed', result: screen.problem.code, ...details });
                 break;
               case 'not-found':
