@@ -415,4 +415,67 @@ describe('install counts', () => {
     await install(session);
     expect(session.screen.kind).toBe('done');
   });
+
+  it('maintains A4/X3 parity under Concierge carryOn, rapid double-click, and retry', async () => {
+    const { payloads } = browser(`${SITE}#device=eego-a4`, { referrer: 'https://readnewt.com/choose/' });
+    const device = new FakeX3();
+    device.chip = romChip(A4);
+    device.flash.set(tableBytes(A4.partitions), TABLE_OFFSET);
+    device.flash.set(await appImage(EEGO_STOCK, A4), A4.slots.offsets[0]);
+    const image = await appImage(SAME, A4);
+    const newt = checkNewt(writeManifest({ target: A4.id, ...NEXT, size: image.length, sha256: await sha256Hex(image) }), image, A4);
+    const ports: ('port' | null)[] = [null, 'port'];
+    const session = new Session<'port'>({ requestPort: async () => ports.shift() ?? null, open: async () => device, newt, wait: async () => {} }, true, A4);
+    observeCounts(session);
+
+    await Promise.all([session.installNewt(true), session.installNewt(true)]);
+    expect(session.screen).toMatchObject({ kind: 'error', problem: { code: 'not-found' } });
+    await Promise.all([session.retry(), session.retry()]);
+
+    const details = { device: 'a4', target: 'newt', version: NEXT.version, from: 'unknown', traffic: 'public' };
+    expect(session.screen).toMatchObject({ kind: 'done', restarted: true });
+    expect(payloads()).toEqual([
+      { ...VISIT, arrived: 'site' },
+      { event: 'connect_failed', result: 'not-picked', traffic: 'public' },
+      { event: 'connected', result: 'ready', ...details },
+      { event: 'attempt', ...details },
+      { event: 'installed', ...details },
+    ]);
+  });
+
+  it('emits at most one outcome per attempt even if done or attempt-error fires twice', async () => {
+    const { payloads } = browser();
+    const device = await running();
+    const session = sessionFor(device, ['port', 'port']);
+    let listener: ((screen: Screen) => void) | undefined;
+    observeCounts({
+      get screen() { return session.screen; },
+      subscribe: (added) => ((listener = added), session.subscribe(added)),
+    });
+
+    await install(session);
+    const doneScreen = session.screen;
+    expect(doneScreen).toMatchObject({ kind: 'done', restarted: true });
+    if (doneScreen.kind !== 'done') throw new Error(doneScreen.kind);
+    // Synthetic duplicate done and post-done failed emissions must be suppressed.
+    listener?.(doneScreen);
+    listener?.({ kind: 'error', problem: { code: 'unconfirmed', survey: doneScreen.survey } });
+    expect(payloads()).toEqual([VISIT, CONNECTED, ATTEMPT, INSTALLED]);
+
+    // A fresh attempt after Start over resets the latch and counts its own single outcome.
+    session.restart();
+    device.flash.set(otadata([5, OtaState.Valid], [6, OtaState.Valid]), X3_LAYOUT.otadata);
+    device.faults.md5 = 'wrong';
+    await install(session);
+    const failed = session.screen;
+    expect(failed).toMatchObject({ kind: 'error', problem: { code: 'check-failed' } });
+    listener?.(failed);
+    if (failed.kind === 'error' && 'survey' in failed.problem) {
+      listener?.({ kind: 'done', survey: failed.problem.survey, restarted: true });
+    }
+    expect(payloads()).toEqual([
+      VISIT, CONNECTED, ATTEMPT, INSTALLED,
+      CONNECTED, ATTEMPT, { event: 'failed', result: 'check-failed', ...DETAILS },
+    ]);
+  });
 });
