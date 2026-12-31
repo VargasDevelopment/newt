@@ -56,6 +56,8 @@ pub struct WifiRun {
     pub fenced_writes: u32,
     event_loop: bool,
     initialized: bool,
+    #[cfg(feature = "multi-wifi")]
+    mode_set: bool,
     started: bool,
 }
 impl WifiRun {
@@ -66,7 +68,10 @@ impl WifiRun {
             error: 0, off: true, start_ms: 0, stop_ms: 0, fenced_opens: 0, fenced_writes: 0,
             #[cfg(feature = "a4")]
             audit: newt_c3_board::wifi_session::TeardownAudit::IDLE,
-            event_loop: false, initialized: false, started: false }
+            event_loop: false, initialized: false,
+            #[cfg(feature = "multi-wifi")]
+            mode_set: false,
+            started: false }
     }
     fn ok(&mut self, step: i32) -> bool { if self.error == 0 { self.error = step; } step == 0 }
     #[inline(always)]
@@ -92,10 +97,21 @@ impl WifiRun {
             self.audit.interrupted_dirty = true;
         }
         if self.initialized && self.in_time(ports) { ports.enable_usb_bbpll(); }
-        self.started = self.initialized && self.in_time(ports) && self.ok(ports.set_storage_ram())
-            && self.in_time(ports) && self.ok(ports.set_station_mode())
-            && self.in_time(ports) && match config.as_mut() { Some(set) => self.ok(set(ports)), None => true }
-            && self.in_time(ports) && self.ok(ports.start_station());
+        #[cfg(feature = "multi-wifi")]
+        {
+            self.mode_set = self.initialized && self.in_time(ports) && self.ok(ports.set_storage_ram())
+                && self.in_time(ports) && self.ok(ports.set_station_mode());
+            self.started = self.mode_set
+                && self.in_time(ports) && match config.as_mut() { Some(set) => self.ok(set(ports)), None => true }
+                && self.in_time(ports) && self.ok(ports.start_station());
+        }
+        #[cfg(not(feature = "multi-wifi"))]
+        {
+            self.started = self.initialized && self.in_time(ports) && self.ok(ports.set_storage_ram())
+                && self.in_time(ports) && self.ok(ports.set_station_mode())
+                && self.in_time(ports) && match config.as_mut() { Some(set) => self.ok(set(ports)), None => true }
+                && self.in_time(ports) && self.ok(ports.start_station());
+        }
         self.start_ms = ports.millis().wrapping_sub(at);
     }
     fn stop(&mut self, ports: &mut impl Ports) {

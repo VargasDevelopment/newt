@@ -64,7 +64,7 @@ enum ExitMode<'a, 'v> {
     /// In-process ESP32-S3 visit: returns to the reading loop on verified clean
     /// teardown, or fails closed to a restart with `HubReturn`.
     #[cfg(feature = "a4")]
-    Visit(&'a mut SecretBytes<64>),
+    Visit(&'a mut SecretBytes<64>, #[cfg(feature = "multi-wifi")] Trigger),
 }
 
 impl ExitMode<'_, '_> {
@@ -73,7 +73,7 @@ impl ExitMode<'_, '_> {
         match self {
             Self::Boot(view, ..) => &mut view.password,
             #[cfg(feature = "a4")]
-            Self::Visit(password) => password,
+            Self::Visit(password, ..) => password,
         }
     }
 
@@ -81,7 +81,7 @@ impl ExitMode<'_, '_> {
         match self {
             Self::Boot(view, ..) => newt_device_ui::update::update_frame_private(view),
             #[cfg(feature = "a4")]
-            Self::Visit(_) => true,
+            Self::Visit(..) => true,
         }
     }
 
@@ -90,7 +90,7 @@ impl ExitMode<'_, '_> {
             // Separate boot always exits via `update_mode::leave`, which calls `view.clear_secrets(&Wipe)`.
             Self::Boot(..) => {}
             #[cfg(feature = "a4")]
-            Self::Visit(password) => password.clear(&Wipe),
+            Self::Visit(password, ..) => password.clear(&Wipe),
         }
     }
 }
@@ -182,6 +182,7 @@ pub fn run_visit(
     logical: &mut Frame,
     sdk: &mut Sdk,
     events: &mut Events<'_, '_>,
+    #[cfg(feature = "multi-wifi")] trigger: Trigger,
 ) -> HubSyncResult {
     #[cfg(feature = "sim-trace")]
     ui.trace_stack();
@@ -191,7 +192,7 @@ pub fn run_visit(
         finish_visit(ui, None, Some(logical), sdk, events, true, result)
     } else {
         let mut password = SecretBytes::<64>::empty();
-        let result = connect(ui, state, ExitMode::Visit(&mut password), logical, sdk, events);
+        let result = connect(ui, state, ExitMode::Visit(&mut password, #[cfg(feature = "multi-wifi")] trigger), logical, sdk, events);
         password.clear(&Wipe);
         result
     };
@@ -287,7 +288,7 @@ fn finish_early(
     match mode {
         ExitMode::Boot(view, ..) => back(ui, view, Some(logical), sdk, events, result),
         #[cfg(feature = "a4")]
-        ExitMode::Visit(password) => finish_visit(ui, Some(password), Some(logical), sdk, events, true, result),
+        ExitMode::Visit(password, ..) => finish_visit(ui, Some(password), Some(logical), sdk, events, true, result),
     }
 }
 
@@ -300,7 +301,7 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, mut mode: ExitMode<'_,
     let purpose = match &mode {
         ExitMode::Boot(_, trigger) => trigger.purpose(),
         #[cfg(feature = "a4")]
-        ExitMode::Visit(_) => newt_core::wifi_network_select::Purpose::Manual,
+        ExitMode::Visit(_, trigger) => trigger.purpose(),
     };
     #[cfg(feature = "multi-wifi")]
     let networks = state.networks(&mut ui.bus.board, sdk);
@@ -357,7 +358,7 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, mut mode: ExitMode<'_,
         let mut wifi_joined_ms: Option<u32> = None;
         let private = mode.private();
         #[cfg(feature = "a4")]
-        let visit = matches!(mode, ExitMode::Visit(_));
+        let visit = matches!(mode, ExitMode::Visit(..));
         #[cfg(feature = "hub-trace")]
         let mut pass_times = None;
         let report: WifiJoinReport = {
@@ -517,7 +518,7 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, mut mode: ExitMode<'_,
                 http.with_frame(|frame| back(ui, view, frame.as_deref(), sdk, events, result))
             }
             #[cfg(feature = "a4")]
-            ExitMode::Visit(password) => {
+            ExitMode::Visit(password, ..) => {
                 let clean = clean && !http.kept();
                 http.with_frame(|frame| finish_visit(ui, Some(password), frame, sdk, events, clean, result))
             }

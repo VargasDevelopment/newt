@@ -133,14 +133,18 @@ pub fn join_wifi_network_with<P: JoinPorts>(network: &WifiChoice, password: &mut
     }
     let at = ports.millis();
     if report.run.started { report.run.ok(ports.disconnect_station()); }
+    #[cfg(feature = "multi-wifi")]
+    let clear_driver = report.run.initialized && report.run.mode_set;
+    #[cfg(not(feature = "multi-wifi"))]
+    let clear_driver = report.run.initialized;
     // The SDK retains its own password even after deinit. Clear it while live,
     // including on failed configuration/start, before stop can invalidate it.
     #[cfg(feature = "a4")]
-    if report.run.initialized {
+    if clear_driver {
         report.run.audit.secrets_wiped = report.run.ok(ports.clear_driver_config());
     }
     #[cfg(not(feature = "a4"))]
-    if report.run.initialized { report.run.ok(ports.set_prepared_config()); }
+    if clear_driver { report.run.ok(ports.set_prepared_config()); }
     report.run.stop(ports);
     if station { ports.destroy_default_station(); }
     if report.run.event_loop {
