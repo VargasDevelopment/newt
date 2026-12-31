@@ -285,6 +285,35 @@ void sta_event_cb(void *arg, esp_event_base_t base, int32_t id, void *data) {
         sync->disc_reason.store(ev->reason ? ev->reason : 1);
     }
 }
+bool listen_sta(Network &net, esp_netif_t *station, Join &join, char *ip_out, size_t ip_cap) {
+    esp_netif_ip_info_t info{};
+    if (esp_netif_get_ip_info(station, &info) != ESP_OK || info.ip.addr == 0) return false;
+    const uint32_t ip = info.ip.addr;
+    std::snprintf(ip_out, ip_cap, "%u.%u.%u.%u",
+                  unsigned(ip & 255), unsigned((ip >> 8) & 255),
+                  unsigned((ip >> 16) & 255), unsigned((ip >> 24) & 255));
+    std::memcpy(join.ssid, "DevSTA   ", 10);
+    std::memcpy(join.password, "devsta0000", 11);
+    std::memset(join.qr, 0, sizeof(join.qr));
+    net.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_port = htons(80);
+    local.sin_addr.s_addr = info.ip.addr;
+#if FREEINK_DEVICE_EEGO_A4
+    const int reuse = 1;
+    return net.listener >= 0
+        && setsockopt(net.listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == 0
+        && lwip_fcntl(net.listener, F_SETFL, O_NONBLOCK) == 0
+        && bind(net.listener, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) == 0
+        && listen(net.listener, 3) == 0;
+#else
+    return net.listener >= 0 && lwip_fcntl(net.listener, F_SETFL, O_NONBLOCK) == 0
+        && bind(net.listener, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) == 0
+        && listen(net.listener, 3) == 0;
+#endif
+}
+
 bool open_sta(Network &net, const uint8_t *ssid, size_t ssid_len, const uint8_t *pass, size_t pass_len,
               Join &join, char *ip_out, size_t ip_cap) {
 #if FREEINK_DEVICE_EEGO_A4
@@ -337,33 +366,24 @@ bool open_sta(Network &net, const uint8_t *ssid, size_t ssid_len, const uint8_t 
     esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, sta_event_cb);
     esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, sta_event_cb);
     if (!ok || !sync.got_ip.load()) return false;
-    esp_netif_ip_info_t info{};
-    if (esp_netif_get_ip_info(net.ap, &info) != ESP_OK || info.ip.addr == 0) return false;
-    const uint32_t ip = info.ip.addr;
-    std::snprintf(ip_out, ip_cap, "%u.%u.%u.%u",
-                  unsigned(ip & 255), unsigned((ip >> 8) & 255),
-                  unsigned((ip >> 16) & 255), unsigned((ip >> 24) & 255));
-    std::memcpy(join.ssid, "DevSTA   ", 10);
-    std::memcpy(join.password, "devsta0000", 11);
-    std::memset(join.qr, 0, sizeof(join.qr));
-    net.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    sockaddr_in local{};
-    local.sin_family = AF_INET;
-    local.sin_port = htons(80);
-    local.sin_addr.s_addr = info.ip.addr;
-#if FREEINK_DEVICE_EEGO_A4
-    const int reuse = 1;
-    return net.listener >= 0
-        && setsockopt(net.listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == 0
-        && lwip_fcntl(net.listener, F_SETFL, O_NONBLOCK) == 0
-        && bind(net.listener, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) == 0
-        && listen(net.listener, 3) == 0;
-#else
-    return net.listener >= 0 && lwip_fcntl(net.listener, F_SETFL, O_NONBLOCK) == 0
-        && bind(net.listener, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) == 0
-        && listen(net.listener, 3) == 0;
-#endif
+    return listen_sta(net, net.ap, join, ip_out, ip_cap);
 }
+}
+// The bounded firmware join owns Wi-Fi. This handle owns only HTTP sockets.
+extern "C" void newt_add_net_end_sta(Network *network) {
+    close_stream(network->request);
+    if (network->listener >= 0) close(network->listener);
+    mbedtls_platform_zeroize(network, sizeof(*network));
+    delete network;
+}
+extern "C" Network *newt_add_net_listen_sta(Join *join, char *ip_out, size_t ip_cap) {
+    auto *station = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (!station) return nullptr;
+    auto *network = new(std::nothrow) Network{};
+    if (!network) return nullptr;
+    if (listen_sta(*network, station, *join, ip_out, ip_cap)) return network;
+    newt_add_net_end_sta(network);
+    return nullptr;
 }
 #if FREEINK_DEVICE_EEGO_A4
 extern "C" Network *newt_add_net_open_sta_a4(const uint8_t *ssid, size_t ssid_len,

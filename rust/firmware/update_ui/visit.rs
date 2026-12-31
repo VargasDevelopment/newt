@@ -59,7 +59,10 @@ impl<'io, 'sdk> NetworkUi<'io, 'sdk> {
         let destination = match request {
             #[cfg(feature = "hub")]
             newt_core::update_mode_request::UpdateModeRequest::HubSync => {
-                Destination::HubSync(crate::hub_sync::run_visit(&mut ui, &mut state, logical, &mut sdk, events))
+                Destination::HubSync(crate::hub_sync::run_visit(
+                    &mut ui, &mut state, logical, &mut sdk, events,
+                    #[cfg(feature = "multi-wifi")] crate::hub_sync::Trigger::Manual,
+                ))
             }
             newt_core::update_mode_request::UpdateModeRequest::AddBooks => {
                 crate::add_books::run_visit(

@@ -35,10 +35,10 @@ def use():
     rust_preview.LINK = rust_preview.WORK / "link.json"
 
 
-def build(*, build_date="host", a4=False) -> Path:
+def build(*, build_date="host", a4=False, multi_wifi=False) -> Path:
     """The Hub preview's firmware, and the seed's writer beside it."""
     use()
-    firmware = rust_preview.build(build_date=build_date, a4=a4)
+    firmware = rust_preview.build(build_date=build_date, a4=a4, multi_wifi=multi_wifi)
     toolchain = ROOT / ".toolchain/rust"
     env = {**os.environ, "RUSTC": str(toolchain / "toolchain/bin/rustc"),
            "CARGO_NET_OFFLINE": "true", "CARGO_HOME": str(toolchain / "cargo-home")}

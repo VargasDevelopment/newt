@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Actual Check composition: saved credentials, one join, existing Core
+//! Actual Check composition: saved credentials, station selection, existing Core
 //! release/download policy, short TLS-frame progress and Wi-Fi-off clock set.
 #![forbid(unsafe_code)]
 use core::{ffi::CStr, fmt::Write};
@@ -10,8 +10,9 @@ use crate::{app_image::Events, app_runtime::run_loop::ImageError,
 use newt_c3_board::{Board, Error, MonotonicClock};
 use newt_core::{frame::Frame, network_clock::NetworkTime, update_card,
     update_manifest::{MAX_BYTES, UpdateManifest}, update_mode_request::UpdateModeRequest,
-    update_online::{self, Clock, Http, OnlineCheck, OnlineWork, READ_BYTES, TestBuilds, URL_BYTES},
-    wifi_network_store::workflow::WifiChoice};
+    update_online::{self, Clock, Http, OnlineCheck, OnlineWork, READ_BYTES, TestBuilds, URL_BYTES}};
+#[cfg(not(feature = "multi-wifi"))]
+use newt_core::wifi_network_store::workflow::WifiChoice;
 use newt_device_ui::update::{OnlineStatus, UpdatePage};
 use newt_native_io::UpdateFiles;
 use newt_sdk_heap::Fixed;
@@ -26,7 +27,11 @@ impl update_mode::Online for Online {
         ui.trace_heap("online-before")?;
         let mut outcome = Outcome { result: OnlineCheck::NoJoin, manifest: UpdateManifest::default(),
             time: NetworkTime { seconds: 0, at_ms: 0 }, frame_kept: false };
+        #[cfg(feature = "multi-wifi")]
+        let networks = state.networks(&mut ui.bus.board, sdk);
+        #[cfg(not(feature = "multi-wifi"))]
         let mut network = WifiChoice::default();
+        #[cfg(not(feature = "multi-wifi"))]
         state.restore(&mut ui.bus.board, &mut network, Some(&mut view.password), sdk);
         // This boot restored it from the card with the clock choices (restore_clock).
         let test_builds = ui.clock.test_builds();
@@ -35,35 +40,57 @@ impl update_mode::Online for Online {
         update_https::with_https(logical, sdk, |http, sdk| {
             let mut report = WifiJoinReport::not_started();
             let mut fault = None;
-            if !network.saved { outcome.result = OnlineCheck::NoNetwork; }
+            #[cfg(feature = "multi-wifi")]
+            let configured = networks.count != 0;
+            #[cfg(not(feature = "multi-wifi"))]
+            let configured = network.saved;
+            if !configured { outcome.result = OnlineCheck::NoNetwork; }
             else {
                 let private = newt_device_ui::update::update_frame_private(view);
                 let mut page = Page { online: &mut view.online, percent: &mut view.percent,
                     password_on_panel: &mut view.password_on_panel, running: view.running,
                     #[cfg(feature = "dev-usb")] card_failure: &mut view.card_failure };
-                report = ui.with_parts(|board, parts| sdk.with_join(|ports| {
-                    update_radio::join_wifi_network_with(&network, &mut view.password, ports,
-                        &mut |ports, duty| match duty {
+                // Expand the same duty in both callers without capturing an extra
+                // callback or the storage owner on the single-network build.
+                macro_rules! check_duty {
+                    ($board:ident, $parts:ident, $duty:ident) => {
+                        match $duty {
                             #[cfg(feature = "hub")]
                             JoinDuty::Started => {}
                             JoinDuty::Wait => {
                                 crate::app_power::delay_ms(10);
-                                if http.with_frame(|frame| parts.poll_ready(board, private, frame.as_deref(), events)).is_err() {
+                                if http.with_frame(|frame| $parts.poll_ready($board, private, frame.as_deref(), events)).is_err() {
                                     crate::app_power::stop();
                                 }
                             }
                             JoinDuty::Online => {
-                                if let Err(error) = fetch(board, parts, &mut page, http, events, test_builds, &mut outcome) { fault = Some(error); }
-                                // SDK deadline/client lifetime ends at the
-                                // frozen local Http destructor, before teardown.
-                                let _ = ports;
+                                if let Err(error) = fetch($board, $parts, &mut page, http, events, test_builds, &mut outcome) {
+                                    fault = Some(error);
+                                }
                             }
-                        })
-                }));
+                        }
+                    };
+                }
+                #[cfg(feature = "multi-wifi")]
+                {
+                    report = networks.join_with_parts(ui, state, sdk, update_radio::Caller::Manual,
+                        &mut |board, parts, _, _, duty| check_duty!(board, parts, duty));
+                }
+                #[cfg(not(feature = "multi-wifi"))]
+                {
+                    report = ui.with_parts(|board, parts| sdk.with_join(|ports| {
+                        update_radio::join_wifi_network_with(&network, &mut view.password, ports,
+                            &mut |_, duty| check_duty!(board, parts, duty))
+                    }));
+                }
             }
             let _ = writeln!(ui.bus.log, "Newt update online: result {}, join {}, reason {}, error {}, join-ms {}, stop-ms {}, fenced-opens {}, fenced-writes {}",
                 outcome.result.diagnostic_code(), report.result as u8, report.reason, report.run.error,
                 report.join_ms, report.run.stop_ms, report.run.fenced_opens, report.run.fenced_writes);
+            #[cfg(feature = "multi-wifi")]
+            if report.run.error != 0 {
+                http.with_frame(|frame| update_mode::leave(ui, view, frame.as_deref(), sdk, events, "Newt"));
+            }
             if !sdk.finished(&report.run, !outcome.frame_kept && !http.kept()) {
                 http.with_frame(|frame| update_mode::leave(ui, view, frame.as_deref(), sdk, events, "Newt"));
             }

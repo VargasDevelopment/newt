@@ -198,6 +198,26 @@ class WifiLinkGate(unittest.TestCase):
             self.assertIn(f"{name} is reached from outside update mode: ['readerTask']", analysed(reading))
             self.assertIn(f"missing {name}", analysed(absent))
 
+    def test_multi_wifi_leaves_are_required_and_update_only(self):
+        plain = link.rust_entries()[0]
+        multi = link.rust_entries(multi_wifi=True)[0]
+        sta = link.rust_entries(multi_wifi=True, dev_add_books_sta=True)[0]
+        self.assertNotIn("newt_add_net_open_sta", sta)
+        self.assertEqual(set(sta) - set(multi), {"newt_add_net_listen_sta", "newt_add_net_end_sta"})
+        self.assertEqual(set(multi) - set(plain), {
+            "newt_wifi_scan_observe", "newt_wifi_scan_begin", "newt_wifi_scan_status",
+            "newt_wifi_scan_stop", "newt_wifi_scan_unobserve",
+        })
+        for name in set(sta) - set(plain):
+            shape = Link()
+            entries = {**link.ENTRIES, name: sta[name]}
+            self.assertIn(f"missing {name}", shape.failures(entries))
+            shape.code[".flash.text"].append((name, MAIN, ["ret"]))
+            shape.function(link.RUN)[2].insert(0, f"jal @{name}")
+            self.assertEqual(shape.failures(entries), [])
+            shape.function("readerTask")[2].insert(0, f"jal @{name}")
+            self.assertIn(f"{name} is reached from outside update mode: ['readerTask']", shape.failures(entries))
+
     def test_lent_range_holds_only_reviewed_wifi_inputs(self):
         def foreign(link_):
             link_.data[2] = (".dram0.newt_wifi", ".data.readerCache", MAIN, LENT_AT + 0x10, [0] * 4)

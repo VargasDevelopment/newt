@@ -3,7 +3,7 @@
 //! The keyless durable status decides first: Off, disabled, missing or corrupt
 //! journals return without starting the radio. Otherwise the credentials open
 //! before the radio starts (the flash fence refuses NVS meanwhile), the saved
-//! network joins once, the Hub pass runs on Check's HTTPS owner, and teardown
+//! network selection runs, the Hub pass runs on Check's HTTPS owner, and teardown
 //! is Check's (failing closed to a `HubReturn` restart on any dirty teardown).
 //!
 //! The pass syncs the selected book (`hub_one_book`) and every way out
@@ -13,13 +13,16 @@ use core::fmt::Write;
 use crate::{app_image::Events, hub_bootstrap::{OnlinePorts, Reserve}, hub_entropy::PowerSave, hub_p256::SdkP256, update_boot::UpdateModeRequest,
     update_https::{self, hub::{HubFailure, HubPass}}, update_mode,
     update_native::Sdk, update_radio::{JoinDuty, WifiJoinReport}, update_runtime::{FlashFence, UpdateView},
-    update_state::State, update_ui::{ModeUi, NetworkUi}, wifi_secrets::SecretBytes};
+    update_state::State, update_ui::{ModeUi, NetworkUi}};
+#[cfg(any(feature = "a4", not(feature = "multi-wifi")))]
+use crate::wifi_secrets::SecretBytes;
 #[cfg(feature = "a4")]
 use crate::wifi_secrets::Wipe;
 use newt_c3_board::MonotonicClock;
 use newt_core::{frame::Frame, hub_rules::Newest, hub_slots::Hash, update_mode_request::HubSyncResult,
-    update_online::{Clock, Http},
-    wifi_network_store::workflow::WifiChoice};
+    update_online::{Clock, Http}};
+#[cfg(not(feature = "multi-wifi"))]
+use newt_core::wifi_network_store::workflow::WifiChoice;
 #[cfg(feature = "a4")]
 use newt_core::wifi_network_store::workflow::{NativeWipe, Secret};
 use newt_hub_protocol::{
@@ -39,39 +42,55 @@ use newt_phased_reader::phase_storage::BuildLoan;
 /// The whole pass, from the connection to its last reply. Provisional.
 const PASS_MS: u32 = 10_000;
 
+/// Both current entry points are manual. Sleep must opt into the shorter,
+/// secured-only policy explicitly, independent of boot versus visit.
+#[cfg(feature = "multi-wifi")]
+pub enum Trigger { Manual, Sleep }
+#[cfg(feature = "multi-wifi")]
+impl Trigger {
+    fn purpose(&self) -> newt_core::wifi_network_select::Purpose {
+        use newt_core::wifi_network_select::Purpose;
+        match self {
+            Self::Manual => Purpose::Manual,
+            Self::Sleep => Purpose::Headless { outer_ms: 4_500 },
+        }
+    }
+}
+
 /// How the shared Hub sync pass holds the Wi-Fi password and exits.
 enum ExitMode<'a, 'v> {
     /// Separate boot: always restarts via `update_mode::leave`.
-    Boot(&'a mut UpdateView<'v>),
+    Boot(&'a mut UpdateView<'v>, #[cfg(feature = "multi-wifi")] Trigger),
     /// In-process ESP32-S3 visit: returns to the reading loop on verified clean
     /// teardown, or fails closed to a restart with `HubReturn`.
     #[cfg(feature = "a4")]
-    Visit(&'a mut SecretBytes<64>),
+    Visit(&'a mut SecretBytes<64>, #[cfg(feature = "multi-wifi")] Trigger),
 }
 
 impl ExitMode<'_, '_> {
+    #[cfg(not(feature = "multi-wifi"))]
     fn password(&mut self) -> &mut SecretBytes<64> {
         match self {
-            Self::Boot(view) => &mut view.password,
+            Self::Boot(view, ..) => &mut view.password,
             #[cfg(feature = "a4")]
-            Self::Visit(password) => password,
+            Self::Visit(password, ..) => password,
         }
     }
 
     fn private(&self) -> bool {
         match self {
-            Self::Boot(view) => newt_device_ui::update::update_frame_private(view),
+            Self::Boot(view, ..) => newt_device_ui::update::update_frame_private(view),
             #[cfg(feature = "a4")]
-            Self::Visit(_) => true,
+            Self::Visit(..) => true,
         }
     }
 
     fn wipe_password(&mut self) {
         match self {
             // Separate boot always exits via `update_mode::leave`, which calls `view.clear_secrets(&Wipe)`.
-            Self::Boot(_) => {}
+            Self::Boot(..) => {}
             #[cfg(feature = "a4")]
-            Self::Visit(password) => password.clear(&Wipe),
+            Self::Visit(password, ..) => password.clear(&Wipe),
         }
     }
 }
@@ -101,6 +120,7 @@ fn check_status(ui: &mut NetworkUi<'_, '_>, state: &mut State) -> Result<(), Hub
 #[inline(never)]
 pub fn run(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, logical: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>,
+    #[cfg(feature = "multi-wifi")] trigger: Trigger,
 ) -> ! {
     #[cfg(feature = "sim-trace")]
     ui.trace_stack();
@@ -129,7 +149,7 @@ pub fn run(ui: &mut ModeUi<'_>, state: &mut State, view: &mut UpdateView<'_>, lo
     if let Err(result) = check_status(ui, state) {
         back(ui, view, Some(logical), sdk, events, result);
     }
-    let _ = connect(ui, state, ExitMode::Boot(view), logical, sdk, events);
+    let _ = connect(ui, state, ExitMode::Boot(view, #[cfg(feature = "multi-wifi")] trigger), logical, sdk, events);
     crate::app_power::stop()
 }
 
@@ -162,6 +182,7 @@ pub fn run_visit(
     logical: &mut Frame,
     sdk: &mut Sdk,
     events: &mut Events<'_, '_>,
+    #[cfg(feature = "multi-wifi")] trigger: Trigger,
 ) -> HubSyncResult {
     #[cfg(feature = "sim-trace")]
     ui.trace_stack();
@@ -171,7 +192,7 @@ pub fn run_visit(
         finish_visit(ui, None, Some(logical), sdk, events, true, result)
     } else {
         let mut password = SecretBytes::<64>::empty();
-        let result = connect(ui, state, ExitMode::Visit(&mut password), logical, sdk, events);
+        let result = connect(ui, state, ExitMode::Visit(&mut password, #[cfg(feature = "multi-wifi")] trigger), logical, sdk, events);
         password.clear(&Wipe);
         result
     };
@@ -265,9 +286,9 @@ fn finish_early(
     result: HubSyncResult,
 ) -> HubSyncResult {
     match mode {
-        ExitMode::Boot(view) => back(ui, view, Some(logical), sdk, events, result),
+        ExitMode::Boot(view, ..) => back(ui, view, Some(logical), sdk, events, result),
         #[cfg(feature = "a4")]
-        ExitMode::Visit(password) => finish_visit(ui, Some(password), Some(logical), sdk, events, true, result),
+        ExitMode::Visit(password, ..) => finish_visit(ui, Some(password), Some(logical), sdk, events, true, result),
     }
 }
 
@@ -276,11 +297,25 @@ fn finish_early(
 fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, mut mode: ExitMode<'_, '_>, logical: &mut Frame,
     sdk: &mut Sdk, events: &mut Events<'_, '_>,
 ) -> HubSyncResult {
+    #[cfg(feature = "multi-wifi")]
+    let purpose = match &mode {
+        ExitMode::Boot(_, trigger) => trigger.purpose(),
+        #[cfg(feature = "a4")]
+        ExitMode::Visit(_, trigger) => trigger.purpose(),
+    };
+    #[cfg(feature = "multi-wifi")]
+    let networks = state.networks(&mut ui.bus.board, sdk);
+    #[cfg(not(feature = "multi-wifi"))]
     let mut network = WifiChoice::default();
+    #[cfg(not(feature = "multi-wifi"))]
     state.restore(&mut ui.bus.board, &mut network, Some(mode.password()), sdk);
+    #[cfg(feature = "multi-wifi")]
+    let configured = networks.count != 0;
+    #[cfg(not(feature = "multi-wifi"))]
+    let configured = network.saved;
     #[cfg(feature = "sim-trace")]
     ui.trace_stack();
-    if !network.saved {
+    if !configured {
         let _ = writeln!(ui.bus.log, "Newt Hub boot: no saved Wi-Fi network");
         return finish_early(ui, mode, logical, sdk, events, HubSyncResult::WifiNeeded);
     }
@@ -310,7 +345,12 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, mut mode: ExitMode<'_,
     let floor = state.hub_floor();
     let duty = update_https::HubDuty::new(floor.as_ref());
     update_https::with_hub_https(logical, &duty, |http| {
-        let facts = state.hub_facts();
+        #[cfg(feature = "multi-wifi")]
+        let deadline = match purpose {
+            newt_core::wifi_network_select::Purpose::Headless { outer_ms } =>
+                Some(newt_core::wifi_network_select::Window { start_ms: networks.start_ms, limit_ms: outer_ms.saturating_sub(500) }),
+            _ => None,
+        };
         let mut outcome: Option<Synced> = None;
         let mut pass_report = PassReport::default();
         let mut epoch = None;
@@ -318,12 +358,12 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, mut mode: ExitMode<'_,
         let mut wifi_joined_ms: Option<u32> = None;
         let private = mode.private();
         #[cfg(feature = "a4")]
-        let visit = matches!(mode, ExitMode::Visit(_));
+        let visit = matches!(mode, ExitMode::Visit(..));
         #[cfg(feature = "hub-trace")]
         let mut pass_times = None;
-        let report: WifiJoinReport = ui.with_parts(|board, parts| sdk.with_join(|ports| {
-            crate::hub_entropy::join(&network, mode.password(), ports,
-                &mut |joined, duty| match duty {
+        let report: WifiJoinReport = {
+            let mut duty = |board: &mut newt_c3_board::Board<'_>, parts: &mut crate::update_ui::Parts<'_, '_>,
+                facts: &mut newt_native_storage::reading_state::StateFacts, joined: &mut crate::update_native::JoinScope<'_>, duty| match duty {
                     JoinDuty::Started => {}
                     JoinDuty::Wait => {
                         crate::app_power::delay_ms(10);
@@ -357,6 +397,7 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, mut mode: ExitMode<'_,
                         outcome = Some(Synced::Loan);
                         let _ = board.with_reader_io(|panel, io| panel.with_parse(|loan| hub_loan::network(loan, |room| {
                             let synced = sync(http, credentials, min_suite, facts, io, &digest, newest, room, joined, &mut clock, &mut pass_report, &mut epoch,
+                                #[cfg(feature = "multi-wifi")] deadline,
                                 #[cfg(feature = "hub-adoption-bench")] &mut || {
                                     parts.trace_hub_bench("adoption-sector");
                                     let _ = writeln!(parts.log, "Newt Hub bench: alternate roster sector durable");
@@ -374,8 +415,16 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, mut mode: ExitMode<'_,
                         #[cfg(feature = "hub-adoption-bench")]
                         parts.trace_hub_bench("sync-duty");
                     }
-                })
-        }));
+                };
+            #[cfg(feature = "multi-wifi")]
+            let joined = networks.join_with_parts(ui, state, sdk, crate::update_radio::Caller::Hub(purpose), &mut duty);
+            #[cfg(not(feature = "multi-wifi"))]
+            let joined = ui.with_parts(|board, parts| sdk.with_join(|ports| {
+                crate::hub_entropy::join(&network, mode.password(), ports,
+                    &mut |ports, step| duty(board, parts, &mut state.facts, ports, step))
+            }));
+            joined
+        };
         // Zeroize secrets immediately after the join: leave restarts without
         // dropping them, and in-process visits must not carry plaintext past teardown.
         wipe(&mut credentials);
@@ -465,11 +514,11 @@ fn connect(ui: &mut NetworkUi<'_, '_>, state: &mut State, mut mode: ExitMode<'_,
         // way; with_frame withholds a kept frame from drawing.
         let result = if saved_floor { result } else { HubSyncResult::SaveUnconfirmed };
         match mode {
-            ExitMode::Boot(view) => {
+            ExitMode::Boot(view, ..) => {
                 http.with_frame(|frame| back(ui, view, frame.as_deref(), sdk, events, result))
             }
             #[cfg(feature = "a4")]
-            ExitMode::Visit(password) => {
+            ExitMode::Visit(password, ..) => {
                 let clean = clean && !http.kept();
                 http.with_frame(|frame| finish_visit(ui, Some(password), frame, sdk, events, clean, result))
             }
@@ -549,6 +598,7 @@ fn sync(http: &mut update_https::Https<'_>, credentials: &DeviceCredentials, min
     io: &UiIo, digest: &Hash, newest: Option<Newest>, room: &mut Network<'_>, joined: &mut dyn OnlinePorts, clock: &mut HubClock,
     report: &mut PassReport,
     epoch: &mut Option<(EpochKeys, NetworkEntropy<Reserve>, JournalSuite)>,
+    #[cfg(feature = "multi-wifi")] deadline: Option<newt_core::wifi_network_select::Window>,
     #[cfg(feature = "hub-adoption-bench")] after_rotation_sector: &mut dyn FnMut(),
 ) -> Synced {
     let mut native = io.port();
@@ -559,7 +609,12 @@ fn sync(http: &mut update_https::Https<'_>, credentials: &DeviceCredentials, min
     };
     // Once, for every seal and signature of this duty.
     let Ok(mut entropy) = crate::hub_entropy::open(joined) else { return Synced::NoEntropy };
-    http.limit(PASS_MS, clock);
+    #[cfg(feature = "multi-wifi")]
+    let limit = deadline.map_or(PASS_MS, |window| window.remaining(clock.millis()));
+    #[cfg(not(feature = "multi-wifi"))]
+    let limit = PASS_MS;
+    if limit == 0 { return Synced::NotReady; }
+    http.limit(limit, clock);
     let tick = clock.0;
     let mut now = || tick.millis();
     let mut pending_epoch = None;

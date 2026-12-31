@@ -14,6 +14,8 @@ pub const JOIN_TIMEOUT_MS: u32 = 20_000;
 pub trait JoinPorts: Ports {
     #[cfg(feature = "a4")]
     fn clear_driver_config(&mut self) -> i32;
+    #[cfg(feature = "multi-wifi")]
+    fn window(&self) -> Option<newt_core::wifi_network_select::Window>;
     fn netif_init(&mut self) -> i32;
     fn create_default_station(&mut self) -> bool;
     fn register_wifi_observer(&mut self) -> i32;
@@ -77,13 +79,16 @@ pub fn join_wifi_network_with<P: JoinPorts>(network: &WifiChoice, password: &mut
     ports: &mut P, work: &mut dyn FnMut(&mut P, JoinDuty),
 ) -> WifiJoinReport {
     let mut report = WifiJoinReport::not_started();
+    #[cfg(feature = "multi-wifi")]
+    { report.run.window = ports.window(); }
     report.run.open(ports);
-    let netif = report.run.event_loop && report.run.ok(ports.netif_init());
-    let station = netif && ports.create_default_station();
+    let netif = report.run.event_loop && report.run.in_time(ports) && report.run.ok(ports.netif_init());
+    let allocating = netif && report.run.in_time(ports);
+    let station = allocating && ports.create_default_station();
     // ESP_FAIL=-1, pinned esp_err.h: failed actual station allocation.
-    if netif && !station { report.run.ok(-1); }
-    let heard = station && report.run.ok(ports.register_wifi_observer())
-        && report.run.ok(ports.register_ip_observer());
+    if allocating && !station { report.run.ok(-1); }
+    let heard = station && report.run.in_time(ports) && report.run.ok(ports.register_wifi_observer())
+        && report.run.in_time(ports) && report.run.ok(ports.register_ip_observer());
     ports.prepare_config(&network.name, password.bytes(), password.size());
     password.clear(&Wipe);
     if heard { report.run.start(ports, Some(&mut |ports: &mut P| ports.set_prepared_config())); }
@@ -91,13 +96,36 @@ pub fn join_wifi_network_with<P: JoinPorts>(network: &WifiChoice, password: &mut
     #[cfg(feature = "hub")]
     if report.run.started { work(ports, JoinDuty::Started); }
     let at = ports.millis();
-    if report.run.started && report.run.ok(ports.connect_station()) {
+    #[cfg(feature = "multi-wifi")]
+    let window = report.run.window.unwrap_or(newt_core::wifi_network_select::Window {
+        start_ms: at, limit_ms: JOIN_TIMEOUT_MS,
+    });
+    #[cfg(feature = "multi-wifi")]
+    let ready = report.run.started && window.remaining(at) != 0;
+    #[cfg(not(feature = "multi-wifi"))]
+    let ready = report.run.started;
+    if ready && report.run.ok(ports.connect_station()) {
+        #[cfg(not(feature = "multi-wifi"))]
         while !ports.addressed() && ports.disconnect_reason() == 0
             && ports.millis().wrapping_sub(at) < JOIN_TIMEOUT_MS { work(ports, JoinDuty::Wait); }
+        #[cfg(feature = "multi-wifi")]
+        while !ports.addressed() && ports.disconnect_reason() == 0 {
+            let left = window.remaining(ports.millis());
+            if left < 10 { break; }
+            work(ports, JoinDuty::Wait);
+        }
         report.reason = ports.disconnect_reason();
-        report.result = if ports.addressed() { WifiJoin::Connected }
+        #[cfg(feature = "multi-wifi")]
+        let addressed = ports.addressed() && window.remaining(ports.millis()) != 0;
+        #[cfg(not(feature = "multi-wifi"))]
+        let addressed = ports.addressed();
+        report.result = if addressed { WifiJoin::Connected }
             else if ports.disconnect_reason() != 0 { wifi_join_result(ports.disconnect_reason()) }
             else if ports.connected() { WifiJoin::NoAddress } else { WifiJoin::TimedOut };
+    }
+    #[cfg(feature = "multi-wifi")]
+    if !ready && report.run.error == 0 && window.remaining(ports.millis()) == 0 {
+        report.result = WifiJoin::TimedOut;
     }
     report.join_ms = ports.millis().wrapping_sub(at);
     if report.result == WifiJoin::Connected {
@@ -105,14 +133,18 @@ pub fn join_wifi_network_with<P: JoinPorts>(network: &WifiChoice, password: &mut
     }
     let at = ports.millis();
     if report.run.started { report.run.ok(ports.disconnect_station()); }
+    #[cfg(feature = "multi-wifi")]
+    let clear_driver = report.run.initialized && report.run.mode_set;
+    #[cfg(not(feature = "multi-wifi"))]
+    let clear_driver = report.run.initialized;
     // The SDK retains its own password even after deinit. Clear it while live,
     // including on failed configuration/start, before stop can invalidate it.
     #[cfg(feature = "a4")]
-    if report.run.initialized {
+    if clear_driver {
         report.run.audit.secrets_wiped = report.run.ok(ports.clear_driver_config());
     }
     #[cfg(not(feature = "a4"))]
-    if report.run.initialized { report.run.ok(ports.set_prepared_config()); }
+    if clear_driver { report.run.ok(ports.set_prepared_config()); }
     report.run.stop(ports);
     if station { ports.destroy_default_station(); }
     if report.run.event_loop {

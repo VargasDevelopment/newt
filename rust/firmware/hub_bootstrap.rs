@@ -9,7 +9,9 @@ use crate::{app_image::Events, app_power, hub_buttons::HubButtons, hub_entropy, 
     update_state::{State, BootstrapWrite}, update_ui::ModeUi};
 use newt_c3_board::{Board, MonotonicClock};
 use newt_core::{app::Action, frame::Frame, hub_roster_state::MAX_GENESIS_V2,
-    update_online::{Clock, Http}, wifi_network_store::workflow::WifiChoice};
+    update_online::{Clock, Http}};
+#[cfg(not(feature = "multi-wifi"))]
+use newt_core::wifi_network_store::workflow::WifiChoice;
 use newt_hub_protocol::{Encoder, client::{self, Body, Challenge, Request, Service},
     crypto::{NetworkEntropy, RadioEntropy, TryCryptoRng, TryRng, hmac_sha256, sha256, wrap_public, xwing},
     device::{activation::{ACTIVATION_BYTES, Outcome, Refusal, Status}, credentials::{CollectionKeys, DeviceCredentials, DeviceSecrets, Origin}},
@@ -528,6 +530,11 @@ enum NetworkScreen<'a> {
     KeepCancellable(Notice),
 }
 
+// Selection already uses its one fallback and its entire manual budget.
+// A second selection could replay addressed work or extend the deadline.
+#[cfg(feature = "multi-wifi")]
+const RECONNECT_ATTEMPTS: usize = 1;
+#[cfg(not(feature = "multi-wifi"))]
 const RECONNECT_ATTEMPTS: usize = 3;
 const RECONNECT_BACKOFF_MS: u32 = 500;
 // Exceeds one 20 s `JOIN_TIMEOUT_MS` so a single DHCP/join timeout still gets
@@ -578,9 +585,17 @@ fn network_ui(
     sdk: &mut Sdk, events: &mut Events<'_, '_>, screen: NetworkScreen<'_>,
     work: &mut dyn FnMut(&mut Board<'_>, &mut crate::update_ui::Parts<'_, '_>, &mut Frame, &mut dyn OnlinePorts, &dyn Fn() -> Option<Interruption>, &HubDuty<'_>, &mut newt_native_storage::reading_state::StateFacts),
 ) -> SetupResult<()> {
+    #[cfg(feature = "multi-wifi")]
+    let networks = state.networks(&mut ui.bus.board, sdk);
+    #[cfg(not(feature = "multi-wifi"))]
     let mut network = WifiChoice::default();
+    #[cfg(not(feature = "multi-wifi"))]
     state.restore(&mut ui.bus.board, &mut network, Some(&mut view.password), sdk);
-    if !network.saved { return Err(NO_WIFI); }
+    #[cfg(feature = "multi-wifi")]
+    let configured = networks.count != 0;
+    #[cfg(not(feature = "multi-wifi"))]
+    let configured = network.saved;
+    if !configured { return Err(NO_WIFI); }
     // Keep one touch generation through association and the pass so Back
     // pressed while Wi-Fi joins is still valid when the pass checks it.
     let touch_first = newt_core::frame::INPUT_CAPS.touch_first();
@@ -604,8 +619,9 @@ fn network_ui(
     let hub_duty = HubDuty::new(floor.as_ref());
     let cancellable = matches!(screen, NetworkScreen::Cancellable(_) | NetworkScreen::FinishJoin(_));
     let private = newt_device_ui::update::update_frame_private(view);
-    let report = ui.with_parts(|board, parts| sdk.with_join(|ports| {
-        hub_entropy::join(&network, &mut view.password, ports, &mut |joined, duty| match duty {
+    let report = {
+        let mut duty = |board: &mut newt_c3_board::Board<'_>, parts: &mut crate::update_ui::Parts<'_, '_>,
+            facts: &mut newt_native_storage::reading_state::StateFacts, joined: &mut crate::update_native::JoinScope<'_>, duty| match duty {
             JoinDuty::Started => {}
             JoinDuty::Wait => {
                 app_power::delay_ms(10);
@@ -656,15 +672,25 @@ fn network_ui(
                     };
                     Some(if button == Button::Power as u8 { Interruption::Power } else { Interruption::Back })
                 };
-                work(board, parts, frame, joined, &cancelled, &hub_duty, state.hub_facts());
+                work(board, parts, frame, joined, &cancelled, &hub_duty, facts);
                 parts.restore_hub_touch(touch.into_inner());
                 #[cfg(feature = "hub-adoption-bench")]
                 parts.trace_hub_bench("setup-duty");
             }
-        })
-    }));
+        };
+        #[cfg(feature = "multi-wifi")]
+        let joined = networks.join_with_parts(ui, state, sdk, crate::update_radio::Caller::Hub(newt_core::wifi_network_select::Purpose::Manual), &mut duty);
+        #[cfg(not(feature = "multi-wifi"))]
+        let joined = ui.with_parts(|board, parts| sdk.with_join(|ports| {
+            hub_entropy::join(&network, &mut view.password, ports,
+                &mut |ports, step| duty(board, parts, &mut state.facts, ports, step))
+        }));
+        joined
+    };
     #[cfg(feature = "hub-adoption-bench")]
     ui.with_parts(|_, parts| parts.trace_hub_bench("setup-stopped"));
+    #[cfg(feature = "multi-wifi")]
+    if report.run.error != 0 { return Err(UNCONFIRMED); }
     if !report.run.off || sdk.flash_fenced_for_wifi() { return Err(UNCONFIRMED); }
     crate::update_network_clock::apply_hub(
         &mut ui.bus.board, &mut ui.bus.log, hub_duty.network_time(),

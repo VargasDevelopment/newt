@@ -375,7 +375,7 @@ pub(super) fn open_sealed_slot(
     });
 }
 
-pub(super) fn choice_matches(
+pub fn choice_matches(
     choice: &WifiChoice,
     report: &WifiSlotRestoreReport,
     ssid: &[u8],

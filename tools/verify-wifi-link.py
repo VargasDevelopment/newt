@@ -168,7 +168,7 @@ HUB_REQUIRED_SDK_CRYPTO = (
 )
 
 
-def rust_entries(reading_only=False, dev_add_books_sta=False, hub=False):
+def rust_entries(reading_only=False, dev_add_books_sta=False, hub=False, multi_wifi=False):
     """Concrete native SDK leaves used only by the separate Rust update boot.
 
     Keep these names explicit: a new caller or SDK route still needs review.
@@ -188,6 +188,9 @@ def rust_entries(reading_only=False, dev_add_books_sta=False, hub=False):
         "nh_http_status", "nh_http_read", "nh_http_complete", "nh_http_close", "nh_http_cleanup",
         "nh_socket_shutdown", "nh_socket_sem_deinit", "nh_tls_install", "nh_tls_restore",
     )
+    if multi_wifi:
+        leaves += ("newt_wifi_scan_observe", "newt_wifi_scan_begin", "newt_wifi_scan_status",
+                   "newt_wifi_scan_stop", "newt_wifi_scan_unobserve")
     entries = {name: {"callers": UPDATE, "range": None} for name in leaves}
     # These native functions register real callbacks into the SDK graph.
     for name in ("newt_wifi_join_register_wifi", "newt_wifi_join_register_ip", "nh_http_init"):
@@ -202,7 +205,7 @@ def rust_entries(reading_only=False, dev_add_books_sta=False, hub=False):
                  "newt_add_net_complete", "newt_add_net_next", "newt_add_net_header",
                  "newt_add_net_read", "newt_add_net_reply")
     if dev_add_books_sta:
-        add_books += ("newt_add_net_open_sta",)
+        add_books += ("newt_add_net_listen_sta", "newt_add_net_end_sta") if multi_wifi else ("newt_add_net_open_sta",)
     for name in add_books:
         entries[name] = {"callers": UPDATE, "range": None, "library": True}
     if hub:
@@ -434,10 +437,13 @@ def main() -> None:
     parser.add_argument("--rust-app", action="store_true", help="bind the separate Rust update boot and native SDK leaves")
     parser.add_argument("--reading-only", action="store_true", help="owner-approved Rust bench without Wi-Fi/OTA; require update entries absent")
     parser.add_argument("--hub", action="store_true", help="private Hub image; require and review its HTTPS leaves")
+    parser.add_argument("--multi-wifi", action="store_true", help="require bounded scan leaves on the opt-in Rust image")
     parser.add_argument("--dev-add-books-sta", action="store_true", help="allow dev-only Add books STA entry (never in release builds)")
     args = parser.parse_args()
     if (args.reading_only or args.dev_add_books_sta) and not args.rust_app:
         parser.error("--reading-only and --dev-add-books-sta require --rust-app")
+    if args.multi_wifi and (not args.rust_app or args.reading_only):
+        parser.error("--multi-wifi requires --rust-app, and no --reading-only")
     if args.hub and (not args.rust_app or args.reading_only):
         parser.error("--hub requires --rust-app, and no --reading-only")
     TOOLS = args.toolchain_bin
@@ -448,7 +454,7 @@ def main() -> None:
     nm_text = tool("nm", "-C", str(elf))
     image = Image(data, nm_text, disassembly, link_map.read_text(),
                   relocation_image(ROOT / args.relocations, data))
-    profile = rust_entries(args.reading_only, args.dev_add_books_sta, args.hub) if args.rust_app else (ENTRIES, UPDATE_ONLY, RUN)
+    profile = rust_entries(args.reading_only, args.dev_add_books_sta, args.hub, args.multi_wifi) if args.rust_app else (ENTRIES, UPDATE_ONLY, RUN)
     lent = range(image.symbol("_newt_wifi_start"), image.symbol("_newt_wifi_end"))
     chance = chance_words(image, lambda path: tool("readelf", "-rWS", str(ROOT / path)), ROOT, lent=lent)
     result = analyse(image, chance, *profile)

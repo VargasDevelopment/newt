@@ -240,6 +240,8 @@ def main() -> None:
         started_ns = time.time_ns()
     nvs_guard = [sys.executable, "-B", str(ROOT / "tools/verify-nvs-guard.py"), '--rust-app']
     wifi_link = [sys.executable, "-B", str(ROOT / "tools/verify-wifi-link.py"), '--rust-app', *(['--hub'] if hub else [])]
+    if "multi-wifi" in features:
+        wifi_link.append("--multi-wifi")
     next_boot = [sys.executable, "-B", str(ROOT / "tools/verify-next-boot.py")]
     if args.dev_usb_sd_maint:
         lane_build = Path(".pio") / lane / "build/newt_x3"

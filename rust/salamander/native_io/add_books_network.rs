@@ -60,6 +60,10 @@ unsafe extern "C" {
     fn newt_add_net_delete_loop(network: *mut c_void) -> bool;
     #[cfg(feature = "a4")]
     fn newt_add_net_release(network: *mut c_void, free_object: bool);
+    #[cfg(all(feature = "multi-wifi", feature = "dev-add-books-sta"))]
+    fn newt_add_net_listen_sta(join: *mut Join, ip: *mut u8, len: usize) -> *mut c_void;
+    #[cfg(all(feature = "multi-wifi", feature = "dev-add-books-sta"))]
+    fn newt_add_net_end_sta(network: *mut c_void);
     fn newt_add_net_next(network: *mut c_void) -> *mut c_void;
     fn newt_add_net_uri(req: *mut c_void) -> *const c_char;
     fn newt_add_net_post(req: *mut c_void) -> bool;
@@ -127,6 +131,22 @@ impl Network {
             )
         };
         open_result(raw, ready, init_failed)
+    }
+
+    /// Borrow only the HTTP listener. The enclosing join still owns the station.
+    #[cfg(all(feature = "multi-wifi", feature = "dev-add-books-sta"))]
+    pub fn with_listener(join: &mut Join, serve: impl FnOnce(&mut Self, &mut Join, &[u8])) {
+        let mut ip = [0; 24];
+        // SAFETY: live, writable outputs. The native call retains neither buffer.
+        let raw = unsafe { newt_add_net_listen_sta(join, ip.as_mut_ptr(), ip.len()) };
+        if let Some(handle) = NonNull::new(raw) {
+            if let Ok(address) = CStr::from_bytes_until_nul(&ip) {
+                serve(&mut Self(handle), join, address.to_bytes());
+            }
+            // SAFETY: the synchronous request loan ended above. Only sockets and
+            // the listener allocation belong to this handle.
+            unsafe { newt_add_net_end_sta(raw) };
+        }
     }
 
     pub fn next(&mut self) -> Option<Request<'_>> {

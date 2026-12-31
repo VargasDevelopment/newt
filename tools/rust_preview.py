@@ -219,7 +219,7 @@ def hub_manifest(workspace, env):
 def dependency_flags(a4, multi_wifi):
     flags = (*DEPENDENCY_FEATURES, *A4_DEPENDENCY_FEATURES) if a4 else DEPENDENCY_FEATURES
     if multi_wifi:
-        return (*flags, 'newt-device-ui/multi-wifi', 'newt-native-storage/multi-wifi')
+        return (*flags, 'newt-device-ui/multi-wifi', 'newt-native-storage/multi-wifi', 'newt-native-io/multi-wifi')
     return flags
 
 

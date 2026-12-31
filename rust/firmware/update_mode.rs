@@ -55,7 +55,12 @@ pub(crate) fn run_started(ui: &mut NetworkUi<'_, '_>, state: &mut State, view: &
     let mut installer = Installer::new();
     view.quick_start = request == UpdateModeRequest::QuickStartWifi;
     if update_runtime::needs_card_offers(request) { scan_offers(ui, view, card_ready); }
-    if !cfg!(feature = "multi-wifi") || request == UpdateModeRequest::Update {
+    #[cfg(feature = "multi-wifi")]
+    if request == UpdateModeRequest::Update {
+        view.saved.saved = state.networks(&mut ui.bus.board, sdk).count != 0;
+    }
+    #[cfg(not(feature = "multi-wifi"))]
+    {
         let report = state.restore(&mut ui.bus.board, &mut view.saved, None, sdk);
         let _ = writeln!(ui.bus.log, "Newt Wi-Fi network restore: record {}, network {}, key {}, opened {}",
             report.record as u8, u8::from(report.network), report.key as u8, u8::from(report.opened));

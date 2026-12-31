@@ -122,12 +122,12 @@ OBSERVE_SECRETS = (
 OBSERVE_SECRETS_MAIN = (
     "hub_sync.rs",
     """            #[cfg(feature = "a4")]
-            ExitMode::Visit(password) => {
+            ExitMode::Visit(password, ..) => {
                 let clean = clean && !http.kept();
                 http.with_frame(|frame| finish_visit(ui, Some(password), frame, sdk, events, clean, result))
             }""",
     """            #[cfg(feature = "a4")]
-            ExitMode::Visit(password) => {
+            ExitMode::Visit(password, ..) => {
                 let creds_dropped = credentials.is_err();
                 let _ = writeln!(ui.bus.log, "Fixture zeroize creds: creds_dropped={creds_dropped}");
                 let clean = clean && !http.kept();
@@ -164,7 +164,7 @@ OBSERVE_SCRUB_CALL = (
         finish_visit(ui, None, Some(logical), sdk, events, true, result)
     } else {
         let mut password = SecretBytes::<64>::empty();
-        let result = connect(ui, state, ExitMode::Visit(&mut password), logical, sdk, events);
+        let result = connect(ui, state, ExitMode::Visit(&mut password, #[cfg(feature = "multi-wifi")] trigger), logical, sdk, events);
         password.clear(&Wipe);
         result
     };
@@ -175,7 +175,7 @@ OBSERVE_SCRUB_CALL = (
         finish_visit(ui, None, Some(logical), sdk, events, true, result)
     } else {
         let mut password = SecretBytes::<64>::empty();
-        let result = connect(ui, state, ExitMode::Visit(&mut password), logical, sdk, events);
+        let result = connect(ui, state, ExitMode::Visit(&mut password, #[cfg(feature = "multi-wifi")] trigger), logical, sdk, events);
         password.clear(&Wipe);
         result
     };

@@ -210,7 +210,8 @@ unsafe fn run_update<'sdk, O: Online>(board: Board<'sdk>, pending: PendingInput<
             // here, not in run_started, to keep that frame off its stack.
             #[cfg(feature = "hub")]
             if request == UpdateModeRequest::HubSync {
-                crate::hub_sync::run(&mut ui, &mut state, view, logical, &mut sdk, &mut events);
+                crate::hub_sync::run(&mut ui, &mut state, view, logical, &mut sdk, &mut events,
+                    #[cfg(feature = "multi-wifi")] crate::hub_sync::Trigger::Manual);
             }
             #[cfg(feature = "hub")]
             if matches!(request, UpdateModeRequest::HubSetup | UpdateModeRequest::HubJoin) {

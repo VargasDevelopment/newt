@@ -217,6 +217,18 @@ static bool open_session_state(struct Join *join) {
     return true;
 }
 
+void *newt_add_net_listen_sta(struct Join *join, char *ip, size_t length) {
+    if (!open_session_state(join)) return NULL;
+    snprintf(ip, length, "192.0.2.1");
+    return &req;
+}
+
+void newt_add_net_end_sta(void *network) {
+    (void)network;
+    if (live) { preview_http_close(); live = false; }
+    freeze_refresh = scenario("idle");
+}
+
 void *newt_add_net_open(struct Join *join, bool *stuck) {
     if (open_session_state(join)) return &req;
     freeze_refresh = scenario("failed");
