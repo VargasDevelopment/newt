@@ -676,7 +676,7 @@ fn open_network(join: &mut http::Join) -> Result<Option<http::Network>, http::St
     unsafe { http::Network::open(join) }
 }
 
-#[cfg(all(not(feature = "a4"), feature = "dev-add-books-sta"))]
+#[cfg(all(not(feature = "a4"), feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
 #[inline(always)]
 fn open_network_sta(
     ssid: &[u8],
@@ -695,7 +695,7 @@ fn open_network_a4(join: &mut http::Join) -> http::OpenResult {
     unsafe { http::Network::open_a4(join) }
 }
 
-#[cfg(all(feature = "a4", feature = "dev-add-books-sta"))]
+#[cfg(all(feature = "a4", feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
 #[inline(always)]
 fn open_network_sta_a4(
     ssid: &[u8],

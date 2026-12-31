@@ -8,8 +8,10 @@ use newt_c3_board::Board;
 #[cfg(feature = "multi-wifi")]
 #[path = "update_state/multi.rs"]
 mod multi;
-use newt_core::wifi_network_store::{PLAIN_BYTES, workflow::{self, KeyRegion, NativeWipe,
-    Secret, WifiChangeReport, WifiChoice, WifiRestoreReport, Work}};
+use newt_core::wifi_network_store::{PLAIN_BYTES, workflow::{KeyRegion, NativeWipe,
+    Secret, WifiChangeReport, WifiChoice, Work}};
+#[cfg(not(feature = "multi-wifi"))]
+use newt_core::wifi_network_store::workflow::{self, WifiRestoreReport};
 use newt_native_storage::reading_state::StateFacts;
 
 /// Own the boot’s single storage context while the network pages are active.
@@ -35,6 +37,7 @@ impl State {
             |store| { clock.restore_preferences(store); !store.reading_state_unavailable() })
     }
 
+    #[cfg(not(feature = "multi-wifi"))]
     pub fn restore(&mut self, board: &mut Board<'_>, choice: &mut WifiChoice,
         password: Option<&mut dyn Secret<64>>, sdk: &crate::update_native::Sdk,
     ) -> WifiRestoreReport {

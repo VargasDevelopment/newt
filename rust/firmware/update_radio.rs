@@ -5,6 +5,11 @@
 use crate::{update_runtime::UpdateView, wifi_secrets::Wipe};
 use newt_core::wifi_network_store::workflow::NativeWipe;
 use newt_device_ui::update::{add_wifi_network, WifiScan};
+#[cfg(feature = "multi-wifi")]
+#[path = "update_radio/selection.rs"]
+mod selection;
+#[cfg(feature = "multi-wifi")]
+pub(crate) use selection::{Caller, Networks};
 #[path = "update_radio/join.rs"]
 mod join;
 pub use join::{JoinDuty, JoinPorts, WifiJoinReport, join_wifi_network, join_wifi_network_with, wifi_join_result};
@@ -39,6 +44,8 @@ pub trait Ports {
 /// off=true initially is the not-started case; after init only successful
 /// actual deinit establishes it and permits the flash fence to come down.
 pub struct WifiRun {
+    #[cfg(feature = "multi-wifi")]
+    window: Option<newt_core::wifi_network_select::Window>,
     #[cfg(feature = "a4")]
     audit: newt_c3_board::wifi_session::TeardownAudit,
     pub error: i32,
@@ -53,12 +60,21 @@ pub struct WifiRun {
 }
 impl WifiRun {
     fn new() -> Self {
-        Self { error: 0, off: true, start_ms: 0, stop_ms: 0, fenced_opens: 0, fenced_writes: 0,
+        Self {
+            #[cfg(feature = "multi-wifi")]
+            window: None,
+            error: 0, off: true, start_ms: 0, stop_ms: 0, fenced_opens: 0, fenced_writes: 0,
             #[cfg(feature = "a4")]
             audit: newt_c3_board::wifi_session::TeardownAudit::IDLE,
             event_loop: false, initialized: false, started: false }
     }
     fn ok(&mut self, step: i32) -> bool { if self.error == 0 { self.error = step; } step == 0 }
+    #[inline(always)]
+    fn in_time(&self, _ports: &impl Ports) -> bool {
+        #[cfg(feature = "multi-wifi")]
+        if let Some(window) = self.window { return window.remaining(_ports.millis()) != 0; }
+        true
+    }
     fn open(&mut self, ports: &mut impl Ports) {
         ports.fence_flash_for_wifi(true);
         ports.silence_wifi_log();
@@ -68,17 +84,18 @@ impl WifiRun {
     }
     fn start<P: Ports>(&mut self, ports: &mut P, mut config: Option<&mut dyn FnMut(&mut P) -> i32>) {
         let at = ports.millis();
+        if !self.in_time(ports) { return; }
         self.initialized = self.event_loop && self.ok(ports.init_station_without_nvs());
         #[cfg(feature = "a4")]
         if self.event_loop && !self.initialized {
             // Failed SDK initialization leaves partial ownership uncertain.
             self.audit.interrupted_dirty = true;
         }
-        if self.initialized { ports.enable_usb_bbpll(); }
-        self.started = self.initialized && self.ok(ports.set_storage_ram())
-            && self.ok(ports.set_station_mode())
-            && match config.as_mut() { Some(set) => self.ok(set(ports)), None => true }
-            && self.ok(ports.start_station());
+        if self.initialized && self.in_time(ports) { ports.enable_usb_bbpll(); }
+        self.started = self.initialized && self.in_time(ports) && self.ok(ports.set_storage_ram())
+            && self.in_time(ports) && self.ok(ports.set_station_mode())
+            && self.in_time(ports) && match config.as_mut() { Some(set) => self.ok(set(ports)), None => true }
+            && self.in_time(ports) && self.ok(ports.start_station());
         self.start_ms = ports.millis().wrapping_sub(at);
     }
     fn stop(&mut self, ports: &mut impl Ports) {

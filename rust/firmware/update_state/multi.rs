@@ -135,3 +135,66 @@ fn forget(card: &mut dyn WifiCardBackend, keys: &mut dyn MultiWifiKeyBackend, ci
     else if r.removed_mask != r.matched_mask { WifiCommit::Unconfirmed }
     else { WifiCommit::Saved }
 }
+
+use crate::update_radio::Networks;
+use newt_core::{wifi_network_select::Saved, wifi_network_store::multi::MAX_NETWORKS};
+
+impl State {
+    pub(crate) fn networks(&mut self, board: &mut Board<'_>, sdk: &mut Sdk) -> Networks {
+        use crate::update_radio::Ports;
+        const EMPTY: Saved = Saved { index: 0, ssid: [0; 32], ssid_len: 0, secured: false, conflicting: false };
+        let mut set = Networks { start_ms: sdk.millis(), session: 0, saved: [EMPTY; MAX_NETWORKS],
+            count: 0, nonces: [[0; 12]; MAX_NETWORKS], hint: None };
+        if sdk.flash_fenced_for_wifi() { return set; }
+        self.with_wifi(board, |card, keys, work| {
+            let Some(session) = card.card_session() else { return };
+            let inventory = scan_wifi_inventory(card, keys, &mut sdk.cipher(), &Scopes, &Wipe, work);
+            let hint = match load_wifi_hint(card) {
+                Load::Loaded(hint) => hint.target,
+                _ => None,
+            };
+            if !inventory.card_available || card.card_session() != Some(session) { return; }
+            set.session = session;
+            for entry in inventory.entries.iter().flatten() {
+                let index = entry.index();
+                let name = entry.ssid_bytes();
+                let secured = entry.security() == WifiSecurity::Secured;
+                // Never promote an open credential over a hidden or duplicate protected one.
+                if !secured && !inventory.is_readable() { continue; }
+                if entry.duplicate_conflict() || inventory.entries.iter().flatten()
+                    .any(|other| other.index() != index && other.ssid_bytes() == name) { continue; }
+                let member = &mut set.saved[set.count];
+                member.index = index.as_u8();
+                member.ssid[..name.len()].copy_from_slice(name);
+                member.ssid_len = name.len() as u8;
+                member.secured = secured;
+                set.nonces[index.as_usize()] = *entry.nonce();
+                if hint.is_some_and(|h| h.index == index && h.nonce == *entry.nonce()) {
+                    set.hint = Some(member.index);
+                }
+                set.count += 1;
+            }
+        });
+        set
+    }
+
+    pub(crate) fn open_network(&mut self, board: &mut Board<'_>, sdk: &Sdk, session: u64,
+        target: WifiHintTarget, member: &Saved, choice: &mut WifiChoice, password: &mut dyn Secret<64>,
+    ) -> bool {
+        self.with_wifi(board, |card, keys, work| {
+            if card.card_session() != Some(session) { return false; }
+            let report = restore_wifi_slot(card, keys, &mut sdk.cipher(), &Scopes, &Wipe,
+                target.index, choice, Some(password), work);
+            let security = if member.secured { WifiSecurity::Secured } else { WifiSecurity::Open };
+            card.card_session() == Some(session)
+                && choice_matches(choice, &report, &member.ssid[..usize::from(member.ssid_len)], security, &target.nonce)
+                && (!member.secured || password.size() >= 8)
+        })
+    }
+
+    pub(crate) fn remember_network(&mut self, board: &mut Board<'_>, session: u64, target: WifiHintTarget) {
+        self.with_wifi(board, |card, _, _| {
+            let _ = save_wifi_hint_in_session(card, session, target);
+        });
+    }
+}

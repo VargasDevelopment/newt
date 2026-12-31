@@ -40,7 +40,7 @@ default = ["rust-app", "dev-usb"]
 rust-app = ["newt-c3-board/rust-app"]
 # The first bench image is reading-only by owner decision.
 wifi-update = []
-multi-wifi = ["wifi-update", "newt-core/multi-wifi", "newt-native-storage/multi-wifi", "newt-device-ui/multi-wifi"]
+multi-wifi = ["wifi-update", "newt-native-io/multi-wifi", "newt-core/multi-wifi", "newt-native-storage/multi-wifi", "newt-device-ui/multi-wifi"]
 # The private Hub network boot over the Wi-Fi update boot; never shippable.
 # Before any Hub image ships: route SHA-256 and AES through a port to
 # mbedTLS's hardware implementations, behind the SDK-isolation boundary

@@ -87,6 +87,8 @@ def main() -> None:
     nvs_guard = [sys.executable, "-B", str(ROOT / "tools/verify-nvs-guard.py"), "--rust-app"]
     wifi_link = [sys.executable, "-B", str(ROOT / "tools/verify-wifi-link.py"),
                  "--rust-app", "--dev-add-books-sta"]
+    if "multi-wifi" in STA_FEATURES:
+        wifi_link.append("--multi-wifi")
     next_boot = [sys.executable, "-B", str(ROOT / "tools/verify-next-boot.py")]
 
     with native_toolchain.quiescent(ROOT):

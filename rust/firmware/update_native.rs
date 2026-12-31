@@ -70,6 +70,8 @@ impl Sdk {
                     token,
                     clock,
                     state: 0,
+                    #[cfg(feature = "multi-wifi")]
+                    window: None,
                     #[cfg(feature = "hub")]
                     power_save_off: None,
                 };
@@ -134,13 +136,14 @@ macro_rules! impl_station_ports {
     };
 }
 
-impl_station_ports!(Sdk => self, self.clock, {
-    // SAFETY: sole update-boot SDK lease; one synchronous SDK step.
+fn delete_loop() -> i32 {
+    // SAFETY: only the sole SDK lease or its exclusive join scope deletes the loop.
     unsafe { wifi_station::delete_loop() }
-});
+}
+impl_station_ports!(Sdk => self, self.clock, delete_loop());
 impl_station_ports!(JoinScope<'_> => self, self.clock, {
-    // SAFETY: sole update-boot SDK lease; deleting the loop removes its handlers.
-    let result = unsafe { wifi_station::delete_loop() };
+    // Deleting the loop removes its handlers.
+    let result = delete_loop();
     if result == 0 {
         self.state &= !(WIFI_REG | IP_REG);
     }
@@ -198,6 +201,8 @@ const STATION_CREATED: u8 = 1 << 2;
 pub(crate) struct JoinScope<'scope> {
     token: JoinToken<'scope>,
     clock: MonotonicClock,
+    #[cfg(feature = "multi-wifi")]
+    pub(crate) window: Option<newt_core::wifi_network_select::Window>,
     state: u8,
     #[cfg(feature = "hub")]
     power_save_off: Option<i32>,
@@ -206,6 +211,8 @@ pub(crate) struct JoinScope<'scope> {
 impl JoinPorts for JoinScope<'_> {
     #[cfg(feature = "a4")]
     status_call!(clear_driver_config, wifi_station::clear_config);
+    #[cfg(feature = "multi-wifi")]
+    fn window(&self) -> Option<newt_core::wifi_network_select::Window> { self.window }
     status_call!(netif_init, wifi_station::netif_init);
     status_call!(connect_station, wifi_station::connect);
     status_call!(disconnect_station, wifi_station::disconnect);
@@ -326,5 +333,25 @@ impl Drop for JoinScope<'_> {
         if left & IP_REG != 0 {
             crate::stop();
         }
+    }
+}
+
+#[cfg(feature = "multi-wifi")]
+impl Sdk {
+    pub(crate) fn scan_candidates(&mut self, window: newt_core::wifi_network_select::Window,
+        candidates: &mut newt_core::wifi_network_select::Candidates<'_>,
+    ) -> Result<(), newt_core::wifi_network_select::Failure> {
+        use newt_core::wifi_network_select::Failure;
+        use wifi_station::ScanError;
+        // SAFETY: selection holds the sole running station, loop and flash fence.
+        // The observer only updates the bounded set of non-secret candidates.
+        unsafe { wifi_station::scan_bounded(window, || false, |name, rssi, secured| {
+            candidates.observe(name, rssi, secured);
+        }) }.map_err(|error| match error {
+            ScanError::Cancelled => Failure::Cancelled,
+            ScanError::Timeout => Failure::Timeout,
+            ScanError::Driver => Failure::Driver,
+            ScanError::Cleanup => Failure::Teardown,
+        })
     }
 }

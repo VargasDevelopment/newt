@@ -95,26 +95,32 @@ pub(crate) fn run(ui: &mut ModeUi<'_>, frame: &mut Frame, events: &mut Events<'_
 ) -> ! {
     ui.begin_modality();
     let mounted = ui.bus.board.mount_add_books_card().is_ok();
-    #[cfg(feature = "dev-add-books-sta")]
+    #[cfg(all(feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
     let mut choice = newt_core::wifi_network_store::workflow::WifiChoice::default();
-    #[cfg(feature = "dev-add-books-sta")]
+    #[cfg(all(feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
     let mut password = crate::wifi_secrets::SecretBytes::<64>::empty();
     if mounted {
         // This borrows the existing mount so restoring the clock never
         // prepares folders before a transfer.
         state.restore_clock(&mut ui.bus.board, &mut ui.clock);
-        #[cfg(feature = "dev-add-books-sta")]
+        #[cfg(all(feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
         state.restore(&mut ui.bus.board, &mut choice, Some(&mut password), sdk);
     }
     ui.begin_clock();
     let healthy = mounted && check_card();
     let powered = healthy && power_ready(&mut ui.bus.board.hardware_reader());
-    #[cfg(feature = "dev-add-books-sta")]
+    #[cfg(all(feature = "dev-add-books-sta", feature = "multi-wifi"))]
+    let ip_buf = [0u8; 24];
+    #[cfg(all(feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
     let mut ip_buf = [0u8; 24];
     let mut join = http::Join::EMPTY;
-    #[cfg(not(feature = "dev-add-books-sta"))]
+    #[cfg(all(feature = "dev-add-books-sta", feature = "multi-wifi"))]
+    if powered && let Some(home) = saved_visit(ui, frame, events, state, sdk) {
+        restart(home, &mut ui.bus.board)
+    }
+    #[cfg(any(not(feature = "dev-add-books-sta"), feature = "multi-wifi"))]
     let session = if powered { super::open_network(&mut join) } else { Ok(None) };
-    #[cfg(feature = "dev-add-books-sta")]
+    #[cfg(all(feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
     let session = if powered {
         let opened = if choice.saved {
             let ssid = CStr::from_bytes_until_nul(&choice.name).map_or(b"".as_slice(), CStr::to_bytes);
@@ -185,23 +191,30 @@ pub(crate) fn run_visit(ui: &mut NetworkUi<'_, '_>, frame: &mut Frame, events: &
 ) -> crate::update_mode::Destination {
     // NetworkUi::visit already mounted the card and restored clock choices.
     let mounted = ui.bus.board.sd_mounted();
-    #[cfg(feature = "dev-add-books-sta")]
+    #[cfg(all(feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
     let mut choice = newt_core::wifi_network_store::workflow::WifiChoice::default();
-    #[cfg(feature = "dev-add-books-sta")]
+    #[cfg(all(feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
     let mut password = crate::wifi_secrets::SecretBytes::<64>::empty();
-    #[cfg(feature = "dev-add-books-sta")]
+    #[cfg(all(feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
     if mounted {
         state.restore(&mut ui.bus.board, &mut choice, Some(&mut password), sdk);
     }
     let healthy = mounted && check_card();
     let powered = healthy && ui.read_battery_percent().is_some_and(|percentage| percentage >= START_CHARGE);
-    #[cfg(feature = "dev-add-books-sta")]
+    #[cfg(all(feature = "dev-add-books-sta", feature = "multi-wifi"))]
+    let ip_buf = [0u8; 24];
+    #[cfg(all(feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
     let mut ip_buf = [0u8; 24];
     let mut join = http::Join::EMPTY;
     let opened = if powered {
-        #[cfg(not(feature = "dev-add-books-sta"))]
+        #[cfg(all(feature = "dev-add-books-sta", feature = "multi-wifi"))]
+        if let Some(home) = saved_visit(ui, frame, events, state, sdk) {
+            drain_inputs(ui, events);
+            return if home { crate::update_mode::Destination::Home } else { crate::update_mode::Destination::Books };
+        }
+        #[cfg(any(not(feature = "dev-add-books-sta"), feature = "multi-wifi"))]
         let result = super::open_network_a4(&mut join);
-        #[cfg(feature = "dev-add-books-sta")]
+        #[cfg(all(feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
         let result = {
             let opened = if choice.saved {
                 let ssid = CStr::from_bytes_until_nul(&choice.name).map_or(b"".as_slice(), CStr::to_bytes);
@@ -231,7 +244,7 @@ pub(crate) fn run_visit(ui: &mut NetworkUi<'_, '_>, frame: &mut Frame, events: &
             }
         }
     } else {
-        #[cfg(feature = "dev-add-books-sta")]
+        #[cfg(all(feature = "dev-add-books-sta", not(feature = "multi-wifi")))]
         newt_core::wifi_network_store::workflow::Secret::clear(&mut password, &Wipe);
         None
     };
@@ -356,4 +369,68 @@ fn restart(home_requested: bool, board: &mut Board<'_>) -> ! {
     }
     board.restart();
     crate::app_power::stop()
+}
+
+/// Only the dev STA build serves on a saved LAN. No saved network keeps the
+/// existing SoftAP path. An addressed listener failure never triggers a retry.
+#[cfg(all(feature = "dev-add-books-sta", feature = "multi-wifi"))]
+fn saved_visit(ui: &mut crate::update_ui::NetworkUi<'_, '_>, frame: &mut Frame,
+    events: &mut Events<'_, '_>, state: &mut crate::update_state::State,
+    sdk: &mut crate::update_native::Sdk,
+) -> Option<bool> {
+    use crate::update_radio::{Caller, JoinDuty};
+    let networks = state.networks(&mut ui.bus.board, sdk);
+    if networks.count == 0 { return None; }
+    let mut join = http::Join::EMPTY;
+    let mut result = None;
+    let mut home = false;
+    #[cfg(feature = "a4")]
+    let mut clean = true;
+    #[cfg(not(feature = "a4"))]
+    let clean = true;
+    let report = networks.join(ui, state, sdk, Caller::Manual, &mut |ui, _, _, duty| match duty {
+        #[cfg(feature = "hub")]
+        JoinDuty::Started => {}
+        JoinDuty::Wait => crate::app_power::delay_ms(10),
+        JoinDuty::Online => Network::with_listener(&mut join, |network, join, ip| {
+            let _ = writeln!(ui.bus.log, "ADD_BOOKS_STA ip={}", core::str::from_utf8(ip).unwrap_or(""));
+            let Some(mut session) = newt_sdk_heap::Fixed::try_new_with(|| Session::new(ip)) else { return };
+            sweep_incoming();
+            let last_activity = ui.bus.board.millis();
+            let mut panel = Panel { ui, frame, events, join, last_activity, exit: false, confirming: false,
+                home_requested: Default::default(), last_battery_poll: last_activity, low_battery: false,
+                #[cfg(feature = "a4")] shown_join_battery: (false, 0),
+                #[cfg(feature = "a4")] paint_failed: false };
+            let idle = serve_session(network, &mut session, &mut panel);
+            session.wipe_token();
+            home = panel.home_requested();
+            #[cfg(feature = "a4")]
+            { clean = !panel.paint_failed; }
+            result = Some((session, idle));
+        }),
+    });
+    wipe_join(&mut join);
+    frame.fill(0);
+    if !clean || !sdk.finished(&report.run, true) || report.run.error != 0 {
+        restart(home, &mut ui.bus.board)
+    }
+    ui.bus.board.unmount_add_books_card();
+    if !home {
+        let last_activity = ui.bus.board.millis();
+        let mut panel = Panel { ui, frame, events, join: &mut join, last_activity, exit: false, confirming: false,
+            home_requested: Default::default(), last_battery_poll: last_activity, low_battery: false,
+            #[cfg(feature = "a4")] shown_join_battery: (false, 0),
+            #[cfg(feature = "a4")] paint_failed: false };
+        if let Some((session, idle)) = result {
+            panel.show(&Screen::Results { attempts: &session.attempts[..session.count], idle }, false, TouchContinuity::Retire);
+            wait_for_books(&mut panel, idle);
+        } else {
+            panel.show(&Screen::NoNetwork, false, TouchContinuity::Retire);
+            crate::app_power::delay_ms(5000);
+        }
+        home = panel.home_requested();
+        #[cfg(feature = "a4")]
+        if panel.paint_failed { restart(home, &mut panel.ui.bus.board) }
+    }
+    Some(home)
 }

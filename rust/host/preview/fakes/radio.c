@@ -7,6 +7,8 @@
  *   wifi.scan      failed | none: the first scan's outcome (later ones hear)
  *   wifi.join      connected (default) | wrong-password | not-found |
  *                  no-address | timeout | failed
+ *   wifi.join.<name> overrides wifi.join for that synthetic SSID
+ *   wifi.attempts  1 records scan/join timing and power-save calls
  * freeze points: wifi.scan (the Scanning page), wifi.join (Joining). */
 #include "fixture.h"
 #include <stdint.h>
@@ -14,10 +16,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern uint32_t nb_millis(void);
 static uint8_t fenced, logs_silenced, wifi_started;
 static unsigned scans, ps_off_calls, joins;
 static struct { char name[33]; int32_t rssi; uint8_t open; } heard[16];
 static unsigned heard_count, heard_next;
+
+static void attempt(const char *step, const char *name) {
+    if (!preview_conf_is("wifi.attempts", "1")) return;
+    FILE *file = fopen(preview_path("wifi-attempts.txt"), "a");
+    if (!file) abort();
+    fprintf(file, "%u %u %s %s\n", nb_millis(), ps_off_calls, step, name);
+    fclose(file);
+}
 
 void newt_wifi_fence(uint8_t raised) { fenced = raised || preview_conf_is("wifi.fail", "fence"); }
 uint8_t newt_wifi_fenced(void) { return fenced; }
@@ -57,6 +68,7 @@ int32_t nb_wifi_power_save_off(void) {
 /* ESP_FAIL: the SDK's blocking scan could not run. */
 int32_t newt_wifi_scan(void) {
     preview_freeze_at("wifi.scan");
+    attempt("scan", "-");
     scans++;
     heard_count = heard_next = 0;
     if (scans == 1 && preview_conf_is("wifi.scan", "failed")) return -1;
@@ -135,7 +147,7 @@ int32_t newt_wifi_gcm_open(const uint8_t *key, const uint8_t *nonce, const uint8
 }
 
 /* One join scope; the payload is this static, as wifi.cpp's stack object. */
-static struct { uint8_t station, connected, addressed; uint16_t reason; } join;
+static struct { char name[33]; uint8_t station, connected, addressed; uint16_t reason; } join;
 void newt_wifi_with_join(void *context, void (*callback)(void *, void *)) {
     memset(&join, 0, sizeof join);
     callback(context, &join);
@@ -146,7 +158,8 @@ uint8_t newt_wifi_join_station(void *scope) { (void)scope; join.station = 1; ret
 int32_t newt_wifi_join_register_wifi(void *scope) { (void)scope; return 0; }
 int32_t newt_wifi_join_register_ip(void *scope) { (void)scope; return 0; }
 void newt_wifi_join_prepare(void *scope, const uint8_t *name, const uint8_t *password, size_t size) {
-    (void)scope; (void)name; (void)password; (void)size;
+    (void)scope; (void)password; (void)size;
+    memcpy(join.name, name, sizeof join.name);
 }
 int32_t newt_wifi_join_set_config(void *scope) {
     (void)scope;
@@ -158,6 +171,7 @@ void newt_wifi_join_wipe_config(void *scope) { (void)scope; }
  * (wrong password), 201 NO_AP_FOUND, 2 AUTH_EXPIRE (other failure). A timeout
  * never addresses, so the firmware waits out its own 20 s on the host clock. */
 int32_t newt_wifi_connect(void) {
+    attempt("join", join.name);
     joins++;
     if (preview_conf_is("wifi.trace_ps", "1")) {
         FILE *f = fopen(preview_path("wifi-ps.txt"), "w");
@@ -171,7 +185,10 @@ int32_t newt_wifi_connect(void) {
         else join.reason = 2;
         return 0;
     }
-    const char *outcome = preview_conf("wifi.join");
+    char key[sizeof "wifi.join." + 32];
+    snprintf(key, sizeof key, "wifi.join.%s", join.name);
+    const char *outcome = preview_conf(key);
+    if (!outcome) outcome = preview_conf("wifi.join");
     if (!outcome || strcmp(outcome, "connected") == 0) { join.connected = join.addressed = 1; }
     else if (strcmp(outcome, "wrong-password") == 0) join.reason = 15;
     else if (strcmp(outcome, "not-found") == 0) join.reason = 201;
@@ -183,6 +200,7 @@ uint8_t newt_wifi_join_addressed(void *scope) { (void)scope; return join.address
 uint16_t newt_wifi_join_reason(void *scope) { (void)scope; return join.reason; }
 uint8_t newt_wifi_join_connected(void *scope) { (void)scope; return join.connected; }
 int32_t newt_wifi_disconnect(void) {
+    attempt("disconnect", join.name);
     join.connected = join.addressed = 0;
     return preview_conf_is("wifi.fail", "disconnect") ? -1 : 0;
 }

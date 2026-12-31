@@ -12,6 +12,7 @@ path = "lib.rs"
 [features]
 a4 = []
 dev-add-books-sta = []
+multi-wifi = []
 # Private Hub images only: the boot remembers a card close that failed.
 hub = ["dep:newt-hub-mark", "newt-native-storage/hub"]
 
