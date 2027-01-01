@@ -58,11 +58,14 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
             let mut history = CrossInkHistory::default();
             let imported = load_stats_imports(stats.store(), &mut copy, &mut history);
             if imported.revision(ledger, &history) != visit.snapshot_rev() { return None; }
-            #[cfg_attr(not(feature = "hub"), allow(unused_variables))]
-            let (loan, rest) = logical.split_first_chunk_mut::<BOOK_LOAN>()?;
+            #[cfg(not(feature = "hub"))]
+            let mut scan = BookScan::new(logical.first_chunk_mut::<BOOK_LOAN>()?);
             #[cfg(feature = "hub")]
-            let mut peers = peers.map(|(used, mine)| PeerBooks { books: Books { parts: rest.as_chunks_mut().0, used }, mine });
-            let mut scan = BookScan::new(loan);
+            let (mut scan, mut peers) = {
+                let (loan, rest) = logical.split_first_chunk_mut::<BOOK_LOAN>()?;
+                let peers = peers.map(|(used, mine)| PeerBooks { books: Books { parts: rest.as_chunks_mut().0, used }, mine });
+                (BookScan::new(loan), peers)
+            };
             // CrossPoint keeps no books, so only CrossInk's copy makes books partial.
             scan.prepare(visit, ledger, imported.cross_ink == ArchiveStatus::Absent, &mut |m, out| {
                 if pending() { ArchiveStatus::Unavailable } else { saved.months.load(&mut stats, m, out) }
