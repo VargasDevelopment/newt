@@ -7,7 +7,7 @@ use newt_hub_protocol::device::activation::{
     Activation, ACTIVATION_BYTES, ForgetReport, ForgetRole, Journal, JournalLoad, MAX_JOURNAL,
     Radio, Refusal, Saved, SealingKey, Status, decode_status,
 };
-use crate::{Directory, Error, Kind, Native, Result as StorageResult, hub_stats::months};
+use crate::{Directory, Error, Kind, Native, Result as StorageResult, hub_stats::{books, months}};
 
 /// The reader confirmed the warning that Forget can leave the Hub without a main Newt.
 #[derive(Debug)]
@@ -60,7 +60,7 @@ pub fn roster(_: Off, read: Read, warned: Option<&Warned>) -> Option<Forget> {
     }
 }
 
-/// Remove the Hub's book records and the other Newts' months. Only book
+/// Remove the Hub's book records and what the other Newts read. Only book
 /// records live in their namespace. Reopen the listing after every removal so
 /// the card's directory cursor cannot skip an entry.
 pub fn books(_: &Off, native: &mut (impl Native + Directory), state: &str) -> StorageResult<()> {
@@ -73,9 +73,12 @@ pub fn books(_: &Off, native: &mut (impl Native + Directory), state: &str) -> St
     while next_book(native, state, path, offset)? {
         remove(native, path)?;
     }
-    let months = path.get_mut(..offset + months::FILE.len()).ok_or(Error::Other)?;
-    months[offset..].copy_from_slice(months::FILE.as_bytes());
-    remove(native, months)
+    for file in [months::FILE.name, books::FILE.name] {
+        let copy = path.get_mut(..offset + file.len()).ok_or(Error::Other)?;
+        copy[offset..].copy_from_slice(file.as_bytes());
+        remove(native, copy)?;
+    }
+    Ok(())
 }
 
 fn remove(native: &mut impl Native, path: &[u8]) -> StorageResult<()> {

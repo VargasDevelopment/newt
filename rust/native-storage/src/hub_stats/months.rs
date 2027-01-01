@@ -10,20 +10,26 @@ use newt_core::{
 };
 use newt_sdk_heap::{lent_size, with_lent};
 
-pub const FILE: &str = "newt-hub.nhh";
+/// A file of pages and its barrier sector.
+pub struct Pages {
+    pub name: &'static str,
+    pub pages: usize,
+}
+
+pub const FILE: Pages = Pages { name: "newt-hub.nhh", pages: CHUNKS as usize + 1 };
 const _: () = assert!(PAGE == SECTOR);
 
 #[inline(never)]
-fn file<'a, N: Native>(native: &'a mut N, facts: &'a mut StateFacts) -> Option<CardFile<'a, N>> {
-    CardFile::new(native, facts, FIRMWARE_STATE, format_args!("{FILE}"), (usize::from(CHUNKS) + 2) * SECTOR)
+fn file<'a, N: Native>(native: &'a mut N, facts: &'a mut StateFacts, which: &Pages) -> Option<CardFile<'a, N>> {
+    CardFile::new(native, facts, FIRMWARE_STATE, format_args!("{}", which.name), (which.pages + 1) * SECTOR)
 }
 
-/// Read `page` into `buffer` and return its signature when undamaged.
+/// Read `page` of `which` into `buffer` and return its signature when undamaged.
 #[inline(never)]
 pub(crate) fn read_page<N: Native>(
-    native: &mut N, facts: &mut StateFacts, page: u8, buffer: &mut [u8; PAGE],
+    native: &mut N, facts: &mut StateFacts, which: &Pages, page: u8, buffer: &mut [u8; PAGE],
 ) -> Option<u32> {
-    let mut file = file(native, facts)?;
+    let mut file = file(native, facts, which)?;
     (file.begin(true) == FileOpen::Ready && file.read(u32::from(page) * PAGE as u32, buffer))
         .then(|| signature(buffer))
         .flatten()
@@ -33,18 +39,19 @@ pub(crate) fn read_page<N: Native>(
 pub(crate) fn holds<N: Native>(
     native: &mut N, facts: &mut StateFacts, page: u8, made_from: u32, buffer: &mut [u8; PAGE],
 ) -> bool {
-    read_page(native, facts, page, buffer) == Some(made_from)
+    read_page(native, facts, &FILE, page, buffer) == Some(made_from)
 }
 
 /// Replace one page. The first goes last: until then its signature does not
 /// match the others, and a cut leaves this card's own reading alone on screen.
 #[inline(never)]
 pub(crate) fn store<N: Native>(
-    native: &mut N, facts: &mut StateFacts, page: u8, made_from: u32, bytes: &mut [u8; PAGE], zeros: &mut [u8; PAGE],
+    native: &mut N, facts: &mut StateFacts, which: &Pages, page: u8, made_from: u32,
+    bytes: &mut [u8; PAGE], zeros: &mut [u8; PAGE],
 ) -> Option<()> {
     seal(bytes, made_from);
     zeros.fill(0);
-    let mut file = file(native, facts)?;
+    let mut file = file(native, facts, which)?;
     (file.begin(false) == FileOpen::Ready && file.make(zeros)
         && file.write(u32::from(page) * PAGE as u32, bytes) && file.commit()).then_some(())
 }
@@ -52,7 +59,7 @@ pub(crate) fn store<N: Native>(
 /// This card's own origin. Out of line, and in lent memory, so the lineage is
 /// never on the stack beside a `CardFile`.
 #[inline(never)]
-fn local_origin<N: Native>(native: &mut N, facts: &mut StateFacts, scratch: &mut [u8]) -> Option<Origin> {
+pub(super) fn local_origin<N: Native>(native: &mut N, facts: &mut StateFacts, scratch: &mut [u8]) -> Option<Origin> {
     let (slot, work) = scratch.split_first_chunk_mut::<{ lent_size::<Lineage>() }>()?;
     with_lent::<Lineage, _>(slot, |lineage| {
         load_in(native, facts, work, lineage).ok()?;
@@ -64,8 +71,8 @@ fn local_origin<N: Native>(native: &mut N, facts: &mut StateFacts, scratch: &mut
 /// beside another local history stays out: the two could hold the same reading.
 #[inline(never)]
 pub fn load<N: Native>(native: &mut N, facts: &mut StateFacts, out: &mut [u8]) {
-    let Some(origin) = local_origin(native, facts, out) else { return; };
-    let Some(mut file) = file(native, facts) else { return; };
+    let Some(ref origin) = local_origin(native, facts, out) else { return; };
+    let Some(mut file) = file(native, facts, &FILE) else { return; };
     if file.begin(true) != FileOpen::Ready { return; }
     let Some((first, rest)) = out.split_first_chunk_mut() else { return; };
     if !file.read(0, first) || !beside(first, origin) {

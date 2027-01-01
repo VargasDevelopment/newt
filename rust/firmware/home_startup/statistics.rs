@@ -118,6 +118,17 @@ impl<L: Write, N: nvs::Native> HomeRuntime<'_, L, N, FirmwareCard> {
         }
     }
 
+    /// Read what the other Newts say of books into `out`: how many parts, and
+    /// the mark of this card's own origin.
+    #[cfg(feature = "hub")]
+    #[inline(never)]
+    fn load_peer_books(&mut self, out: &mut [u8]) -> Option<(usize, u32)> {
+        let settled = !self.facts.barrier_owed();
+        settled.then(|| self.with_sync_stats(|port, facts, collection, _, _| {
+            newt_native_storage::hub_stats::books::load(port, facts, collection, out)
+        })).flatten()
+    }
+
     #[inline(never)]
     pub(crate) fn with_history_store(&mut self, read: &mut dyn for<'s, 'io> FnMut(
         &mut ReadingStateRouter<'s, NvsBlobBackend<'s, N>, OsNative<'io>,
@@ -303,7 +314,11 @@ fn read_history<B: StatsBackend>(
                     }
                     visit.note_future_activity(summary.future_activity_seen);
                     visit.set_accounting_verified(summary.accounting_verified);
-                    visit.offer_books(ledger.leased() || ledger.total_seconds() != 0);
+                    let read = ledger.leased() || ledger.total_seconds() != 0;
+                    // Reading without a day has sessions alone.
+                    #[cfg(feature = "hub")]
+                    let read = read || ledger.total_sessions() != 0;
+                    visit.offer_books(read);
                     if let Some(BookResult::Summary(s)) = books {
                         summary.unfinished = s.count;
                     }

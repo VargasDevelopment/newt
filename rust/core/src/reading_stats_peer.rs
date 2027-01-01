@@ -46,7 +46,9 @@ const COLLECTION: usize = 16;
 const IMPORTED: usize = 48;
 const ORIGIN: usize = IMPORTED + IMPORT;
 const BUCKETS: usize = ORIGIN + 16;
-const _: () = assert!(BODY + CHUNK_MONTHS * MONTH_WIRE <= CHECK && BUCKETS + IMPORT_BUCKETS <= CHECK);
+// Zeros from older firmware: no books.
+const BOOKS: usize = BUCKETS + IMPORT_BUCKETS;
+const _: () = assert!(BODY + CHUNK_MONTHS * MONTH_WIRE <= CHECK && BOOKS + size_of::<BookCopy>() <= CHECK);
 
 /// The chunk holding `month`. None: no month, or past the last chunk.
 pub fn chunk_of(month: u16) -> Option<u8> {
@@ -306,12 +308,24 @@ pub fn cached_buckets(page: &[u8; PAGE], import: &[u8], tag: u32) -> Option<Impo
     ImportBuckets::decode(&page[BUCKETS..], import).filter(|b| b.tag(import) == tag)
 }
 
+/// Which copy of the shared book table goes with these pages: the table's
+/// digest, the ledger that its rows of this card were read beside, and the
+/// mark of this card's origin.
+pub type BookCopy = [u32; 3];
+
+/// The book copy beside `origin` in an undamaged first page.
+#[inline(never)]
+pub fn books(page: &[u8; PAGE], collection: &[u8; 32], origin: &Origin) -> Option<BookCopy> {
+    (page[BODY..8] == MAGIC && page[COLLECTION..IMPORTED] == *collection && beside(page, origin))
+        .then(|| core::array::from_fn(|i| get32(page, BOOKS + 4 * i)))
+}
+
 /// Fill the first page, beside the history of `origin` and before `chunks` more whose signatures [`chain`] to
 /// `whole`. Returns its own signature.
 #[inline(never)]
 pub fn put_counts(
     page: &mut [u8; PAGE], collection: &[u8; 32], origin: Origin, chunks: u8, whole: u32,
-    sessions: u32, finished: i32, import: &[u8], buckets: Option<&ImportBuckets>,
+    sessions: u32, finished: i32, import: &[u8], buckets: Option<&ImportBuckets>, books: BookCopy,
 ) -> u32 {
     page.fill(0);
     page[BODY..8].copy_from_slice(&MAGIC);
@@ -325,6 +339,7 @@ pub fn put_counts(
     if let Some(buckets) = buckets {
         buckets.encode(&mut page[BUCKETS..]);
     }
+    for (i, value) in books.into_iter().enumerate() { put32(page, BOOKS + 4 * i, value); }
     chain(whole, crc32(&page[BODY..CHECK]))
 }
 
@@ -348,7 +363,7 @@ pub fn signature(page: &[u8; PAGE]) -> Option<u32> {
 
 /// Whether the pages were made beside the history of `origin`. Beside any
 /// other, what they leave out as already held may not be there, or be more.
-pub fn beside(page: &[u8; PAGE], origin: Origin) -> bool {
+pub fn beside(page: &[u8; PAGE], origin: &Origin) -> bool {
     page[ORIGIN..][..16] == *origin.bytes()
 }
 

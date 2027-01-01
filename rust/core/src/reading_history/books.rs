@@ -8,10 +8,12 @@ use super::{
 };
 use crate::{
     book_days::{BOOK_BLOCK_DAYS, BookDayBlock, BookDays, book_block},
-    reading_stats::{BookFacts, BookFinish, CROSS_INK_FINISHED, DAY_UNSET, FIRST_MONTH,
+    reading_stats::{BookFacts, BookFinish, CROSS_INK_FINISHED, DAY_UNDATED, DAY_UNSET, FIRST_MONTH,
         StatsDigest, StatsLedger, StatsMonth, book_finish, counts_finished},
     reading_stats_store::StatsLoad,
 };
+#[cfg(feature = "hub")]
+use crate::reading_stats::books::PeerBooks;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Lookup {
@@ -235,7 +237,8 @@ impl<'a> BookScan<'a> {
         let last = CivilDate::from_day(facts.last_day);
         let status = book_finish(facts);
         if self.view == HistoryView::AllTime {
-            if first.is_some_and(|d| d.day() <= self.today) && status == BookFinish::No
+            // Reading before the clock was set began the book too.
+            if (first.is_some_and(|d| d.day() <= self.today) || facts.first_day == DAY_UNDATED) && status == BookFinish::No
                 && facts.flags & CROSS_INK_FINISHED == 0 {
                 self.summary.count = self.summary.count.saturating_add(1);
             }
@@ -399,6 +402,42 @@ impl<'a> BookScan<'a> {
         self.placed = false;
         self.exact = false;
     }
+
+    /// [`Self::facts`] with what the other Newts say of the book.
+    #[cfg(feature = "hub")]
+    #[inline(never)]
+    pub fn shared_facts(&mut self, peers: &mut Option<PeerBooks<'_>>, digest: &StatsDigest, facts: &mut BookFacts) -> Option<BookSpan> {
+        // All that a join can change.
+        let told = |facts: &BookFacts| (u32::from(facts.first_day) << 16 | u32::from(facts.end_day),
+            u32::from(facts.manual_finish_day) << 16 | u32::from(facts.flags));
+        let own = told(facts);
+        let elsewhere = peers.as_mut().is_some_and(|peers| peers.books.join(peers.mine, digest, facts));
+        if told(facts) != own { self.unproved(); }
+        let span = self.facts(digest, facts);
+        self.finished_elsewhere(elsewhere);
+        span
+    }
+
+    /// The books this card has never read. They have no title here.
+    #[cfg(feature = "hub")]
+    #[inline(never)]
+    pub fn shared_rest(&mut self, peers: &PeerBooks<'_>) {
+        peers.books.rest(peers.mine, &mut |facts, finished| {
+            self.facts(&[0; 32], facts);
+            if finished { self.unproved(); }
+            self.finished_elsewhere(finished);
+        });
+    }
+
+    /// The finish just counted can be another Newt's, which this card's
+    /// ledger does not have.
+    #[cfg(feature = "hub")]
+    fn finished_elsewhere(&mut self, elsewhere: bool) { self.finished = self.finished.saturating_sub(elsewhere.into()); }
+
+    /// The observations compare books with this card's own reading, and say
+    /// how a book was finished here. Another Newt's dates fit neither.
+    #[cfg(feature = "hub")]
+    fn unproved(&mut self) { (self.pair, self.eligible) = (false, false); }
 
     pub fn missing_days(&mut self) { self.exact = false; }
 

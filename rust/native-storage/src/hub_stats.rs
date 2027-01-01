@@ -11,9 +11,11 @@ use newt_core::{
     reading_stats_store::{StatsLoad, StatsSave, StatsStore},
     reading_stats_sync::{Creator, Origin, lineage::{self, Lineage, Mount}},
 };
+use newt_core::wire::crc32;
 use newt_hub_protocol::crypto::sha256;
 
 pub(crate) mod pack;
+pub mod books;
 pub mod months;
 mod view;
 pub use view::{View, display, load_view};
@@ -148,21 +150,24 @@ const LEDGER_BYTES: usize = newt_core::reading_stats::LEDGER_BYTES;
 pub(crate) const LEDGER_SCRATCH: usize = newt_sdk_heap::lent_size::<StatsState>() + 2 * LEDGER_BYTES;
 const _: () = assert!(LEDGER_SCRATCH <= 3 * lineage::BYTES);
 
-/// The saved ledger. Reading still in a lease has no month yet.
+/// The saved ledger. Reading still in a lease has no month yet. Returns a
+/// value that changes with every save of it.
 #[inline(never)]
 pub(crate) fn load_seeded_ledger<N: Native>(
     native: &mut N, facts: &mut StateFacts, scratch: &mut [u8],
     out: &mut Option<newt_core::reading_stats::StatsLedger>,
-) {
+) -> u32 {
     *out = None;
     let Some((state_bytes, rest)) = scratch.split_first_chunk_mut::<{ newt_sdk_heap::lent_size::<StatsState>() }>() else {
-        return;
+        return 0;
     };
     let Some((raw, _)) = rest.split_first_chunk_mut::<{ 2 * LEDGER_BYTES }>() else {
-        return;
+        return 0;
     };
+    // A slot that is not there must not leave what the buffer held.
+    raw.fill(0);
     let Ok(buffers): Result<&mut [[u8; LEDGER_BYTES]; 2], _> = raw.as_chunks_mut::<LEDGER_BYTES>().0.try_into() else {
-        return;
+        return 0;
     };
     let _ = newt_sdk_heap::with_lent::<StatsState, _>(state_bytes, |slot| {
         *slot = Some(StatsState::default());
@@ -174,6 +179,7 @@ pub(crate) fn load_seeded_ledger<N: Native>(
             *out = state.seeded().copied();
         }
     });
+    crc32(raw)
 }
 
 #[inline(never)]

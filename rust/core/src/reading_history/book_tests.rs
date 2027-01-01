@@ -179,6 +179,32 @@ fn similar_library_totals_allow_a_facts_only_comparison_at_ten_percent() {
     }
 }
 
+/// The observations rest on this card's reading, so another Newt's finish or
+/// day ends them. The counts stay.
+#[cfg(feature = "hub")]
+#[test]
+fn books_of_other_newts_count_and_prove_nothing_here() {
+    use crate::reading_stats::books::{Books, Part, Speaker};
+    let facts = |n: u16| BookFacts { first_day: START, end_day: START + n * 5 + 15, ..BookFacts::default() };
+    let digest = |n: u16| [n as u8 + 1; 32];
+    // The other Newt has the same, an earlier day, or one more book.
+    for (theirs, count) in [((0, facts(0)), 5), ((7, facts(6)), 5), ((8, facts(7)), 6)] {
+        let mut parts: [Part; 1] = [[0; 512]];
+        let mut books = Books { parts: &mut parts, used: 0 };
+        books.say(Speaker { me: 3, before: 0, fresh: false }, &digest(theirs.0), &theirs.1).unwrap();
+        let mut peers = Some(PeerBooks { books, mine: 1 });
+        let mut bytes = [0; BOOK_LOAN];
+        let mut s = scan(&mut bytes);
+        (s.pair, s.windows[0].seconds, s.windows[1].seconds) = (true, 10000, 10000);
+        for n in 0..8 { s.shared_facts(&mut peers, &digest(n), &mut facts(n)); }
+        s.shared_rest(peers.as_ref().unwrap());
+        s.missing_days();
+        let got = result(&mut s, 8);
+        assert_eq!((got.count, got.partial), (count, false), "{}", theirs.0);
+        assert_eq!(got.observation, if theirs.0 == 0 { Observation::Finishes } else { Observation::None }, "{}", theirs.0);
+    }
+}
+
 #[test]
 fn navigation_cancels_and_sleep_takes_precedence_over_lookup() {
     for action in [Action::Back, Action::Previous, Action::Next, Action::Sleep] {
@@ -224,7 +250,8 @@ fn undated_reading_cannot_hide_unrelated_dated_records() {
         assert!(s.exact && s.placed);
         if view == HistoryView::AllTime {
             s.facts(&[1; 32], &BookFacts { first_day: START, last_day: START, ..BookFacts::default() });
-            assert_eq!(result(&mut s, 0).count, 1);
+            // The undated book is begun too: only its day is unknown.
+            assert_eq!(result(&mut s, 0).count, 2);
         } else if view == HistoryView::Monthly {
             for end_day in [START + 30, START + 44] {
                 s.facts(&[1; 32], &BookFacts { end_day, ..undated });

@@ -165,6 +165,9 @@ pub use recovery::{RecoveredArchives, seed_ledger_with_archives};
 #[cfg(feature = "hub")]
 #[path = "reading_stats_peer.rs"]
 pub mod peer;
+#[cfg(feature = "hub")]
+#[path = "reading_stats_books.rs"]
+pub mod books;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StatsSeed {
@@ -581,6 +584,7 @@ pub fn encode_book_facts(
     seal(&mut bytes, BOOK_MAGIC, generation);
     bytes
 }
+#[cfg_attr(feature = "hub", inline(never))]
 pub fn decode_book_facts(bytes: &[u8], digest: &StatsDigest) -> Option<BookFacts> {
     if bytes.len() != BOOK_BYTES
         || classify_stats_record(bytes, BOOK_MAGIC) != StatsDecode::Valid
