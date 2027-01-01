@@ -82,7 +82,8 @@ def run_gate(root, output, seconds=540, only=None, source_root=None, positive_on
         target = output / 'baseline-target'
         products.append(target)
         tests = run.cargo(baseline, target, 'test', '-p', 'newt-reader-navigation', '--lib', '--target', HOST)
-        support.require('test result: ok. 21 passed; 0 failed;' in tests, 'focused tests absent')
+        unit_tests = 22
+        support.require(f'test result: ok. {unit_tests} passed; 0 failed;' in tests, 'focused tests absent')
         run.cargo(baseline, target, 'build', '-p', 'newt-reader-navigation',
                   '--bin', 'reader-navigation-host', '--target', HOST)
         binary = target / HOST / 'debug/reader-navigation-host'
@@ -118,7 +119,7 @@ def run_gate(root, output, seconds=540, only=None, source_root=None, positive_on
             support.require(actual == expected, 'N1 policy mismatch: ' + name)
             receipts.append(dict(case=name, wire_sha256=sha(wire), response_sha256=sha(actual)))
         support.require(len(receipts) == 110, 'full 110 trace corpus absent')
-        report.update(comparisons=len(receipts), cases=receipts, unit_tests=15,
+        report.update(comparisons=len(receipts), cases=receipts, unit_tests=unit_tests,
                       independent_complete_cases=1, transport_controls=9,
                       cpp_sha256=support.digest(cpp), rust_sha256=support.digest(binary))
         run.cargo(baseline, target, 'build', '-p', 'newt-reader-navigation', '--lib', '--release', '--target', RV32)

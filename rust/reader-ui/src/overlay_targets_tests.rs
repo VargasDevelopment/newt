@@ -267,12 +267,21 @@ fn centered_chapters_keep_taps_and_navigation_on_the_visible_rows() {
     with_chapters(3, |view| {
         let info = view.info();
         assert_eq!((info.first, info.focus), (1, 3));
-        let targets = chapter_targets(true, Some(&view), reader_screen(PORTRAIT_X3));
-        for (slot, target) in rows(&targets).iter().enumerate() {
+        ui.modality = RuntimeModality::new(InteractionModality::TouchDirect);
+        let targets = chapter_targets_for(&ui, true, Some(&view), reader_screen(PORTRAIT_X3));
+        let listed = rows(&targets);
+        assert_eq!(listed.len(), 5);
+        if !ui.modality.shows_navigation_focus() {
+            for action in [Action::Previous, Action::Next] {
+                assert!(targets.as_slice().iter().any(|target| target.action == action));
+            }
+        }
+        for (slot, target) in listed.iter().enumerate() {
             assert!(select_overlay_row(&mut ui, true, Some(&view), target.index.unwrap()));
             assert_eq!(ui.selected, 1 + slot as u32);
         }
     });
+    ui.modality = RuntimeModality::default();
     ui.selected = 3;
     assert_eq!(dispatch_reader_ui(&mut ui, PORTRAIT_X3, Action::Next, 8), ReaderUiIntent::Repaint);
     assert_eq!(ui.selected, 4);

@@ -89,5 +89,6 @@
     "src/reader_navigation_parse.h": "37481707f49ce6339777b8524569aa38985798aeba52a6f5cfc1a8d83378e056"
   },
   "native_sdk_reference": "cd6f5b831c8fad899723b6d406586f00c575f021",
-  "native_sdk_source": "rust/tests/page_renderer/frozen; exact recorded provenance closure reused, not changed"
+  "native_sdk_source": "rust/tests/page_renderer/frozen; exact recorded provenance closure reused, not changed",
+  "newt_owned_deltas": "Centered Contents shifts 11 five-row windows forward by one (menu-window 3, 4, 7, 19 and generated 4, 14, 29, 33, 38, 41, 48). At focus 3, five of these windows can no longer be reused for row zero."
 }
