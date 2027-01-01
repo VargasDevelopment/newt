@@ -343,6 +343,29 @@ fn chapters_rows_focus_and_reuse_match_owned_footer_identity() {
     assert!(!nav.menu_info().valid);
 }
 #[test]
+fn contents_centers_the_current_chapter_until_an_end_clamps_the_window() {
+    let names: &[&[u8]] = &[b"A", b"B", b"C", b"D", b"E", b"F", b"G", b"H"];
+    let mut book = Book {
+        spines: names.iter().map(|name| Some(chapter(name))).collect(),
+        toc: names.iter().map(|name| declaration(name, name, b"", 0)).collect(),
+        members: names.iter().map(|&name| (name, Member { method: 0, uncompressed: 10 })).collect(),
+    };
+    let mut nav = Navigation::default();
+    for authored in [true, false] {
+        if !authored {
+            book.toc.clear();
+        }
+        for (spine, first) in [(0, 0), (1, 0), (3, 1), (5, 3), (7, 3)] {
+            let current = Section { spine, toc: spine as u16, generic: !authored, ..Section::default() };
+            assert!(nav.bind_menu(&book, current, FOCUS_CURRENT, &mut [NO_SPINE; 8]));
+            let info = nav.menu_info();
+            assert_eq!((info.authored, info.first, info.visible, info.focus), (authored, first, 5, spine));
+            assert!(nav.menu_row(spine).current);
+            assert!(nav.reuse_menu(current, FOCUS_CURRENT));
+        }
+    }
+}
+#[test]
 fn generic_current_row_is_inserted_and_bad_mapping_rejects_cleanly() {
     let book = fixture();
     let current = Section {

@@ -242,7 +242,7 @@ fn chapters_tap_their_visible_slot_only_when_listed() {
             assert_eq!(unready.as_slice(), [HitTarget::new(whole(screen), Action::Back, None)]);
         });
         assert_eq!(chapter_targets(true, None, screen).as_slice().len(), 4);
-        // Focus moves from the fourth chapter shown to the fifth.
+        // At the end the window stays put as focus moves onto the last chapter.
         let (on, off) = (render_chapters(7, settings), render_chapters(6, settings));
         let overlay_card = overlay_geometry(settings);
         let card = overlay_card.rect_in(screen);
@@ -256,6 +256,37 @@ fn chapters_tap_their_visible_slot_only_when_listed() {
             assert!(drawn.top >= drawn_rect.top, "{orientation:?} slot {slot}");
             assert!(drawn.left >= rect.left && drawn.right <= rect.right);
             assert!(drawn.top >= rect.top && drawn.bottom <= rect.bottom);
+        }
+    }
+}
+
+#[test]
+fn centered_chapters_keep_taps_and_navigation_on_the_visible_rows() {
+    use newt_core::frame::{InteractionModality, RuntimeModality};
+    let mut ui = ReaderUiState { panel: ReaderPanel::Chapters, selected: 3, ..Default::default() };
+    with_chapters(3, |view| {
+        let info = view.info();
+        assert_eq!((info.first, info.focus), (1, 3));
+        let targets = chapter_targets(true, Some(&view), reader_screen(PORTRAIT_X3));
+        for (slot, target) in rows(&targets).iter().enumerate() {
+            assert!(select_overlay_row(&mut ui, true, Some(&view), target.index.unwrap()));
+            assert_eq!(ui.selected, 1 + slot as u32);
+        }
+    });
+    ui.selected = 3;
+    assert_eq!(dispatch_reader_ui(&mut ui, PORTRAIT_X3, Action::Next, 8), ReaderUiIntent::Repaint);
+    assert_eq!(ui.selected, 4);
+    ui.modality = RuntimeModality::new(InteractionModality::TouchDirect);
+    if !ui.modality.shows_navigation_focus() {
+        ui.selected = 3;
+        for (action, focus, intent) in [
+            (Action::Next, 5, ReaderUiIntent::Repaint),
+            (Action::Next, 5, ReaderUiIntent::None),
+            (Action::Previous, 2, ReaderUiIntent::Repaint),
+            (Action::Previous, 2, ReaderUiIntent::None),
+        ] {
+            assert_eq!(dispatch_reader_ui(&mut ui, PORTRAIT_X3, action, 8), intent);
+            assert_eq!(ui.selected, focus);
         }
     }
 }
