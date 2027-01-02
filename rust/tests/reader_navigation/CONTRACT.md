@@ -9,7 +9,8 @@ reuse their existing frozen paths.
 projection strings, retains twelve declaration records and a 640-byte string
 budget, and borrows metadata only during binding. Anchor ambiguity, exact IDs,
 staged required TOC, inherited sections, declared weights and five-row menu
-policy follow the pinned C++ implementation. A borrowed view cannot outlive a
+capacity follow the pinned C++ implementation. Contents centers the current
+chapter when both sides have two rows, clamping at the ends. A borrowed view cannot outlive a
 rebind. There is no package parser or source-I/O implementation in this leaf.
 
 The original-C++ transport constructs a real SDK Book with live allocated

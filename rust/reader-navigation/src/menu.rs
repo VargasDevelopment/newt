@@ -35,9 +35,9 @@ impl Default for MenuRow<'_> {
         }
     }
 }
-/// Chapters shows five rows, the focus fourth until the list ends.
+/// Center the focused chapter in five rows when both sides have room.
 pub const fn chapter_window(count: u32) -> newt_core::list_window::ListWindow {
-    newt_core::list_window::ListWindow { count, shown: 5, lead: 3 }
+    newt_core::list_window::ListWindow { count, shown: 5, lead: 2 }
 }
 fn window_first(focus: u32, count: u32) -> u32 {
     chapter_window(count).first(focus)

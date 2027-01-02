@@ -1029,6 +1029,7 @@ reader-navigation::lib::newt_reader_navigation::tests::batch_contents_reports_st
 reader-navigation::lib::newt_reader_navigation::tests::builtin_identity_uses_depth_and_rejects_unresolved_or_tied_distinct_titles
 reader-navigation::lib::newt_reader_navigation::tests::chapters_rows_focus_and_reuse_match_owned_footer_identity
 reader-navigation::lib::newt_reader_navigation::tests::conflicting_full_declarations_remain_ambiguous_after_anchor_reset
+reader-navigation::lib::newt_reader_navigation::tests::contents_centers_the_current_chapter_until_an_end_clamps_the_window
 reader-navigation::lib::newt_reader_navigation::tests::contents_menu_uses_the_batch_hook
 reader-navigation::lib::newt_reader_navigation::tests::copied_projection_owns_its_strings_and_invalid_selection_resets_it
 reader-navigation::lib::newt_reader_navigation::tests::estimate_clamps_character_and_checks_empty_and_overflow_domains
@@ -1055,6 +1056,7 @@ reader-ui::lib::newt_reader_ui::overlay::targets_tests::a4_overlays_fit_their_ca
 reader-ui::lib::newt_reader_ui::overlay::targets_tests::a_card_taller_than_the_screen_keeps_back_beside_it
 reader-ui::lib::newt_reader_ui::overlay::targets_tests::a_full_target_list_latches_overflow
 reader-ui::lib::newt_reader_ui::overlay::targets_tests::an_unavailable_panel_goes_back_from_anywhere
+reader-ui::lib::newt_reader_ui::overlay::targets_tests::centered_chapters_keep_taps_and_navigation_on_the_visible_rows
 reader-ui::lib::newt_reader_ui::overlay::targets_tests::chapters_tap_their_visible_slot_only_when_listed
 reader-ui::lib::newt_reader_ui::overlay::targets_tests::menu_and_settings_targets_activate_the_tapped_row_directly
 reader-ui::lib::newt_reader_ui::overlay::targets_tests::menu_rows_tile_card_with_zero_gaps_and_never_fall_through_to_back
